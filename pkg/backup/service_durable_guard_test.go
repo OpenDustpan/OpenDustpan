@@ -214,8 +214,8 @@ func checkSurvivorCrash(t *testing.T) {
 		t.Fatalf("attempt %d expiries %d", op.Attempt, op.Expiries)
 	}
 	_, count, err := svc.Status(t.Context(), id)
-	if err != nil || count != 2 {
-		t.Fatalf("expiry count %d, error %v", count, err)
+	if err != nil || count != (durable.ExpiryCounts{Expiries: 2, Living: 0}) {
+		t.Fatalf("expiry counts %+v, error %v", count, err)
 	}
 	assertCompleteBackup(t, setup.target, id)
 }

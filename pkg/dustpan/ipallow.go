@@ -131,15 +131,18 @@ func (c *allowChecker) tokenDenial(ctx context.Context, addr netip.Addr, err err
 	return allowDecision{Scope: allowScopeToken, Denied: true, Unavailable: false}
 }
 
-// allowlistGate reads the installation list from the settings resource on
+// allowlistGate reads the installation list from the settings resource for
 // each request and records a refusal. A nil settings service means the server
 // has no settings resource, so the installation list is off.
 type allowlistRequestGate struct {
 	settings *setting.Service
-	audit    audit.ServerStore
-	limiter  *denylimit.Limiter
-	now      func() time.Time
-	logger   *slog.Logger
+	// shared lets the requests that come at the same time share one read. A nil
+	// one reads for each request.
+	shared  *sharedAllowRead
+	audit   audit.ServerStore
+	limiter *denylimit.Limiter
+	now     func() time.Time
+	logger  *slog.Logger
 }
 
 // newAllowlistRequestGate builds the installation list gate of cfg. It
@@ -158,6 +161,7 @@ func newAllowlistRequestGate(cfg *settings) (allowlistRequestGate, error) {
 func allowlistGateOf(cfg *settings, serverAudit audit.ServerStore) allowlistRequestGate {
 	return allowlistRequestGate{
 		settings: newSettingService(cfg, cfg.namespaceStore),
+		shared:   newSharedAllowRead(),
 		audit:    serverAudit,
 		limiter:  cfg.allowlistLimiter,
 		now:      cfg.now,
@@ -175,7 +179,12 @@ func listsEnabled(ctx context.Context, settings *setting.Service) (bool, error) 
 	if err != nil {
 		return false, fmt.Errorf("read the IP allowlist switch: %w", err)
 	}
-	return item.Value == "true", nil
+	return allowSwitchOn(item.Value), nil
+}
+
+// allowSwitchOn reports whether the stored value of the switch turns the lists on.
+func allowSwitchOn(value string) bool {
+	return value == "true"
 }
 
 // checker returns the checker of one request, or nil when the request uses
@@ -191,32 +200,55 @@ func (g allowlistRequestGate) checker(ctx context.Context, r *http.Request) *all
 		allowlistAudit{store: g.audit, limiter: g.limiter, now: g.now, logger: g.logger}.record(ctx, r, denial)
 	}
 
-	enabled, err := listsEnabled(ctx, g.settings)
+	read, err := g.shared.do(ctx, g.readInstallation)
 	if err != nil {
-		g.logger.WarnContext(ctx, "read the IP allowlist switch",
+		g.logger.WarnContext(ctx, "read the IP allowlist settings",
 			slog.Bool("database_unavailable", errors.Is(err, namespace.ErrUnavailable)))
 		return failedReadChecker(err, record)
 	}
 
-	if !enabled {
+	if !read.enabled {
 		off := newAllowChecker(false, ipallow.List{}, record)
 		off.switchRead = true
 
 		return off
 	}
 
-	installation, err := g.settings.Effective(ctx, setting.InstallationScope(), ipallow.SettingInstallation)
-	if err != nil {
-		g.logger.WarnContext(ctx, "read the IP allowlist setting", slog.String("setting", ipallow.SettingInstallation),
-			slog.Bool("database_unavailable", errors.Is(err, namespace.ErrUnavailable)))
-
-		return failedReadChecker(err, record)
-	}
-
-	on := g.installationChecker(ctx, installation.Value, record)
+	on := g.installationChecker(ctx, read.list, record)
 	on.switchRead = true
 
 	return on
+}
+
+// readInstallation reads the switch and the installation list in one read of the
+// settings.
+func (g allowlistRequestGate) readInstallation(ctx context.Context) (allowRead, error) {
+	var out allowRead
+
+	res, err := g.settings.Get(ctx, setting.InstallationScope())
+	if err != nil {
+		return out, fmt.Errorf("read the IP allowlist settings: %w", err)
+	}
+
+	var hasSwitch, hasList bool
+
+	for i := range res.Items {
+		switch res.Items[i].Key {
+		case ipallow.SettingEnabled:
+			out.enabled, hasSwitch = allowSwitchOn(res.Items[i].Value), true
+		case ipallow.SettingInstallation:
+			out.list, hasList = res.Items[i].Value, true
+		default:
+		}
+	}
+
+	// Defense in depth: the server declares both settings. This check stays so
+	// that a change of the declarations denies and never turns the lists off.
+	if !hasSwitch || !hasList {
+		return allowRead{list: "", enabled: false}, errAllowlistUndeclared
+	}
+
+	return out, nil
 }
 
 // failedReadChecker returns the checker for a failed read of an allowlist
@@ -332,7 +364,7 @@ func (a allowlistAudit) record(ctx context.Context, r *http.Request, denial allo
 
 	key := denylimit.Key{
 		Principal: denial.Address.String(), Action: allowlistDenyAction,
-		Kind: string(denial.Scope), Scope: string(audit.ServerScope),
+		Kind: string(denial.Scope), Scope: audit.ServerScope,
 	}
 
 	decision := denylimit.Decision{Write: true, Suppressed: 0, Overflow: false, Network: "", First: "", Flush: nil}
@@ -383,14 +415,15 @@ func (a allowlistAudit) flush(ctx context.Context) {
 // aggregate key, changes. The tests of the gate and its limiter do not rely
 // on this filter.
 func (a allowlistAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) {
-	for _, pending := range pendings {
+	for i := range pendings {
+		pending := &pendings[i]
 		ours := pending.Key.Action == allowlistDenyAction || pending.Key.Action == denylimit.AggregateMark
 
 		if !pending.Overflow && !ours {
 			continue
 		}
 
-		a.append(ctx, a.pendingEntry(pending), allowScope(pending.Key.Kind))
+		a.append(ctx, a.pendingEntry(*pending), allowScope(pending.Key.Kind))
 	}
 }
 
@@ -503,6 +536,7 @@ type requestCaller struct {
 	acceptsBasic func(*http.Request) bool
 	authn        identity.Authenticator
 	allow        allowlistRequestGate
+	jobRoutes    jobRouteGate
 }
 
 // admission is the result of admit: the caller of the request, or a refusal
@@ -526,6 +560,16 @@ func (a admission) withSwitch(r *http.Request) *http.Request {
 	}
 
 	return r.WithContext(allowlistswitch.With(r.Context(), a.switchOn))
+}
+
+// appendSubject adds the subject of a signed-in caller to the attributes of the
+// request log line.
+func (a admission) appendSubject(attrs []slog.Attr) []slog.Attr {
+	if !a.signedIn {
+		return attrs
+	}
+
+	return append(attrs, slog.String("subject", a.caller.Subject))
 }
 
 // admit checks the installation list before the credential is used, so a

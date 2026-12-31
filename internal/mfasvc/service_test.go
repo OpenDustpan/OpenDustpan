@@ -1,6 +1,7 @@
 package mfasvc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/webauthntest"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -66,6 +68,9 @@ type fixture struct {
 	svc   *mfasvc.Service
 	auth  *webauthntest.Authenticator
 	clock *clock
+	// started holds the challenge of each sign-in start, as the cookies of the
+	// browsers do.
+	started []signinchallenge.Claims
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -102,7 +107,7 @@ func newFixture(t *testing.T) *fixture {
 	c := &clock{at: clockStart(), mu: sync.Mutex{}}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: st, RP: rp, Audit: st, Now: c.now, Log: nil, Authorizer: nil,
+		Store: st, Used: st, Principals: st, Lanes: nil, RP: rp, Audit: st, Now: c.now, Log: nil, Authorizer: nil,
 		Reach: &access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: nil,
 			Settings: access.FixedSettings(true),
@@ -114,7 +119,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("service: %v", err)
 	}
 
-	return &fixture{store: st, svc: svc, auth: webauthntest.New(rpID, externalURL), clock: c}
+	return &fixture{store: st, svc: svc, auth: webauthntest.New(rpID, externalURL), clock: c, started: nil}
 }
 
 // base returns the entry that an HTTP adapter fills for a caller.
@@ -229,7 +234,71 @@ func second(pending string) *step {
 func (f *fixture) finish(t *testing.T, st *step, response []byte) (mfa.Passkey, error) {
 	t.Helper()
 
-	return f.svc.FinishAssertion(t.Context(), st.a, st.kind, st.b, response)
+	return f.finishOn(t, f.svc, st, response)
+}
+
+// finishOn ends the ceremony of st with the response on the service svc. A
+// sign-in gets the challenge of its own start.
+func (f *fixture) finishOn(t *testing.T, svc *mfasvc.Service, st *step, response []byte) (mfa.Passkey, error) {
+	t.Helper()
+
+	if st.kind != mfa.CeremonySignIn {
+		return svc.FinishAssertion(t.Context(), st.a, st.kind, st.b, response)
+	}
+
+	got, err := svc.FinishSignIn(t.Context(), st.a, endOf(f.startOf(t, response), response))
+
+	return got.Passkey, err
+}
+
+// endOf returns the end of a sign-in whose address has a budget with no end.
+func endOf(start signinchallenge.Claims, response []byte) *mfasvc.SignInEnd {
+	return &mfasvc.SignInEnd{Start: start, Response: response, Spend: func(context.Context) bool { return true }}
+}
+
+// startOf returns the start whose challenge response holds, or an empty start.
+func (f *fixture) startOf(t *testing.T, response []byte) signinchallenge.Claims {
+	t.Helper()
+
+	rp, err := gowebauthn.New(externalURL)
+	if err != nil {
+		t.Fatalf("relying party: %v", err)
+	}
+
+	if h, headErr := rp.Head(response); headErr == nil {
+		for _, c := range f.started {
+			if bytes.Equal(c.Challenge[:], h.Challenge) {
+				return c
+			}
+		}
+	}
+
+	return signinchallenge.Claims{
+		CreatedAt: time.Time{}, ExpiresAt: time.Time{}, Kind: "", Challenge: [signinchallenge.Size]byte{},
+	}
+}
+
+// begin starts the ceremony of st and returns its request options.
+func (f *fixture) begin(t *testing.T, st *step) []byte {
+	t.Helper()
+
+	if st.kind != mfa.CeremonySignIn {
+		options, err := f.svc.BeginAssertion(t.Context(), st.a, st.kind, st.b)
+		if err != nil {
+			t.Fatalf("begin %s: %v", st.kind, err)
+		}
+
+		return options
+	}
+
+	start, err := f.svc.BeginSignIn()
+	if err != nil {
+		t.Fatalf("begin %s: %v", st.kind, err)
+	}
+
+	f.started = append(f.started, start.Challenge)
+
+	return start.Options
 }
 
 // same is the change of a ceremony that changes nothing.
@@ -247,12 +316,7 @@ func (f *fixture) assertion(
 ) []byte {
 	t.Helper()
 
-	options, err := f.svc.BeginAssertion(t.Context(), st.a, st.kind, st.b)
-	if err != nil {
-		t.Fatalf("begin %s: %v", st.kind, err)
-	}
-
-	c, err := webauthntest.ChallengeOf(options)
+	c, err := webauthntest.ChallengeOf(f.begin(t, st))
 	if err != nil {
 		t.Fatalf("challenge: %v", err)
 	}
@@ -320,9 +384,62 @@ func TestNewNeedsEachDependency(t *testing.T) {
 	}
 
 	cases := []mfasvc.Config{
-		{Store: nil, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: nil},
-		{Store: f.store, RP: nil, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: nil},
-		{Store: f.store, RP: rp, Audit: nil, Now: nil, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: nil},
+		{
+			Store:       nil,
+			Used:        f.store,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       f.store,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
+			FreshWindow: nil,
+		},
+		{
+			Store:       f.store,
+			Used:        nil,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       f.store,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
+			FreshWindow: nil,
+		},
+		{
+			Store: f.store, Used: f.store, Principals: nil, Lanes: nil, RP: rp, Audit: f.store, Now: nil, Log: nil,
+			Authorizer: nil, Reach: nil, FreshWindow: nil,
+		},
+		{
+			Store:       f.store,
+			Used:        f.store,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          nil,
+			Audit:       f.store,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
+			FreshWindow: nil,
+		},
+		{
+			Store:       f.store,
+			Used:        f.store,
+			Principals:  f.store,
+			Lanes:       nil,
+			RP:          rp,
+			Audit:       nil,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
+			FreshWindow: nil,
+		},
 	}
 
 	for i, c := range cases {
@@ -364,9 +481,9 @@ func TestRegisterAndUseEachKind(t *testing.T) {
 	}
 }
 
-// TestReplayedChallenge sends one response two times, and a good response
-// after a failed one with the same challenge. A challenge works once, also
-// when its first use failed a check.
+// TestReplayedChallenge sends one response two times, for each kind. A
+// challenge works once. The challenge of a ceremony of a known person is also
+// used up when its first use failed a check.
 func TestReplayedChallenge(t *testing.T) {
 	t.Parallel()
 
@@ -380,14 +497,18 @@ func TestReplayedChallenge(t *testing.T) {
 	}
 
 	_, err := f.finish(t, signIn(), response)
-	f.wantRefusal(t, "replayed assertion", err, mfa.ErrNotFound, mfasvc.ActionCeremonyRefused)
+	f.wantRefusal(t, "replayed sign-in", err, mfa.ErrVerification, mfasvc.ActionCeremonyRefused)
 
-	options, err := f.svc.BeginAssertion(t.Context(), anonymous(), mfa.CeremonySignIn, signIn().b)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
+	response = f.assertion(t, fresh(), cred, same)
+
+	if _, err = f.finish(t, fresh(), response); err != nil {
+		t.Fatalf("first use of a fresh step: %v", err)
 	}
 
-	c, err := webauthntest.ChallengeOf(options)
+	_, err = f.finish(t, fresh(), response)
+	f.wantRefusal(t, "replayed fresh step", err, mfa.ErrNotFound, mfasvc.ActionCeremonyRefused)
+
+	c, err := webauthntest.ChallengeOf(f.begin(t, fresh()))
 	if err != nil {
 		t.Fatalf("challenge: %v", err)
 	}
@@ -397,7 +518,7 @@ func TestReplayedChallenge(t *testing.T) {
 		t.Fatalf("assert: %v", err)
 	}
 
-	_, err = f.finish(t, signIn(), bad)
+	_, err = f.finish(t, fresh(), bad)
 	f.wantRefusal(t, "bad signature", err, mfa.ErrVerification, mfasvc.ActionCeremonyRefused)
 
 	got := f.entries(t, mfasvc.ActionCeremonyRefused)
@@ -410,13 +531,13 @@ func TestReplayedChallenge(t *testing.T) {
 		t.Fatalf("assert: %v", err)
 	}
 
-	_, err = f.finish(t, signIn(), good)
+	_, err = f.finish(t, fresh(), good)
 	f.wantRefusal(t, "good response after a failed use", err, mfa.ErrNotFound, mfasvc.ActionCeremonyRefused)
 }
 
-// begin starts a register ceremony of alice in her session and returns
+// beginRegister starts a register ceremony of alice in her session and returns
 // the response of a new credential.
-func (f *fixture) begin(t *testing.T) []byte {
+func (f *fixture) beginRegister(t *testing.T) []byte {
 	t.Helper()
 
 	options, err := f.svc.BeginRegistration(t.Context(), actor(alice, "ses-alice"), personOf(alice))
@@ -448,7 +569,7 @@ func TestReplayedRegistration(t *testing.T) {
 
 	f := newFixture(t)
 	a := actor(alice, "ses-alice")
-	response := f.begin(t)
+	response := f.beginRegister(t)
 
 	if _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), "first", response); err != nil {
 		t.Fatalf("first finish: %v", err)
@@ -554,7 +675,7 @@ func ownRegistrationBegin(t *testing.T, f *fixture, _, _ *webauthntest.Credentia
 func ownRegistrationFinish(t *testing.T, f *fixture, _, _ *webauthntest.Credential) {
 	t.Helper()
 
-	response := f.begin(t)
+	response := f.beginRegister(t)
 
 	_, err := f.svc.FinishRegistration(t.Context(), actor(alice, "ses-other"), personOf(alice), "key", response)
 	f.wantRefusal(t, "finish in another session", err, mfa.ErrWrongPerson, mfasvc.ActionAddRefused)
@@ -599,7 +720,7 @@ func ownKind(t *testing.T, f *fixture, aliceCred, _ *webauthntest.Credential) {
 	response := f.assertion(t, signIn(), aliceCred, same)
 
 	_, err := f.finish(t, fresh(), response)
-	f.wantRefusal(t, "sign-in challenge as a fresh step", err, mfa.ErrWrongPerson, mfasvc.ActionCeremonyRefused)
+	f.wantRefusal(t, "sign-in challenge as a fresh step", err, mfa.ErrNotFound, mfasvc.ActionCeremonyRefused)
 }
 
 func ownUserHandle(t *testing.T, f *fixture, aliceCred, _ *webauthntest.Credential) {
@@ -663,7 +784,7 @@ func TestBoundaryRefusesBadInput(t *testing.T) {
 		f.wantRefusal(t, "remove "+strconv.Quote(id), err, mfa.ErrNotFound, mfasvc.ActionRemoveRefused)
 	}
 
-	for _, k := range []mfa.Ceremony{mfa.CeremonyRegister, "login"} {
+	for _, k := range []mfa.Ceremony{mfa.CeremonyRegister, mfa.CeremonySignIn, "login"} {
 		_, err := f.svc.BeginAssertion(t.Context(), a, k, signIn().b)
 		f.wantRefusal(t, "assertion of "+string(k), err, mfa.ErrInvalid, mfasvc.ActionCeremonyRefused)
 	}
@@ -745,6 +866,47 @@ func (failingStore) TakeChallenge(context.Context, mfa.Digest, time.Time) (mfa.C
 	return mfa.Challenge{}, mfa.ErrUnavailable
 }
 
+// lastAdministratorStore refuses each removal of a passkey, as a store does for
+// the last site administrator that can sign in.
+type lastAdministratorStore struct {
+	mfa.PasskeyStore
+}
+
+func (lastAdministratorStore) RemovePasskey(context.Context, string, string, audit.Entry) error {
+	return access.ErrLastSiteAdministrator
+}
+
+// TestRemovePasskeyOfTheLastAdministrator checks that the denied entry of the
+// refusal names the rule.
+func TestRemovePasskeyOfTheLastAdministrator(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	rp, err := gowebauthn.New(externalURL)
+	if err != nil {
+		t.Fatalf("relying party: %v", err)
+	}
+
+	svc, err := mfasvc.New(mfasvc.Config{
+		Store: lastAdministratorStore{f.store}, Used: f.store, Principals: f.store, Lanes: nil,
+		RP: rp, Audit: f.store,
+		Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+		FreshWindow: nil,
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	err = svc.RemovePasskey(t.Context(), actor(alice, "ses-alice"), "pky-1")
+	f.wantRefusal(t, "remove", err, access.ErrLastSiteAdministrator, mfasvc.ActionRemoveRefused)
+
+	entries := f.entries(t, mfasvc.ActionRemoveRefused)
+	if len(entries) != 1 || entries[0].Reason != "access.last-site-administrator" {
+		t.Fatalf("entries = %+v, want one with the reason access.last-site-administrator", entries)
+	}
+}
+
 // failingAuditor refuses each append.
 type failingAuditor struct{}
 
@@ -767,7 +929,18 @@ func TestFailsClosed(t *testing.T) {
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: failingStore{f.store}, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+		Store: failingStore{
+			f.store,
+		},
+		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       f.store,
+		Now:         nil,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: nil,
 	})
 	if err != nil {
@@ -777,8 +950,8 @@ func TestFailsClosed(t *testing.T) {
 	_, err = svc.BeginRegistration(t.Context(), actor(alice, "ses-alice"), personOf(alice))
 	f.wantRefusal(t, "begin with no store", err, mfa.ErrUnavailable, mfasvc.ActionAddRefused)
 
-	_, err = svc.BeginAssertion(t.Context(), anonymous(), mfa.CeremonySignIn, signIn().b)
-	f.wantRefusal(t, "sign-in with no store", err, mfa.ErrUnavailable, mfasvc.ActionCeremonyRefused)
+	_, err = svc.BeginAssertion(t.Context(), fresh().a, mfa.CeremonyFresh, fresh().b)
+	f.wantRefusal(t, "fresh step with no store", err, mfa.ErrUnavailable, mfasvc.ActionCeremonyRefused)
 
 	cred, err := webauthntest.NewCredential([]byte(alice), false)
 	if err != nil {
@@ -790,11 +963,20 @@ func TestFailsClosed(t *testing.T) {
 		t.Fatalf("assert: %v", err)
 	}
 
-	_, err = svc.FinishAssertion(t.Context(), anonymous(), mfa.CeremonySignIn, signIn().b, response)
+	_, err = svc.FinishAssertion(t.Context(), fresh().a, mfa.CeremonyFresh, fresh().b, response)
 	f.wantRefusal(t, "finish with no store", err, mfa.ErrUnavailable, mfasvc.ActionCeremonyRefused)
 
 	quiet, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, RP: rp, Audit: failingAuditor{}, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
+		Store:       f.store,
+		Used:        f.store,
+		Principals:  f.store,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       failingAuditor{},
+		Now:         nil,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: nil,
 	})
 	if err != nil {

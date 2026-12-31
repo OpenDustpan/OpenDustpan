@@ -32,12 +32,17 @@ func RunInventoryRestore(t *testing.T, h Harness, dst inventory.Reader, jobs job
 	checkJobStates(t, src, f, active...)
 	restore := save()
 
+	// The restore ends the apply that waits for approval, so its state leaves
+	// the inventory. The refresh jobs stay.
+	kept, waits := []inventory.StateSince{running, waits[1]}, waits[1:]
+
 	// The backup must replace both changes, even when the claim stays live.
 	apply(t, h, f, change(&queued, job.EventCancel))
 	stale := create(t, h, other, newJob(other.unit, job.OperationRefresh, ""), nil)
 	checkJobStates(t, src, other, inventory.StateSince{State: inventory.StateQueued, Since: stale.StateChangedAt})
 	restore()
-	checkJobStates(t, src, f, active...)
+	checkJobStates(t, src, f, kept...)
+	assertState(t, h, waiting.ID, job.StateCanceled)
 	checkRunningFilter(t, src, f, 1)
 	got, err := jobs.Get(t.Context(), a.Job.ID)
 	if err != nil || got.State != job.StateRunning {

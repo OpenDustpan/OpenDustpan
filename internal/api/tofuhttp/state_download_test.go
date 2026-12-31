@@ -25,12 +25,17 @@ const downloadState = `{"version":4,"serial":1}`
 // stateUnits is a fakeUnits that holds one state version.
 type stateUnits struct {
 	*fakeUnits
+
+	wantJob string
 }
 
-// Current answers the state version.
-func (stateUnits) Current(context.Context, workspace.ID) (workspace.StateVersion, error) {
+// ReadStateForClaim answers the state version.
+func (u stateUnits) ReadStateForClaim(_ context.Context, _ workspace.ID, job string) (workspace.StateVersion, error) {
 	var sv workspace.StateVersion
 
+	if job != u.wantJob {
+		return sv, workspace.ErrBaseSuperseded
+	}
 	sv.ID = "sv-1"
 
 	return sv, nil
@@ -100,7 +105,7 @@ func newDownloadHandler(t *testing.T, p identity.Principal, store audit.Store) h
 		Authenticator:  kindAuth{p: p},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
-		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true)},
+		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true), wantJob: p.JobTokenID()},
 		Namespaces:     fakeNamespaces{},
 		Audit:          store,
 		Gate:           nil,
@@ -228,14 +233,45 @@ func checkReadEntry(t *testing.T, store *recordingAudit, want readWant) {
 }
 
 // TestStateReadAnswersNoContentWhenTheEntryIsLost proves that a read whose
-// audit entry cannot be written, here because the namespace is fenced, answers
-// 500 with no state and counts the failure.
+// audit entry cannot be written answers no state and counts the failure. The
+// status is 500 when the namespace is fenced, and 503 with Retry-After when the
+// store does not answer.
 func TestStateReadAnswersNoContentWhenTheEntryIsLost(t *testing.T) {
 	t.Parallel()
 
-	store := &recordingAudit{
-		Store: nil, err: fmt.Errorf("append: %w", namespace.ErrFenced), entries: nil, mu: sync.Mutex{},
+	for _, tc := range []struct {
+		cause  error
+		status int
+		text   string
+	}{
+		{namespace.ErrFenced, http.StatusInternalServerError, "internal error"},
+		{
+			namespace.ErrUnavailable, http.StatusServiceUnavailable,
+			namespace.ErrUnavailable.Error() + ": try again after the Retry-After time",
+		},
+	} {
+		rec, failures := readWithLostEntry(t, fmt.Errorf("append: %w", tc.cause))
+
+		if rec.Code != tc.status || strings.TrimSpace(rec.Body.String()) != tc.text {
+			t.Fatalf("read answers %d %q, want %d with no state", rec.Code, rec.Body.String(), tc.status)
+		}
+
+		if got := rec.Header().Get("Retry-After"); (got != "") != (tc.status == http.StatusServiceUnavailable) {
+			t.Fatalf("Retry-After = %q with status %d", got, rec.Code)
+		}
+
+		if failures != 1 {
+			t.Fatalf("failure count = %d, want 1", failures)
+		}
 	}
+}
+
+// readWithLostEntry reads the state while each audit append fails with err. It
+// returns the answer and the number of counted failures.
+func readWithLostEntry(t *testing.T, err error) (*httptest.ResponseRecorder, int) {
+	t.Helper()
+
+	store := &recordingAudit{Store: nil, err: err, entries: nil, mu: sync.Mutex{}}
 
 	var failures int
 
@@ -244,7 +280,7 @@ func TestStateReadAnswersNoContentWhenTheEntryIsLost(t *testing.T) {
 		Authenticator:  kindAuth{p: downloadPrincipal(identity.KindPerson, identity.CredentialAccessToken, "")},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
-		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true)},
+		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true), wantJob: ""},
 		Namespaces:     fakeNamespaces{},
 		Audit:          store,
 		Gate:           nil,
@@ -263,13 +299,7 @@ func TestStateReadAnswersNoContentWhenTheEntryIsLost(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusInternalServerError || strings.TrimSpace(rec.Body.String()) != "internal error" {
-		t.Fatalf("read answers %d %q, want 500 with no state", rec.Code, rec.Body.String())
-	}
-
-	if failures != 1 {
-		t.Fatalf("failure count = %d, want 1", failures)
-	}
+	return rec, failures
 }
 
 // TestStateReadNeedsTheSecretAction proves that a caller who may read the unit
@@ -288,7 +318,7 @@ func TestStateReadNeedsTheSecretAction(t *testing.T) {
 		Authenticator:  kindAuth{p: viewer},
 		Authorizer:     userAuthz{},
 		Logger:         slog.New(slog.DiscardHandler),
-		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true)},
+		Workspaces:     stateUnits{fakeUnits: newFakeUnits(true), wantJob: ""},
 		Namespaces:     fakeNamespaces{},
 		Audit:          store,
 		Gate:           nil,

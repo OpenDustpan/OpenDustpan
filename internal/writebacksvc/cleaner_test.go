@@ -1139,3 +1139,112 @@ func TestNewCleanerNeedsEachDependency(t *testing.T) {
 		}
 	}
 }
+
+// endStuck runs the end of the cleanup instead of looking at the Git host.
+func (w *world) endStuck(ctx context.Context) error {
+	w.t.Helper()
+
+	c, err := writebacksvc.NewCleaner(w.config())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+
+	end := c.Kind().EndStuck
+	if end == nil {
+		w.t.Fatal("the cleanup has no end for a stuck step")
+	}
+
+	var sc durable.StepContext
+
+	sc.Operation.Key = job.AbandonKey(jobID, ended())
+	sc.Operation.LivingExpiries = durable.StuckStepLimit
+	sc.Fence.Step = c.Kind().Steps[0].Name
+
+	return end(ctx, sc, durable.Permanent(durable.StuckStepError{
+		Step: sc.Fence.Step, Expiries: sc.Operation.LivingExpiries,
+	}))
+}
+
+// TestCleanupStuck records an uncertain result once, even if the answer of the
+// write was lost. The end must not try the Git host again.
+func TestCleanupStuck(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []job.CleanupState{"", job.CleanupClosing, job.CleanupDeleting} {
+		t.Run("from-"+string(state), func(t *testing.T) {
+			t.Parallel()
+
+			w := newWorld(t)
+			if state != "" {
+				w.job.Cleanup = &job.Cleanup{State: state, Reason: "", At: ended()}
+			}
+
+			for range 2 {
+				if err := w.endStuck(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			w.check(result{job.CleanupKept, "can still exist", forge.ReviewOpen, false, 1})
+
+			if len(w.calls) != 0 || len(w.entries) != 1 || w.entries[0].Outcome != audit.OutcomeFailure {
+				t.Fatalf("calls = %v, entries = %v, want only one failure entry", w.calls, w.entries)
+			}
+		})
+	}
+}
+
+// TestCleanupStuckPreservesADelete checks that a confirmed delete stays
+// confirmed when the next look reaches the limit.
+func TestCleanupStuckPreservesADelete(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	if err := w.step(0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	w.calls = nil
+	if err := w.endStuck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(w.calls) != 0 {
+		t.Fatalf("end called %v", w.calls)
+	}
+
+	w.check(result{job.CleanupDeleted, "", forge.ReviewClosed, true, 2})
+}
+
+// TestCleanupStuckWaitsForWrites checks that only a live worker of the right
+// job end may record the result, and a failed write leaves the end for a retry.
+func TestCleanupStuckWaitsForWrites(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := w.endStuck(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("end after cancellation = %v, want context.Canceled", err)
+	}
+
+	w.readyErr = maintenance.ErrInMaintenance
+	if err := w.endStuck(t.Context()); !errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("end in maintenance = %v, want ErrInMaintenance", err)
+	}
+
+	w.readyErr, w.storeErr = nil, errStore
+	if err := w.endStuck(t.Context()); !errors.Is(err, errStore) {
+		t.Fatalf("end with a failed write = %v, want the store error", err)
+	}
+
+	w.storeErr = nil
+	w.job.StateChangedAt = ended().Add(time.Second)
+
+	if err := w.endStuck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	w.check(result{"", "", forge.ReviewOpen, false, 0})
+}

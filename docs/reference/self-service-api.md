@@ -13,6 +13,10 @@ Grants apply at namespace level today: a blueprint action is checked on the
 namespace that holds the blueprint. A grant on one blueprint is not part of
 this API. Grants on one blueprint come in a later change.
 
+Each built-in role with `unit:read` holds `blueprint:read`. Of the roles of a
+namespace, only `admin` holds `blueprint:publish` and `blueprint:retire`. A
+custom role can hold each of the three actions.
+
 Each route checks the namespace first. The request of a caller who cannot
 read the namespace gets `404`. The checks of each route are:
 
@@ -21,7 +25,7 @@ read the namespace gets `404`. The checks of each route are:
 | `/api/dustpan/v1/self-service/blueprints/{namespace}` | `GET` | `namespace:read`, `blueprint:read` | `404` |
 | `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/draft` | `GET` | `namespace:read`, `blueprint:read` | `404` |
 | `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/draft` | `PUT` | `namespace:read`, `blueprint:publish` | `403` |
-| `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/versions` | `POST` | `namespace:read`, `blueprint:publish`, and `principal:manage-tokens` on the source principal of the blueprint | `403` |
+| `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/versions` | `POST` | `namespace:read`, `blueprint:publish`, `principal:manage-tokens` on the source principal of the blueprint, and `collection:read` on the collection of the blueprint | `403`, or `400` for the collection |
 | `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/versions/{version}` | `GET` | `namespace:read`, `blueprint:read` | `404` |
 | `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/versions/{version}/retire` | `POST` | `namespace:read`, `blueprint:retire` | `403` |
 
@@ -52,14 +56,26 @@ blueprint reference as its object.
   `{"draftVersion": n}`. The server compiles every expression with the Expr
   engine, and then stores the next version. The answer is `201` with the
   version description. A draft version that is already published answers
-  `409`.
+  `409`. A draft with a `collectionID` also needs `collection:read` on that
+  collection. A collection that the namespace does not have, and one that the
+  caller cannot read, get the same answer: `400` with the code
+  `self-service.blueprint-collection-not-found`.
 - `GET .../versions/{version}` returns one version description.
 - `POST .../versions/{version}/retire` retires one version and answers `204`.
 - `GET /api/dustpan/v1/self-service/blueprints/{namespace}` returns the newest
   version of each blueprint of the namespace, as `{"versions": [...]}`.
 
 A version description holds `namespace`, `blueprint`, `number`,
-`draftVersion`, `publishedAt`, `publishedBy`, `exprVersion` and `retired`.
+`draftVersion`, `publishedAt`, `publishedBy`, `exprVersion`, `retired`,
+`collectionID` and `warnings`. The answers for one version also hold
+`collectionName`. This field is missing when the collection does not exist or
+when the caller cannot read it. The list never has it.
+
+A warning has a `kind` and a `message`:
+
+| Kind | Meaning |
+| --- | --- |
+| `no-collection` | The version names no collection, so a request cannot make a unit from it. |
 
 ## Blueprint document
 
@@ -67,6 +83,12 @@ The document is strict JSON. The server refuses an unknown field, a duplicate
 key and a document over 256 KiB. The description of the request body lists
 each field and its type. The server check stays the authority for the values
 it accepts.
+
+### Collection of the units
+
+`collectionID` is the stable ID of the collection that gets each new unit of the
+blueprint. It is optional. A write of a draft checks only the form of the ID. A
+publish checks that the collection exists in the namespace of the blueprint.
 
 ### Open enums
 
@@ -102,4 +124,5 @@ in the `self-service.` area:
 | `self-service.blueprint-too-large` | The blueprint document is larger than the limit. |
 | `self-service.blueprint-stale` | The draft changed since it was read, or the `If-Match` header is missing. |
 | `self-service.blueprint-already-published` | This draft version is already published: change the draft first. |
+| `self-service.blueprint-collection-not-found` | The blueprint names a collection that the namespace does not have, or that the author cannot read. |
 | `self-service.blueprint-limit` | The namespace holds the largest number of blueprints or versions. |

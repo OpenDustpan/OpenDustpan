@@ -133,16 +133,22 @@ func fullRecord(t *testing.T) gate.Record {
 	acme := gate.NamespaceScope("acme")
 
 	return gate.Record{
-		ID: "gdr-abcdefghij0123456789", Point: gate.PointChangePlanned,
-		Change: gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-42"}, Namespace: "acme", At: at, Subject: "alice",
-		Schema:   gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
-		PathSets: []gate.PathSetVersion{{Scope: acme, ID: "network", Version: 3}},
+		SubjectID: "",
+		ID:        "gdr-abcdefghij0123456789",
+		Point:     gate.PointChangePlanned,
+		Change:    gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-42"},
+		Namespace: "acme",
+		At:        at,
+		Subject:   "alice",
+		Schema:    gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		PathSets:  []gate.PathSetVersion{{Scope: acme, ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
-			Unit: unitRef(t), Facts: plannedFacts(), Digest: "5e1f",
+			UnitID: "",
+			Unit:   unitRef(t), Facts: plannedFacts(), Digest: "5e1f",
 			Gates: []gate.PolicyResult{{
-				Policy: gate.PolicyID{Scope: unit, ID: "cost-cap"}, Version: 2, Mode: gate.ModeEnforce,
+				Final: false, Policy: gate.PolicyID{Scope: unit, ID: "cost-cap"}, Version: 2, Mode: gate.ModeEnforce,
 				Outcome: gate.ApprovalOutcome("finance"), Matched: true, Error: false, Diagnostic: "",
-				Skipped: false, BrokenBy: "", Message: "cost rises by 15000 cents",
+				Unanswered: false, Skipped: false, BrokenBy: "", Message: "cost rises by 15000 cents", Note: "",
 			}},
 			Cause: "", Result: gate.ResultAwaitingApproval,
 		}},
@@ -151,7 +157,7 @@ func fullRecord(t *testing.T) gate.Record {
 				Name: gate.RuleRequirement("finance"), Version: 1,
 				Approvers: gate.Approvers{
 					Groups: []string{"finance"}, GroupIDs: []string{"g-finance"}, Users: []string{}, UnitOwners: false,
-					UserIDs: nil,
+					UserIDs: nil, MachineIDs: nil, HumansOnly: false,
 				},
 				Count: 2, AuthorMayApprove: false, FreshAuth: gate.FreshAuth{Set: true, Seconds: 300},
 				TimeoutSeconds: 604800,
@@ -169,7 +175,7 @@ func fullRecord(t *testing.T) gate.Record {
 					GroupIDs:   []string{},
 					Users:      []string{"carol"},
 					UnitOwners: true,
-					UserIDs:    nil,
+					UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 				},
 				Count:            1,
 				AuthorMayApprove: false,
@@ -179,10 +185,16 @@ func fullRecord(t *testing.T) gate.Record {
 				Evaluate:         false,
 			},
 		},
-		Warnings:   []string{"budget at 82 percent"},
-		AutoApply:  false,
-		Controls:   []gate.FixedControl{{Kind: gate.ControlFreeze, Passed: true, Detail: ""}},
-		BreakGlass: "", Result: gate.ResultAwaitingApproval, Action: "", Count: 1, LastAt: at,
+		Warnings:       []string{"budget at 82 percent"},
+		AutoApply:      false,
+		Controls:       []gate.FixedControl{{Kind: gate.ControlFreeze, Passed: true, Detail: ""}},
+		BreakGlass:     "",
+		Result:         gate.ResultAwaitingApproval,
+		OnlyGateErrors: false,
+		Access:         nil,
+		Action:         "",
+		Count:          1,
+		LastAt:         at,
 	}
 }
 

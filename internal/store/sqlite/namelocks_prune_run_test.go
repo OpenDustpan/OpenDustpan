@@ -73,13 +73,16 @@ func TestNameLockPruneRunLetsOtherWritesCommit(t *testing.T) {
 				CreatedAt: at, UpdatedAt: at, ID: id, Mode: session.ModeOIDC, Issuer: "https://" + id + ".idp.example",
 				DisplayName: id, ClientID: "dustpan-" + id, SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
 				OAuth: session.OAuthSettings{
-					AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "",
+					AuthorizationURL: "", TokenURL: "", UserinfoURL: "",
 					NameClaim: "", UsernameClaim: "", EmailClaim: "",
-				},
+				}, CASServerURL: "", CASSubjectAttribute: "",
+				HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+				HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 				Version: 1, AutoCreate: true, Enabled: false,
 			}
 
-			if werr := s.CreateProviderConfig(ctx, p, storetest.ServerChange(at, "sign-in-provider:"+id)); werr != nil {
+			werr := s.CreateProviderConfig(ctx, p, storetest.ServerChange(at, "sign-in-provider:"+id), allowReach)
+			if werr != nil {
 				t.Errorf("write in pause %d: %v", committed, werr)
 
 				return ok

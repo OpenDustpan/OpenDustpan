@@ -91,7 +91,7 @@ func LogServer(ctx context.Context, logger *slog.Logger, msg string, entry Field
 
 	// Defense in depth: the root middleware makes the request ID, and this
 	// check does not rely on it. A value that is not safe is left out.
-	if id, ok := safeRequestID(requestid.FromContext(ctx)); ok {
+	if id, ok := RequestID(ctx); ok {
 		rec.AddAttrs(slog.String("request_id", id))
 	}
 
@@ -207,6 +207,13 @@ func knownCause(cause string) bool {
 	default:
 		return false
 	}
+}
+
+// RequestID returns the request ID of ctx and true only when it is safe for a
+// log line. A log line outside this package gets its request ID from here, so
+// that each line has the same check.
+func RequestID(ctx context.Context) (string, bool) {
+	return safeRequestID(requestid.FromContext(ctx))
 }
 
 // safeRequestID returns id and true only when id is 1 to 64 lowercase hex

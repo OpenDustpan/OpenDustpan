@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/instance"
@@ -286,7 +287,11 @@ func (r *devRun) run(ctx context.Context) error {
 
 	r.logger = app.logger
 
+	// The lines of the default logger go to the log of dev while it runs.
+	defaultlog.Redirect(r.logger)
+
 	defer closeAppLog(ctx, &app, r.stderr)
+	defer redirectDefaultLog()
 	defer r.openLog() // A run that fails before the banner still shows its log.
 
 	if delErr := r.deleteStaleAddr(envParent); delErr != nil {
@@ -912,9 +917,13 @@ func (r *devRun) placementLine(serverURL string) string {
 
 	path := serverURL + "/api/dustpan/v1/namespaces/<namespace>/placement-rules"
 
+	// curl reads the token from standard input, so that the token is not in the
+	// arguments of a process.
+	const curl = `printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- `
+
 	return where + `, a rule for each tool puts each new Pulumi stack and each new OpenTofu workspace in the collection ` +
-		devCollection + `. List it with: curl -H "Authorization: Bearer $TOKEN" ` + path +
-		`; delete it with: curl -X DELETE -H "Authorization: Bearer $TOKEN" ` + path + `/<id>`
+		devCollection + `. List it with: ` + curl + path +
+		`; delete it with: ` + curl + `-X DELETE ` + path + `/<id>`
 }
 
 // startChanges answers the changes of the start audit entry: the command,

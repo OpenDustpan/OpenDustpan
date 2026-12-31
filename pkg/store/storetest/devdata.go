@@ -16,6 +16,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
 
@@ -65,6 +66,7 @@ func RunDevData(t *testing.T, newStore DevDataFactory) {
 		{name: "detect changes nothing and remove proves the staging area clean", test: testDevStripModes},
 		{name: "the swap refuses dev data by itself", test: testDevSwapRefuses},
 		{name: "the swap of a dev installation takes dev data", test: testDevSwapDevInstallation},
+		{name: "a dev installation refuses external values of a dev principal", test: testDevExternalPrincipal},
 		{name: "the swap refuses when it cannot read the live kind", test: testDevSwapUnreadableKind},
 		{
 			name: "a swap that keeps access keeps the live temp admins and takes no staged row",
@@ -398,10 +400,12 @@ type devStripCase struct {
 
 // approverWant is the want approvers of a gate object after the strip.
 type approverWant struct {
-	userIDs []string
-	users   []string
-	groups  []string
-	owners  bool
+	userIDs    []string
+	machines   []string
+	users      []string
+	groups     []string
+	owners     bool
+	humansOnly bool
 }
 
 const (
@@ -413,6 +417,34 @@ const (
 
 func ruleBody(groups, users string, owners bool) string {
 	return fmt.Sprintf(bodyRule, groups, users, owners)
+}
+
+func previewExemptionStripCase() devStripCase {
+	return devStripCase{
+		name:      "preview exemptions for dev creators and recipients",
+		approvers: nil, noDev: false, bodies: nil, after: nil,
+		add: func(t *testing.T, e *devExport) *devExport {
+			t.Helper()
+
+			out := e.withKeeper(t).with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+			row := func(id, recipient, creator string) map[string]any {
+				return map[string]any{
+					"id": id, "namespace_id": string(namespace.NewID()), "unit_id": "ws-net",
+					"rule_id": "Rule", "revision": "v1", "class_id": "Class", "reason": "protected Canary",
+					"principal_id": recipient, "creator_id": creator, "expiry": "dated",
+					"created_at_ms": 100, "end_ms": 200, "revoked_at_ms": 0,
+				}
+			}
+
+			return out.with(t, backup.TablePreviewExemptions,
+				row("pex-abcdefghijklmnopqrst", "prn-dev", "prn-keeper"),
+				row("pex-bbcdefghijklmnopqrst", "prn-keeper", "prn-dev"))
+		},
+		classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedPreviewExemptions: 2},
+		principals: map[string]map[backup.DevRemovalClass]int64{
+			"dev:admin": {backup.RemovedPreviewExemptions: 1},
+		},
+	}
 }
 
 //nolint:exhaustruct_v5 // Each case names only the fields that it tests.
@@ -433,6 +465,7 @@ func devStripBaseCases() []devStripCase {
 				out = out.with(t, "local_users", DevLocalUserRow("lus-dev", "prn-dev"))
 				out = out.with(t, "principal_session_generations", DevSessionGenerationRow("prn-dev"))
 				out = out.with(t, "passkeys", DevPasskeyRow("pky-dev", "prn-dev"))
+				out = out.with(t, "external_principals", DevExternalPrincipalRow("prn-dev"))
 				out = out.with(t, "principal_groups", DevGroupRow("grp-1"))
 
 				return out.with(t, "group_members", DevMemberRow("grp-1", "prn-dev"))
@@ -442,11 +475,13 @@ func devStripBaseCases() []devStripCase {
 				backup.RemovedAccessTokens: 1, backup.RemovedGroupMembers: 1, backup.RemovedPreferences: 1,
 				backup.RemovedForgeLinks: 1, backup.RemovedForgeLinkRequests: 1,
 				backup.RemovedLocalUsers: 1, backup.RemovedSessionGenerations: 1, backup.RemovedPasskeys: 1,
+				backup.RemovedExternalPrincipals: 1,
 			},
 			principals: map[string]map[backup.DevRemovalClass]int64{
 				"dev:admin": {
 					backup.RemovedGrants: 1, backup.RemovedSessions: 1, backup.RemovedAccessTokens: 1,
-					backup.RemovedGroupMembers: 1, backup.RemovedPreferences: 1, backup.RemovedForgeLinks: 1,
+					backup.RemovedExternalPrincipals: 1,
+					backup.RemovedGroupMembers:       1, backup.RemovedPreferences: 1, backup.RemovedForgeLinks: 1,
 					backup.RemovedForgeLinkRequests: 1, backup.RemovedLocalUsers: 1,
 					backup.RemovedSessionGenerations: 1, backup.RemovedPasskeys: 1,
 				},
@@ -478,18 +513,15 @@ func devStripBaseCases() []devStripCase {
 			},
 		},
 		{
-			name: "a provider with the reserved ID, its issuer record and its sign-in requests",
+			name: "a provider with the reserved ID and its issuer record",
 			add: func(t *testing.T, e *devExport) *devExport {
 				t.Helper()
 
 				out := e.with(t, "sign_in_providers", DevProviderRow("dev"), DevProviderRow("google"))
-				out = out.with(t, "oidc_providers", DevIssuerRow("dev"), DevIssuerRow("DEV"), DevIssuerRow("google"))
 
-				return out.with(t, "sign_in_requests",
-					DevSignInRequestRow("req-1", "dev"), DevSignInRequestRow("req-2", "Dev"),
-					DevSignInRequestRow("req-3", "google"))
+				return out.with(t, "oidc_providers", DevIssuerRow("dev"), DevIssuerRow("DEV"), DevIssuerRow("google"))
 			},
-			classes: map[backup.DevRemovalClass]int64{backup.RemovedProviders: 3, backup.RemovedSignInRequests: 2},
+			classes: map[backup.DevRemovalClass]int64{backup.RemovedProviders: 3},
 		},
 		{
 			name: "a session of the reserved provider for a person who is not a dev person",
@@ -512,6 +544,7 @@ func devStripBaseCases() []devStripCase {
 			},
 			classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedSessions: 2},
 		},
+		previewExemptionStripCase(),
 		{
 			name: "temp admins by principal ID and by subject in another case",
 			add: func(t *testing.T, e *devExport) *devExport {
@@ -865,24 +898,37 @@ func RunDevStripUserIDsLockstep(t *testing.T, newStore DevDataFactory) {
 	})
 
 	for _, tc := range []struct {
-		name, body string
-		users, ids []string
-		replaced   bool
+		name, body           string
+		users, ids, machines []string
+		replaced, humansOnly bool
 	}{
 		{
 			name:  "nil IDs",
 			body:  `{"approvers":{"users":["alice","dev:admin"],"userIds":null},"count":1}`,
-			users: []string{"alice"}, ids: nil, replaced: false,
+			users: []string{"alice"}, ids: nil, machines: nil, replaced: false, humansOnly: false,
 		},
 		{
 			name:  "dev subject at index 1 removes ID at index 1",
 			body:  `{"approvers":{"users":["alice","dev:admin","bob"],"userIds":["a","d","b"]},"count":1}`,
-			users: []string{"alice", "bob"}, ids: []string{"a", "b"}, replaced: false,
+			users: []string{"alice", "bob"}, ids: []string{"a", "b"}, machines: nil, replaced: false, humansOnly: false,
 		},
 		{
 			name:  "no ID for the placeholder",
 			body:  `{"approvers":{"users":["dev:admin"],"userIds":["d"]},"count":1}`,
-			users: []string{"!no-approver"}, ids: nil, replaced: true,
+			users: []string{"!no-approver"}, ids: nil, machines: nil, replaced: true, humansOnly: false,
+		},
+		{
+			name: "a machine stays the only approver",
+			body: `{"approvers":{"users":["dev:admin"],"userIds":["d"],` +
+				`"machineIds":["prn-bot"]},"count":1}`,
+			users: []string{}, ids: []string{}, machines: []string{"prn-bot"}, replaced: false, humansOnly: false,
+		},
+		{
+			name: "a human approval stays required after the dev user is removed",
+			body: `{"approvers":{"users":["dev:admin","alice"],"userIds":["d","a"],` +
+				`"machineIds":["prn-bot"],"humansOnly":true},"count":1}`,
+			users: []string{"alice"}, ids: []string{"a"}, machines: []string{"prn-bot"},
+			replaced: false, humansOnly: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -903,7 +949,10 @@ func RunDevStripUserIDsLockstep(t *testing.T, newStore DevDataFactory) {
 					{Kind: kindRule, Scope: "installation", ID: "rule-a", Replaced: tc.replaced},
 				},
 				bodies: map[string]approverWant{
-					"rule-a": {users: tc.users, userIDs: tc.ids, groups: nil, owners: false},
+					"rule-a": {
+						users: tc.users, userIDs: tc.ids, machines: tc.machines,
+						groups: nil, owners: false, humansOnly: tc.humansOnly,
+					},
 				},
 			})
 		})
@@ -1071,7 +1120,9 @@ func assertAgentRowsGone(t *testing.T, dst DevDataStore, agentID string) {
 
 // approversOf is the approvers member of a stored body.
 type approversOf struct {
+	HumansOnly bool     `json:"humansOnly"`
 	UserIDs    []string `json:"userIds"`
+	MachineIDs []string `json:"machineIds"`
 	Groups     []string `json:"groups"`
 	Users      []string `json:"users"`
 	UnitOwners bool     `json:"unitOwners"`
@@ -1114,9 +1165,9 @@ func checkAfterBodies(t *testing.T, tc devStripCase, rows []map[string]any) {
 
 		if !reflect.DeepEqual(doc.Approvers.UserIDs, want.userIDs) ||
 			!slices.Equal(doc.Approvers.Users, want.users) || !slices.Equal(doc.Approvers.Groups, want.groups) ||
+			!slices.Equal(doc.Approvers.MachineIDs, want.machines) || doc.Approvers.HumansOnly != want.humansOnly ||
 			doc.Approvers.UnitOwners != want.owners || doc.Count != 1 {
-			t.Fatalf("%s: body of %q = %s, want users %v IDs %v groups %v owners %v",
-				tc.name, id, body, want.users, want.userIDs, want.groups, want.owners)
+			t.Fatalf("%s: body of %q = %s, want approvers %+v and count 1", tc.name, id, body, want)
 		}
 	}
 }
@@ -1340,11 +1391,6 @@ func devSwapCases() []struct {
 
 			return e.with(t, "sign_in_providers", DevProviderRow("dev"))
 		}},
-		{name: "a sign-in request of the reserved provider", add: func(t *testing.T, e *devExport) *devExport {
-			t.Helper()
-
-			return e.with(t, "sign_in_requests", DevSignInRequestRow("req-1", "dev"))
-		}},
 		{name: "a grant whose text subject names a dev principal", add: func(t *testing.T, e *devExport) *devExport {
 			t.Helper()
 
@@ -1395,6 +1441,10 @@ func hostileApproverBodies() map[string]string {
 		"the Kelvin sign in a key":           `{"approvers":{"users":["alice"],"\u212aey":1,"unitOwners":false,"unitOwner\u017f":true},"count":1}`,
 		"user IDs twice":                     `{"approvers":{"users":["alice"],"userIds":["a"],"userIds":["b"]}}`,
 		"user IDs in another case":           `{"approvers":{"users":["alice"],"userIDs":["a"]}}`,
+		"a machine list in another case":     `{"approvers":{"users":["alice"],"machineIDs":["prn-bot"]}}`,
+		"humans only in another case":        `{"approvers":{"users":["dev:admin"],"HumansOnly":true}}`,
+		"humans only twice":                  `{"approvers":{"users":["dev:admin"],"humansOnly":true,"humansOnly":false}}`,
+		"invalid machine IDs":                `{"approvers":{"users":["dev:admin"],"machineIds":true}}`,
 		"invalid user IDs":                   `{"approvers":{"users":["alice"],"userIds":true}}`,
 		"users twice":                        `{"approvers":{"users":["alice"],"users":["dev:admin"]},"count":1}`,
 		"users twice in other cases":         `{"approvers":{"users":["alice"],"USERS":["dev:admin"]},"count":1}`,
@@ -1546,6 +1596,31 @@ func testDevSwapDevInstallation(t *testing.T, env *devEnv) {
 
 	if !slices.Contains(column(tableRows(t, dst, "principals"), "subject"), "dev:admin") {
 		t.Fatal("the dev installation lost dev:admin in a restore of a dev backup")
+	}
+}
+
+// testDevExternalPrincipal stages a dev principal with external values, which no
+// sign-in gives. A production installation takes them into the staging area, and
+// its swap refuses them when no strip ran. No strip runs on a dev installation,
+// so its stage refuses them.
+func testDevExternalPrincipal(t *testing.T, env *devEnv) {
+	t.Helper()
+
+	export := env.export(t).with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+	export = export.with(t, "external_principals", DevExternalPrincipalRow("prn-dev"))
+
+	production := env.newStore(t, installation.KindProduction)
+	export.mustStage(t, production)
+
+	if err := production.ApplyStaging(t.Context()); !errors.Is(err, backup.ErrDevBackupRefused) {
+		t.Errorf("swap of a production installation with no strip = %v, want ErrDevBackupRefused", err)
+	}
+
+	opts := backup.StageOptions{BackupKind: installation.KindDev, AllowDev: false, RestoreAt: restoreAt()}
+
+	_, err := export.stage(t, env.newStore(t, installation.KindDev), opts)
+	if !errors.Is(err, backup.ErrCorrupt) {
+		t.Errorf("stage of a dev installation = %v, want ErrCorrupt", err)
 	}
 }
 
@@ -1740,6 +1815,7 @@ func testDevRecordReport(t *testing.T, env *devEnv) {
 	}
 
 	report := backup.DevStripReport{
+		LeftOutJobs: nil,
 		Principals: []backup.DevRemoval{{
 			Subject: "dev:admin", SubjectCut: false,
 			Counts: map[backup.DevRemovalClass]int64{backup.RemovedGrants: 2},
@@ -1753,7 +1829,13 @@ func testDevRecordReport(t *testing.T, env *devEnv) {
 		Warnings:       []backup.RestoreWarningCode{backup.WarnDevBackupIntoProduction},
 		PreBackupFound: nil,
 		NotHeld:        nil,
-		ErrorCode:      "",
+		UnprovenKey:    nil,
+		Jobs:           nil,
+		Runners: &backup.RunnerChanges{
+			RetiredRunners: 1, KeptRunnerKeys: 2, DrainingRunners: 6, EndedJoinTokens: 3,
+			ActiveRunners: 4, OpenJoinTokens: 5,
+		},
+		ErrorCode: "",
 	}
 
 	fence := restoreClaim(t, dst, record.ID).Step(backup.RestoreStepCheck)

@@ -67,6 +67,21 @@ func (g Guard) AuthorizeObject(
 		return err
 	}
 
+	return g.AuthorizeUnit(ctx, r, p, obj, c)
+}
+
+// AuthorizeUnit is AuthorizeObject without the read on c.Namespace. It is for a job
+// token, which can read the unit of its job and no namespace. The caller first
+// makes sure that the request names only what that token may know.
+func (g Guard) AuthorizeUnit(
+	ctx context.Context,
+	r *http.Request,
+	p identity.Principal,
+	obj identity.Object,
+	c Checks,
+) error {
+	var err error
+
 	for _, action := range c.Reads {
 		err = readRefusal(action, g.Refusals.Authorize(ctx, r, p, action, obj), c.NotFound)
 		if err != nil {

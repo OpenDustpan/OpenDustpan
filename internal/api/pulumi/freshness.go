@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -75,13 +74,18 @@ func (h *Handler) checkFresh(r *http.Request) (string, error) {
 	// This check does not rely on the service or the store to ask for a fresh
 	// step. A nil policy requires the step.
 	err := h.freshGuard.Require(ctx, "")
+
+	if step, ok := errors.AsType[*sessionauth.FactorStepError](err); ok {
+		return step.Path, err
+	}
+
 	if !errors.Is(err, errReauthenticate) {
 		return "", err
 	}
 
 	in, _ := sessionauth.SignInFrom(ctx)
 
-	return sessionauth.SignInStartPrefix + url.PathEscape(in.Provider) + "?fresh=1", err
+	return in.FreshPath(ctx), err
 }
 
 // freshCheck is the check of the fresh guard. It returns nil when the request
@@ -105,12 +109,14 @@ func (h *Handler) freshCheck(ctx context.Context, _ string) error {
 		window = policy.FreshAuth
 	}
 
-	// A sign-in after now has a negative age and is refused like an old one.
-	if sessionauth.Fresh(h.sessions.Now(), in.At, window) {
-		return nil
+	// The check applies the rule of built-in MFA, and the age of the sign-in
+	// while built-in MFA is off.
+	err := h.sessions.CheckSignIn(ctx, in, window)
+	if errors.Is(err, sessionauth.ErrSignInStale) {
+		return errReauthenticate
 	}
 
-	return errReauthenticate
+	return err
 }
 
 // freshReveal wraps a route that needs a fresh authentication: an access token
@@ -132,12 +138,22 @@ func (h *Handler) freshReveal(serve RouteHandler) RouteHandler {
 
 		w.Header().Set("Cache-Control", noStoreValue)
 
-		h.appendRevealEntry(ctx, revealAudit{
+		refused := revealAudit{
 			request: r, principal: p, object: obj, version: r.PathValue("version"), path: "",
 			outcome: audit.OutcomeFailure,
-		})
+		}
+		if auditErr := h.appendRevealEntry(ctx, refused); auditErr != nil {
+			h.logger.WarnContext(ctx, "refused reveal has no audit entry")
+		}
+
+		_, factorStep := errors.AsType[*sessionauth.FactorStepError](err)
 
 		switch {
+		case factorStep:
+			h.writeJSON(ctx, w, http.StatusForbidden, freshRefusalResponse{
+				Message: err.Error(), Reauthenticate: path, ErrorCode: errcode.MFAFreshStepRequired,
+				Code: http.StatusForbidden,
+			})
 		case errors.Is(err, errFreshStepRequired):
 			h.writeJSON(ctx, w, http.StatusForbidden, freshRefusalResponse{
 				Message:        err.Error(),

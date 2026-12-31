@@ -233,7 +233,7 @@ func newGitHostService(cfg *settings, ns *namespace.Service, m *metrics.ServerMe
 	}
 
 	svc, err := forge.NewService(forge.Config{
-		EventPlanners: nil,
+		EventPlanners: eventPlanners(cfg),
 		Store:         cfg.gitHost.store,
 		Namespaces:    gitHostNamespaces{ns},
 		Secrets:       secrets,

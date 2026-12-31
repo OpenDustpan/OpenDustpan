@@ -153,8 +153,8 @@ func (s setup) signIn(t *testing.T, opts oauth.Options) (oauth.Identity, error) 
 	authURL, pending := s.client.Begin(opts)
 	back := authorize(t, s.provider, authURL)
 
-	if err := oauth.CheckState(back.state, pending); err != nil {
-		t.Fatalf("state of the callback: %v", err)
+	if back.state == "" || back.state != pending.State {
+		t.Fatal("the callback has another state than the request")
 	}
 
 	return s.client.Finish(t.Context(), back.code, pending)
@@ -891,40 +891,6 @@ func TestFinishIssuedAt(t *testing.T) {
 	}
 }
 
-func TestCheckState(t *testing.T) {
-	t.Parallel()
-
-	pending := func(state string) oauth.Pending {
-		return oauth.Pending{State: state, Nonce: "", Verifier: "", MaxAge: 0, HasMaxAge: false}
-	}
-
-	for _, tc := range []struct {
-		name    string
-		got     string
-		pending oauth.Pending
-		wantErr bool
-	}{
-		{name: "same state", got: "state-1", pending: pending("state-1"), wantErr: false},
-		{name: "other state", got: "state-2", pending: pending("state-1"), wantErr: true},
-		{name: "prefix", got: "state", pending: pending("state-1"), wantErr: true},
-		{name: "empty state", got: "", pending: pending("state-1"), wantErr: true},
-		{name: "empty pending", got: "", pending: pending(""), wantErr: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := oauth.CheckState(tc.got, tc.pending)
-			if tc.wantErr && !errors.Is(err, oauth.ErrState) {
-				t.Fatalf("CheckState error = %v, want ErrState", err)
-			}
-
-			if !tc.wantErr && err != nil {
-				t.Fatalf("CheckState error = %v, want nil", err)
-			}
-		})
-	}
-}
-
 func TestBeginWithState(t *testing.T) {
 	t.Parallel()
 
@@ -1166,5 +1132,22 @@ func TestNewNeverEchoesTheIssuerInAnError(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFinishRefusesNoVerifier proves that a callback whose sign-in request has no
+// PKCE verifier exchanges no code.
+func TestFinishRefusesNoVerifier(t *testing.T) {
+	t.Parallel()
+
+	s := newSetup(t, oauthtest.RS256, noFaults())
+
+	authURL, pending := s.client.Begin(oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
+	code := authorize(t, s.provider, authURL).code
+	pending.Verifier = ""
+
+	id, err := s.client.Finish(t.Context(), code, pending)
+	if !errors.Is(err, oauth.ErrState) || id.Subject != "" {
+		t.Fatalf("finish with no verifier = %+v, %v, want ErrState", id, err)
 	}
 }

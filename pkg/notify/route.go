@@ -109,14 +109,8 @@ type Sink struct {
 // ValidateWrite, so that a stored sink whose host was valid before the
 // allowlist still lists, sends and restores.
 func (s Sink) Validate() error {
-	switch {
-	case !strings.HasPrefix(s.ID, SinkIDPrefix):
-		return fmt.Errorf("%w: a sink ID starts with %q", ErrInvalid, SinkIDPrefix)
-	case s.Scope.Validate() != nil || s.Name == "" || len(s.Name) > MaxNameLen:
-		return fmt.Errorf("%w: a sink needs a scope and a name of 1 to %d bytes", ErrInvalid, MaxNameLen)
-	case len(s.SecretRefs) > MaxSinkSecrets || slices.ContainsFunc(s.SecretRefs, badRef):
-		return fmt.Errorf("%w: a sink has at most %d secrets, each an identifier of at most %d bytes", ErrInvalid,
-			MaxSinkSecrets, MaxRefLen)
+	if err := s.validFields(); err != nil {
+		return err
 	}
 
 	if err := s.validPlatform(); err != nil {
@@ -133,6 +127,21 @@ func (s Sink) Validate() error {
 	default:
 		return fmt.Errorf("%w: unknown sink kind %q", ErrInvalid, s.Kind)
 	}
+}
+
+// validRefs returns ErrInvalid for too many secret refs, for a ref that is not
+// an identifier and for a ref that repeats.
+func validRefs(refs []string) error {
+	if len(refs) > MaxSinkSecrets || slices.ContainsFunc(refs, badRef) {
+		return fmt.Errorf("%w: a sink has at most %d secrets, each an identifier of at most %d bytes", ErrInvalid,
+			MaxSinkSecrets, MaxRefLen)
+	}
+
+	if sorted := slices.Sorted(slices.Values(refs)); len(slices.Compact(sorted)) != len(refs) {
+		return fmt.Errorf("%w: each secret of a sink has its own identifier", ErrInvalid)
+	}
+
+	return nil
 }
 
 // ValidateWrite is Validate plus the host allowlist of WebhookHost and
@@ -230,6 +239,49 @@ func (s Sink) ValidateSecrets(secrets []SinkSecret) error {
 	}
 
 	return nil
+}
+
+// SendsElsewhere reports whether s sends to another place than the stored
+// sink with the target and the secret refs: a new target or a new URL, and for
+// a chat sink also a new access token. The signing keys of a webhook sink are
+// not its place. A key proves to the receiver who sent a request, so a person
+// can rotate the keys while each approved subscription keeps sending.
+func (s Sink) SendsElsewhere(target string, refs []string) bool {
+	if s.Target != target {
+		return true
+	}
+
+	if s.Kind != SinkWebhook {
+		return !slices.Equal(s.SecretRefs, refs)
+	}
+
+	// Defense in depth: Validate keeps one URL item first in each webhook
+	// sink. This check stays so that a sink that skipped it counts as another
+	// place, and suspends.
+	return len(refs) == 0 || len(s.SecretRefs) == 0 || s.SecretRefs[0] != refs[0]
+}
+
+// SigningKeyIDs returns the IDs of the signing keys of a webhook sink, the
+// oldest first, and nil for every other sink. An ID is no secret.
+func (s Sink) SigningKeyIDs() []string {
+	if s.Kind != SinkWebhook || len(s.SecretRefs) < 2 {
+		return nil
+	}
+
+	return slices.Clone(s.SecretRefs[1:])
+}
+
+// validFields returns ErrInvalid for an ID, a scope, a name or a list of secret
+// refs that breaks a bound that each kind of sink has.
+func (s Sink) validFields() error {
+	switch {
+	case !strings.HasPrefix(s.ID, SinkIDPrefix):
+		return fmt.Errorf("%w: a sink ID starts with %q", ErrInvalid, SinkIDPrefix)
+	case s.Scope.Validate() != nil || s.Name == "" || len(s.Name) > MaxNameLen:
+		return fmt.Errorf("%w: a sink needs a scope and a name of 1 to %d bytes", ErrInvalid, MaxNameLen)
+	default:
+		return validRefs(s.SecretRefs)
+	}
 }
 
 // validAllowedHost applies the host allowlist to the target of a webhook or
@@ -539,8 +591,8 @@ const (
 )
 
 // ReasonSinkChanged is the reason of a subscription that the store
-// suspended because a person changed the kind, the target or the secrets
-// of its sink. The creator approved the old destination, not the new one,
+// suspended because its sink now sends to another place: see
+// Sink.SendsElsewhere. The creator approved the old destination, not the new one,
 // so the subscription delivers nothing until a person resumes it.
 const ReasonSinkChanged = "the destination of the sink changed"
 
@@ -632,6 +684,10 @@ const (
 	// ActionReadCost is the action to read the costs and budgets of a
 	// namespace.
 	ActionReadCost = "namespace:read-cost"
+	// ActionReadUnit is the read action on a unit.
+	ActionReadUnit = "unit:read"
+	// ActionReadJob is the action to read the jobs of a unit.
+	ActionReadJob = "job:read"
 	// ActionManagePrincipalTokens is the action to list the access tokens of
 	// the service principals of a namespace.
 	ActionManagePrincipalTokens = "namespace:manage-principal-tokens"
@@ -674,17 +730,45 @@ func ScopeActions(n Notification) []string {
 	}
 }
 
+// UnitActions returns the actions on the unit of n that a principal needs to
+// read n: the read action of the unit, and for the notification of a job also
+// ActionReadJob. So a job reaches no list, subscription or notice of a principal
+// that cannot read the jobs of the unit.
+func UnitActions(n Notification) []string {
+	if n.AboutJob() {
+		return []string{ActionReadUnit, ActionReadJob}
+	}
+
+	return []string{ActionReadUnit}
+}
+
+// AboutJob reports whether n is a notification of a job. It decides by the
+// prefix of the type, so a new type of a job needs the same access.
+func (n Notification) AboutJob() bool {
+	return strings.HasPrefix(string(n.Type), "job.")
+}
+
 // Reader decides whether a principal can read a notification. The
 // identity package implements it.
 type Reader interface {
 	// CanRead reports whether the principal id can read n: the principal
 	// holds each action of ScopeActions(n) on the scope of n, and, for a
-	// unit, the read action of the unit, through the grants on the unit
-	// and on its collections. It returns false and no error for an
-	// unknown or disabled principal. It returns an error only when it
+	// unit, each action of UnitActions(n), through the grants on the unit
+	// and on its collections. For a notification about a collection, the
+	// principal also holds the read action of that collection. It returns
+	// false and no error for the notification of a job that names no unit,
+	// for a unit or a collection with no stable ID, and for an unknown or
+	// disabled principal. It returns an error only when it
 	// cannot decide. The notification list of the API, Route, Readers and
 	// BeforeAttempt all call it.
 	CanRead(ctx context.Context, id string, n Notification) (bool, error)
+	// ScopeRefusal returns why the principal id cannot manage the
+	// subscriptions of scope: ReasonCreatorAddress when an IP allowlist
+	// refuses, and ReasonCreatorAccess for each other refusal, for example a
+	// missing action of ScopeActions for NotificationsObject(scope), or an
+	// unknown or disabled principal. It returns the empty string when the
+	// principal can. It returns an error only when it cannot decide.
+	ScopeRefusal(ctx context.Context, id string, scope Scope) (string, error)
 }
 
 // Access is the Reader and the Contacts that BeforeAttempt checks. The
@@ -913,8 +997,8 @@ func BeforeAttempt(ctx context.Context, d Delivery, sub Subscription, n Notifica
 
 // SendsFor reports whether the subscription sub still sends the delivery
 // d: sub is the subscription of d, is active, sends to the sink of d, and
-// has the principal of d as its CreatedBy. BeforeAttempt and
-// Deliveries.Redeliver apply it.
+// has the principal of d as its CreatedBy. BeforeAttempt,
+// Deliveries.ReadClaim and Deliveries.Redeliver apply it.
 func SendsFor(sub Subscription, d Delivery) bool {
 	// Defense in depth: the store keys each delivery by the scope ID and
 	// checks this before each attempt. This check stays so that a delivery of
@@ -1142,7 +1226,7 @@ func SinkTestNotification(s Sink, id string, at time.Time) Notification {
 		Severity:   SeverityInfo,
 		Summary:    "This is a test message. No event happened. It checks the notification sink " + s.ID + ".",
 		Links:      nil,
-		Attributes: map[string]string{"sink": s.ID, "test": "true"},
+		Attributes: map[string]string{sinkAttribute: s.ID, "test": "true"},
 		Recipients: nil,
 		DedupeKey:  id,
 		At:         at,

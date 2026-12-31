@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
@@ -52,7 +53,7 @@ const (
 	// key, size and checksum, about 200 bytes for each blob, and the server
 	// sets no limit on the blob count. 64 MiB holds about 300,000 blobs and
 	// still stops a hostile or broken server.
-	MaxManifestAnswerBytes = 64 << 20
+	MaxManifestAnswerBytes = servertext.MaxAnswer
 )
 
 // Sentinel errors of the backup subcommand. Each error text names what
@@ -166,16 +167,19 @@ type BackupManifest struct {
 	SQLSize int64 `json:"sqlSize"`
 	// RegistryFiles holds one section per namespace with release files.
 	RegistryFiles map[string]backup.RegistryFileSection `json:"registryFiles"`
+	// LeftOutJobs names the ended jobs whose body the backup left out.
+	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
 }
 
 // BackupStatusResponse answers one backup: its state and, when the backup
 // succeeded, the manifest.
 type BackupStatusResponse struct {
-	ExpiryCount *int64          `json:"expiryCount"`
-	ID          string          `json:"id"`
-	State       string          `json:"state"`
-	Error       string          `json:"error"`
-	Manifest    *BackupManifest `json:"manifest"`
+	ExpiryCount       *int64          `json:"expiryCount"`
+	LivingExpiryCount *int64          `json:"livingExpiryCount"`
+	ID                string          `json:"id"`
+	State             string          `json:"state"`
+	Error             string          `json:"error"`
+	Manifest          *BackupManifest `json:"manifest"`
 }
 
 // BackupCommand runs `opendustpan backup`: it starts a backup, waits until
@@ -213,7 +217,7 @@ func BackupCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 
-	token, err := BackupToken()
+	token, err := BackupToken(ctx)
 	if err != nil {
 		return err
 	}
@@ -254,14 +258,14 @@ func BackupCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 // file in DUSTPAN_ADMIN_TOKEN_FILE when the variable is empty: the first
 // token, as the server signs each token in as a distinct administrator. No
 // token is an error that names both settings and the one command that helps.
-func BackupToken() (string, error) {
-	return backupTokenFor("run opendustpan backup again")
+func BackupToken(ctx context.Context) (string, error) {
+	return backupTokenFor(ctx, "run opendustpan backup again")
 }
 
 // backupTokenFor is BackupToken with the one command that helps given by the
 // caller, so that the error of each command names that command.
-func backupTokenFor(rerun string) (string, error) {
-	tokens, err := LoadAdminTokensFrom(os.LookupEnv)
+func backupTokenFor(ctx context.Context, rerun string) (string, error) {
+	tokens, err := LoadAdminTokensFrom(ctx, os.LookupEnv)
 	if err != nil && !errors.Is(err, ErrAdminTokenMissing) {
 		return "", err
 	}
@@ -507,12 +511,38 @@ func backupRegistryFilesText(doc BackupStatusResponse) string {
 	return fmt.Sprintf("registry files: %d files, %d bytes", report.Count, report.TotalBytes)
 }
 
-// backupExpiryLine leaves output unchanged for a server that omits the count.
-func backupExpiryLine(count *int64) string {
-	if count == nil {
-		return ""
+// leftOutHead starts each line that names jobs whose record a backup left out.
+const leftOutHead = "warning: the backup left out the unreadable record of ended jobs: "
+
+// writeLeftOutJobs prints one line for each group of ended jobs whose record
+// the backup left out. The backup restores, and the job history keeps the ID,
+// the unit, the state and the times of each job.
+func writeLeftOutJobs(stdout io.Writer, left *backup.LeftOutJobs) error {
+	if left == nil {
+		return nil
 	}
-	return fmt.Sprintf("claim expiries: %d\n", *count)
+
+	for _, line := range left.Texts(leftOutHead) {
+		if _, err := fmt.Fprintln(stdout, line); err != nil {
+			return fmt.Errorf("write output: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// backupExpiryLine leaves output unchanged for a server that omits a count.
+func backupExpiryLine(count, living *int64) string {
+	line := ""
+	if count != nil {
+		line = fmt.Sprintf("claim expiries: %d\n", *count)
+	}
+
+	if living != nil {
+		line += fmt.Sprintf("claim expiries with a live process since the last recorded step: %d\n", *living)
+	}
+
+	return line
 }
 
 // writeBackupReport prints the ID, the state, the SQL size and the registry
@@ -521,7 +551,7 @@ func backupExpiryLine(count *int64) string {
 // sealed OpenTofu state, so the operator protects the target and keeps the
 // key apart from it (ADR 41 decision 10).
 func writeBackupReport(stdout io.Writer, doc BackupStatusResponse) error {
-	line := backupExpiryLine(doc.ExpiryCount)
+	line := backupExpiryLine(doc.ExpiryCount, doc.LivingExpiryCount)
 	if _, err := fmt.Fprintf(stdout, "backup %s %s%s\n%s", doc.ID, doc.State, backupSizeText(doc), line); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
@@ -543,5 +573,9 @@ func writeBackupReport(stdout io.Writer, doc BackupStatusResponse) error {
 		}
 	}
 
-	return nil
+	if doc.Manifest == nil {
+		return nil
+	}
+
+	return writeLeftOutJobs(stdout, doc.Manifest.LeftOutJobs)
 }

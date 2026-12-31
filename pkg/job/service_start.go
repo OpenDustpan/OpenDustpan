@@ -25,7 +25,8 @@ import (
 // missingPort reports whether cfg lacks a required port.
 func (c *ServiceConfig) missingPort() bool {
 	return c.Store == nil || c.Units == nil || c.Planner == nil || c.Decider == nil || c.Authorizer == nil ||
-		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || len(c.Executors) == 0
+		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || c.SourceLimit == nil ||
+		c.FreshAccess == nil || len(c.Executors) == 0
 }
 
 // indexExecutors returns the executors by kind. It returns ErrInvalid for a
@@ -46,7 +47,7 @@ func indexExecutors(list []Executor) (map[ExecutorKind]Executor, error) {
 
 // checkRequest returns the source kind of the start and the error of a
 // request that is not valid. It changes nothing in req.
-func checkRequest(a Actor, req *StartRequest) (SourceKind, error) {
+func checkRequest(a Actor, req *StartRequest, f *followsAdmission) (SourceKind, error) {
 	if a.Principal.Subject == "" {
 		return "", fmt.Errorf("%w: a start needs a principal", ErrInvalid)
 	}
@@ -55,7 +56,7 @@ func checkRequest(a Actor, req *StartRequest) (SourceKind, error) {
 	// would let any step widen what it runs, and loop. Defense in depth: the
 	// grants of a job token hold no start action. This check stays so that a
 	// role with too many actions never lets a job token start a job.
-	if a.Principal.Credential == identity.CredentialJobToken {
+	if a.Principal.ClaimsJob() {
 		// The refusal is not a missing permission, so it is a policy refusal
 		// of the job and not a denial.
 		return "", fmt.Errorf("%w: a job token cannot start a job", ErrPolicyDenied)
@@ -86,7 +87,7 @@ func checkRequest(a Actor, req *StartRequest) (SourceKind, error) {
 		return "", err
 	}
 
-	err = checkTrigger(a, source, req.Trigger)
+	err = checkTrigger(a, source, req.Trigger, f)
 	if err != nil {
 		return "", err
 	}
@@ -253,6 +254,28 @@ func checkUnitName(name string) error {
 	return nil
 }
 
+func (s *service) startUnit(
+	ctx context.Context,
+	a Actor,
+	source SourceKind,
+	req *StartRequest,
+	f *followsAdmission,
+) (identity.Object, error) {
+	if f != nil {
+		if err := s.admitFollows(ctx, a, req, f); err != nil {
+			return identity.Object{}, err
+		}
+	}
+	unit, err := s.unitOf(ctx, a, source, req)
+	if f != nil && err != nil {
+		return identity.Object{}, s.followsRefusal(ctx, f, err)
+	}
+	if f != nil && unit != f.Expected.Unit {
+		return identity.Object{}, identity.ErrDenied
+	}
+	return unit, err
+}
+
 // unitOf finds the unit. A unit that does not exist gives an error that wraps
 // identity.ErrDenied with the text that a refusal of the actions has, so that
 // the answer is no oracle for the names of units.
@@ -273,7 +296,7 @@ func (s *service) unitOf(ctx context.Context, a Actor, source SourceKind, req *S
 	unit, err := s.units.Unit(ctx, ref)
 
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case unitMissing(err):
 		return identity.Object{}, fmt.Errorf("%w: %s", identity.ErrDenied, errNoUnit)
 	case err != nil:
 		return identity.Object{}, fmt.Errorf("find unit: %w", err)
@@ -290,6 +313,12 @@ func (s *service) unitOf(ctx context.Context, a Actor, source SourceKind, req *S
 	}
 
 	return unit, nil
+}
+
+// unitMissing says that the unit does not exist. A failed check does not prove
+// it, also when its error wraps ErrNotFound.
+func unitMissing(err error) bool {
+	return errors.Is(err, ErrNotFound) && !errors.Is(err, ErrCheckUnavailable)
 }
 
 // preAuthorize returns nil when the principal of a holds the start action of
@@ -456,12 +485,35 @@ func (s *service) authorizeAll(ctx context.Context, a Actor, reqs []Requirement)
 	return nil
 }
 
+// gateReadError keeps the public refusal and its cause for existing callers.
+// Callers that need to retry a failed read can also match ErrCheckUnavailable.
+type gateReadError struct{}
+
+func (gateReadError) Error() string {
+	return ErrGateEnforced.Error() + ": the gates of the unit cannot be read, so the start is refused"
+}
+
+func (gateReadError) Unwrap() error { return ErrGateEnforced }
+
+func (gateReadError) Is(target error) bool { return target == ErrCheckUnavailable }
+
 // checkGates returns an error that wraps ErrGateEnforced when an enforced
-// gate at change.propose or state.write covers unit. Defense in depth: the
+// gate covers the unit of the job. Defense in depth: the
 // gate service refuses the writes of state with these gates too. This check
 // stays so that a job never starts on a unit whose gate nobody evaluates at
 // the start, and it fails closed when the guard cannot answer.
-func (s *service) checkGates(ctx context.Context, unit identity.Object) error {
+//
+// It also refuses a job that needs a part that this server does not have. The
+// claim of each phase asks the same question and does not rely on this check.
+func (s *service) checkGates(ctx context.Context, unit identity.Object, spec *Spec) error {
+	changes := spec.ChangesResources()
+
+	if changes {
+		if err := s.gates.MissingParts(); err != nil {
+			return fmt.Errorf("start %s: %w", spec.Operation, err)
+		}
+	}
+
 	enforced, err := s.gates.Enforced(ctx, unit)
 	if err != nil {
 		// The text of the cause may hold detail of a driver. The log keeps it
@@ -469,7 +521,11 @@ func (s *service) checkGates(ctx context.Context, unit identity.Object) error {
 		s.log.ErrorContext(ctx, "read the gates of a unit", slog.String("unit", unit.String()),
 			slog.String("error", err.Error()))
 
-		return fmt.Errorf("%w: the gates of the unit cannot be read, so the start is refused", ErrGateEnforced)
+		return gateReadError{}
+	}
+
+	if !changes {
+		enforced = gatesOfPlan(enforced)
 	}
 
 	if len(enforced) > 0 {
@@ -578,16 +634,10 @@ func (s *service) create(
 		return Job{}, false, err
 	}
 
-	j := s.newJob(a, &decided{
+	return s.startCoded(ctx, a, origin, &codedStart{
 		source: source, req: req, spec: spec, kinds: kinds, gates: gates, bg: bg, starterID: starterID,
+		fence: fence, policyVersion: decision.PolicyVersion,
 	})
-
-	e, err := s.entry(a, req, &j, decision.PolicyVersion)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	return s.persist(ctx, &j, fence, e, func() error { return s.checkStartWrite(ctx, a, req, &j, origin) })
 }
 
 // checkGates refuses a set of approval gates of one phase that the matching
@@ -697,31 +747,34 @@ func (s *service) newJob(a Actor, c *decided) Job {
 		NamespaceID: "",
 		Spec:        c.spec,
 		State:       StateQueued,
-		Wait:        WaitNone,
-		Reason:      "",
+		WaitsFor:    "", Wait: WaitNone,
+		Reason: "",
 		Phases: make(
 			[]Phase,
 			len(c.kinds),
 		),
-		Current:        0,
-		StartedBy:      a.Principal.Subject,
-		StartedByID:    c.starterID,
-		Source:         c.source,
-		Agent:          string(a.Agent),
-		AgentMode:      a.Mode,
-		BreakGlass:     c.bg,
-		Trigger:        copyTrigger(c.req.Trigger),
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   VerificationNone,
-		IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
-		RequestHash:    requestHash(c.source, c.req),
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
+		Current:          0,
+		StartedBy:        a.Principal.Subject,
+		StartedByID:      c.starterID,
+		StartedWith:      startCredential(a.Principal),
+		Source:           c.source,
+		Agent:            string(a.Agent),
+		AgentMode:        a.Mode,
+		BreakGlass:       c.bg,
+		Trigger:          copyTrigger(c.req.Trigger),
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
+		RequestHash:      requestHash(c.source, c.req, c.starterID),
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		Restored:         nil,
 	}
 
 	for i, k := range c.kinds {
@@ -733,6 +786,16 @@ func (s *service) newJob(a Actor, c *decided) Job {
 	}
 
 	return j
+}
+
+// startCredential returns the kind of the credential of p. An empty kind counts
+// as an access token, so a stored empty value always means that no start wrote it.
+func startCredential(p identity.Principal) identity.Credential {
+	if p.Credential == "" {
+		return identity.CredentialAccessToken
+	}
+
+	return p.Credential
 }
 
 // copyTrigger returns a copy of ref, so that the job never shares memory with
@@ -768,7 +831,7 @@ func scopedKey(subject, key string) string {
 // with ErrKeyConflict. The store compares the spec too. The spec alone is not
 // enough, because it holds neither the reason nor the pool name as the caller
 // gave it.
-func requestHash(source SourceKind, req *StartRequest) string {
+func requestHash(source SourceKind, req *StartRequest, starterID string) string {
 	if req.IdempotencyKey == "" {
 		return ""
 	}
@@ -785,6 +848,10 @@ func requestHash(source SourceKind, req *StartRequest) string {
 	}
 
 	put(string(source))
+	if source == SourceTrigger {
+		put(starterID)
+		put(req.Unit.UnitID())
+	}
 	put(req.Unit.String())
 	put(string(req.Operation))
 	put(string(req.Purpose))
@@ -953,7 +1020,7 @@ func startChanges(j *Job, policyVersion string) []audit.Change {
 		)
 	}
 
-	return changes
+	return append(changes, editChanges(j)...)
 }
 
 // persist stores the new job. A job whose first phase has no open gate
@@ -965,10 +1032,11 @@ func startChanges(j *Job, policyVersion string) []audit.Change {
 func (s *service) persist(
 	ctx context.Context,
 	j *Job,
-	fence namespace.Fence,
+	w *startWrite,
 	e audit.Entry,
-	checkWrite func() error,
 ) (Job, bool, error) {
+	fence, checkWrite := w.fence, w.check
+
 	// Defense in depth: the store refuses a clear of an expired key with no
 	// audit entry too, and it validates the entry of the start; this check
 	// stays so that a new caller cannot create a job with no record.
@@ -999,14 +1067,14 @@ func (s *service) persist(
 		return Job{}, false, err
 	}
 
-	stored, isNew, err := s.store.Create(ctx, *j, dispatch, fence, entries)
+	stored, isNew, err := s.storeStart(ctx, j, dispatch, w, entries)
 	if wait := waitOf(dispatch, err); wait != WaitNone {
 		j.Wait = wait
 		if checkErr := checkWrite(); checkErr != nil {
 			return Job{}, false, checkErr
 		}
 
-		stored, isNew, err = s.store.Create(ctx, *j, nil, fence, entries)
+		stored, isNew, err = s.storeStart(ctx, j, nil, w, entries)
 	}
 
 	if err == nil {
@@ -1021,6 +1089,8 @@ func (s *service) persist(
 		if appendErr := s.recordRefusal(ctx, fence, e, refusedStartReason(err)); appendErr != nil {
 			return Job{}, false, unrecordedRefusal(err)
 		}
+
+		return Job{}, false, &DenialRecordedError{Err: fmt.Errorf("create job: %w", err)}
 	}
 
 	return Job{}, false, s.recordFrozen(ctx, fence, e, fmt.Errorf("create job: %w", err))
@@ -1065,8 +1135,30 @@ func (s *service) recordRefusal(ctx context.Context, fence namespace.Fence, e au
 // valid with refusal, when the denial entry of the refusal was not written. The
 // error wraps the sentinels of refusal, so that the caller refuses the start as
 // before, and has a fixed text: it holds no text of refusal or of the append,
-// because those can hold driver text.
+// because those can hold driver text. An outage often fails the check and the
+// append, so the error also keeps ErrCheckUnavailable: a caller that retries
+// must not take the outage for a final refusal.
 func unrecordedRefusal(refusal error) error {
+	err := unrecordedError(refusal)
+	if errors.Is(refusal, ErrCheckUnavailable) {
+		return unavailableRefusalError{refusal: err}
+	}
+
+	return err
+}
+
+// unavailableRefusalError adds the match of ErrCheckUnavailable to refusal and keeps
+// its text.
+type unavailableRefusalError struct{ refusal error }
+
+func (e unavailableRefusalError) Error() string { return e.refusal.Error() }
+
+func (e unavailableRefusalError) Unwrap() error { return e.refusal }
+
+func (unavailableRefusalError) Is(target error) bool { return target == ErrCheckUnavailable }
+
+// unrecordedError returns the fixed text and the sentinels of refusal.
+func unrecordedError(refusal error) error {
 	if errors.Is(refusal, ErrUnitOutsideFence) {
 		return fmt.Errorf("create job: %w: %w: the denial entry of the refused start was not written",
 			ErrInvalid, ErrUnitOutsideFence)

@@ -344,7 +344,7 @@ func (g *gateRun) approvalGate() {
 			GroupIDs:   nil,
 			Users:      []string{reviewer},
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 		},
 		Count:            1,
 		AuthorMayApprove: false,

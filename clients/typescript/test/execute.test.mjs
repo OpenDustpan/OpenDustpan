@@ -22,6 +22,11 @@ const putApp = {
   body: { appID: "1", apiAddress: "https://api.github.com", privateKey: "k", eventSecret: "s" },
 };
 
+const putGate = {
+  path: { namespace: "dev", id: "freeze" },
+  body: { decisionPoint: "state.write", condition: "true", outcome: "deny", mode: "enforce" },
+};
+
 function transport(answer) {
   const calls = [];
   return {
@@ -161,6 +166,8 @@ test("a call that does not fit the operation fails before the transport sees it"
   const requests = [
     () => execute(t, operations.getNotificationSink, { path: { namespace: "dev" } }),
     () => execute(t, operations.getCapabilities, { ifMatch: '"1"' }),
+    () => execute(t, operations.getCapabilities, { createOnly: true }),
+    () => client.setGate({ ...putGate, createOnly: true, ifMatch: '"1"' }),
     () => execute(t, operations.getCapabilities, { idempotencyKey: "k" }),
     () => execute(t, operations.getCapabilities, { body: {} }),
     () => execute(t, operations.getCapabilities, { query: { nope: "1" } }),
@@ -184,6 +191,18 @@ test("the transport gets the call as the caller made it", async () => {
   assert.equal(call.idempotencyKey, "key-1");
   assert.equal(call.signal, controller.signal);
   assert.deepEqual(call.body, putApp.body);
+});
+
+test("a create-only call reaches the transport as one", async () => {
+  const t = transport({ status: 200, body: {}, etag: undefined });
+  const client = new Client(t);
+  // The answer is not a gate, so the call fails after the transport saw it.
+  await rejection(client.setGate({ ...putGate, createOnly: true }));
+  await rejection(client.setGate(putGate));
+  assert.deepEqual(
+    t.calls.map((call) => call.createOnly),
+    [true, false],
+  );
 });
 
 test("query values go to the transport as text", async () => {

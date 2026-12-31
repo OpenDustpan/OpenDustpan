@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 )
@@ -190,11 +191,122 @@ func runTriggersOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	})
 	fx.createJobsPool(ctx, t)
 	first := fx.savesAndReads(ctx, t)
+	fx.checkDeclaredFollowers(ctx, t)
 	fx.refusesALoop(ctx, t)
 	fx.firesATrigger(ctx, t, first)
 	fx.refusesASaverWithoutAccess(ctx, t)
 	fx.refusesWhatItMust(ctx, t, first)
 	fx.writesAuditEntries(ctx, t)
+}
+
+// checkDeclaredFollowers reads the same declaration with two personal tokens.
+// Neither workspace has a known inventory resource count.
+func (fx *triggersFixture) checkDeclaredFollowers(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	if fx.dbID == "" || fx.webID == "" || fx.dbID == fx.webID {
+		t.Fatal("need two distinct workspace IDs")
+	}
+
+	viewer := fx.viewer.token.Secret
+	source := decodeFollowers(t, fx.readFollowers(ctx, t, viewer, fx.dbID).Body)
+	if len(source.Edges) != 1 || *source.Hidden != 0 {
+		t.Fatal("db must have one visible follower and no hidden followers")
+	}
+
+	fx.checkWebFollower(t, source.Edges[0])
+
+	reverse := decodeFollowers(t, fx.readFollowers(ctx, t, viewer, fx.webID).Body)
+	if len(reverse.Edges) != 0 || *reverse.Hidden != 0 {
+		t.Fatal("web must have no followers")
+	}
+
+	fx.checkHiddenFollower(ctx, t)
+}
+
+func (fx *triggersFixture) checkWebFollower(t *testing.T, edge followerEdge) {
+	t.Helper()
+
+	if edge.UnitID != fx.webID || edge.Name != "web" || edge.Namespace != refusalNamespace ||
+		edge.Tool != "OpenTofu" || edge.Kind != "follows" || edge.Evidence != "declared" ||
+		edge.LastSeen.IsZero() || edge.Blocking == nil || *edge.Blocking {
+		t.Fatal("want a nonblocking declared follow by the web workspace")
+	}
+}
+
+type followersDoc struct {
+	Since         time.Time       `json:"since"`
+	ResourceCount json.RawMessage `json:"resourceCount"`
+	Scope         string          `json:"scope"`
+	Edges         []followerEdge  `json:"edges"`
+	Hidden        *int            `json:"hidden"`
+	Truncated     *bool           `json:"truncated"`
+	Complete      *bool           `json:"complete"`
+}
+
+type followerEdge struct {
+	LastSeen  time.Time `json:"lastSeen"`
+	Kind      string    `json:"kind"`
+	Evidence  string    `json:"evidence"`
+	Tool      string    `json:"tool"`
+	Namespace string    `json:"namespace"`
+	UnitID    string    `json:"unitID"`
+	Name      string    `json:"name"`
+	Blocking  *bool     `json:"blocking"`
+}
+
+func (fx *triggersFixture) readFollowers(ctx context.Context, t *testing.T, token, id string) e2e.StatusResponse {
+	t.Helper()
+
+	path := "/api/dustpan/v1/namespaces/" + refusalNamespace + "/units/" + id + "/dependents"
+	got, err := fx.env.StatusWithHeader(ctx, "token "+token, http.MethodGet, path, "")
+	if err != nil || got.Status != http.StatusOK {
+		t.Fatalf("read followers of %s: status %d", id, got.Status)
+	}
+
+	return got
+}
+
+func decodeFollowers(t *testing.T, body string) followersDoc {
+	t.Helper()
+
+	var doc followersDoc
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&doc); err != nil || !json.Valid([]byte(body)) {
+		t.Fatal("invalid dependents document")
+	}
+	if string(doc.ResourceCount) != "null" {
+		t.Fatal("want an explicit null for the unknown resource count")
+	}
+	if doc.Scope != "declaredFollowers" || doc.Complete == nil || *doc.Complete ||
+		doc.Truncated == nil || *doc.Truncated || doc.Since.IsZero() || doc.Edges == nil || doc.Hidden == nil {
+		t.Fatal("want an incomplete, untruncated list of declared followers")
+	}
+
+	return doc
+}
+
+func (fx *triggersFixture) checkHiddenFollower(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	reader := newTriggerPerson(ctx, t, fx.env, "dee", "")
+	principalCall(ctx, t, fx.env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + refusalNamespace + "/unit-grants?tool=opentofu&unit=db",
+		`{"subject":"principal:` + reader.principal.ID + `","role":"viewer"}`, http.StatusCreated,
+	}, nil)
+
+	got := fx.readFollowers(ctx, t, reader.token.Secret, fx.dbID)
+	for _, identity := range []string{fx.webID, "web"} {
+		if strings.Contains(got.Body, identity) || strings.Contains(fmt.Sprint(got.Header), identity) {
+			t.Fatal("response reveals the hidden follower")
+		}
+	}
+
+	doc := decodeFollowers(t, got.Body)
+	if *doc.Hidden != 1 || len(doc.Edges) != 0 {
+		t.Fatal("db must count one hidden follower without its identity")
+	}
 }
 
 // newTriggerPerson makes a person with a principal, a personal token and, when
@@ -325,8 +437,59 @@ func (fx *triggersFixture) savesAndReads(ctx context.Context, t *testing.T) trig
 	})
 
 	fx.readsAndReplaces(ctx, t, first, follows)
+	fx.savesPaths(ctx, t)
 
 	return first
+}
+
+// savesPaths saves a review-request-push trigger with and without a paths
+// filter. The answer shows the paths that the trigger watches in both cases, and
+// the level that gave them.
+func (fx *triggersFixture) savesPaths(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	var push triggerDoc
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "save a push trigger with no paths", Method: http.MethodPost, Path: fx.triggers(fx.webID),
+		Body: `{"kind":"review-request-push"}`, Want: http.StatusCreated,
+		Check: func(body string) error {
+			if err := decodeTrigger(&push)(body); err != nil {
+				return err
+			}
+
+			return inDoc(`"paths":["."]`, `"pathsOrigin":"built-in-default"`)(body)
+		},
+	})
+
+	path := fx.triggers(fx.webID) + "/" + push.ID
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "refuse a path outside the repository", Method: http.MethodPut, Path: path,
+		Body: `{"kind":"review-request-push","paths":["../other"]}`, Want: http.StatusBadRequest,
+		Check: inDoc(`"errorCode":"trigger.invalid"`, `../other`),
+	})
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "set the paths of the push trigger", Method: http.MethodPut, Path: path,
+		Body: `{"kind":"review-request-push","paths":["modules/**","net"]}`, Want: http.StatusOK,
+		Check: inDoc(`"paths":["modules/**","net"]`, `"pathsOrigin":"trigger"`),
+	})
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "read the paths of the push trigger", Method: http.MethodGet, Path: path, Body: "",
+		Want: http.StatusOK, Check: inDoc(`"paths":["modules/**","net"]`, `"pathsOrigin":"trigger"`),
+	})
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "delete the push trigger", Method: http.MethodDelete, Path: path, Body: "",
+		Want: http.StatusNoContent, Check: nil,
+	})
 }
 
 // checkFirst checks the schedule trigger that the first save answered.
@@ -485,6 +648,26 @@ func (fx *triggersFixture) checkFireJobs(ctx context.Context, t *testing.T, name
 	})
 }
 
+// turnsOffWithoutAPool turns the trigger off after the last jobs pool is gone,
+// and reads the refusal when the person tries to turn it on.
+func (fx *triggersFixture) turnsOffWithoutAPool(ctx context.Context, t *testing.T, first triggerDoc) {
+	t.Helper()
+	one := fx.triggers(fx.webID) + "/" + first.ID
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "turn the trigger off without a jobs pool", Method: http.MethodPut, Path: one,
+		Body: `{"kind":"schedule","frequency":{"preset":"weekly"},"enabled":false}`, Want: http.StatusOK,
+		Check: inDoc(`"enabled":false`),
+	})
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "turn the trigger on without a jobs pool", Method: http.MethodPut, Path: one,
+		Body: `{"kind":"schedule","frequency":{"preset":"weekly"}}`, Want: http.StatusConflict,
+		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"schedule-triggers"`),
+	})
+}
+
 // firesATrigger fires the trigger by hand and reads the job.
 func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, first triggerDoc) {
 	t.Helper()
@@ -518,7 +701,15 @@ func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, firs
 	})
 	fx.checkPoolDenial(ctx, t, "unit:run-plan", "a trigger fired")
 	fx.checkFireJobs(ctx, t, "the refused fire stored no job")
+	fx.turnsOffWithoutAPool(ctx, t, first)
 	fx.createJobsPool(ctx, t)
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "turn the trigger on with a jobs pool", Method: http.MethodPut,
+		Path: fx.triggers(fx.webID) + "/" + first.ID,
+		Body: `{"kind":"schedule","frequency":{"preset":"weekly"}}`, Want: http.StatusOK,
+		Check: inDoc(`"enabled":true`),
+	})
 
 	// The extra action of a location is outside the actions of a role today, so
 	// the bootstrap administrator names the location.
@@ -756,7 +947,7 @@ func (fx *triggersFixture) writesAuditEntries(ctx context.Context, t *testing.T)
 		}
 	}
 
-	if saves < 4 || deletes != 1 {
-		t.Fatalf("the namespace log holds %d saves and %d deletes of triggers, want at least 4 and 1", saves, deletes)
+	if saves < 6 || deletes != 2 {
+		t.Fatalf("the namespace log holds %d saves and %d deletes of triggers, want at least 6 and 2", saves, deletes)
 	}
 }

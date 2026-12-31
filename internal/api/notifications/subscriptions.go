@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/pagetoken"
+	"opendustpan.org/opendustpan/internal/store/notifystore"
 	"opendustpan.org/opendustpan/internal/subscriptionsvc"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -102,6 +103,10 @@ type deliveryDocument struct {
 	LastError       string     `json:"lastError,omitempty"`
 	DeliveredAt     time.Time  `json:"deliveredAt,omitzero"`
 	RedeliverableAt *time.Time `json:"redeliverableAt,omitempty"`
+	// SinkHost is the current host of the destination, for a delivery that can be
+	// sent again and in the answer of a redelivery. It is never another part of the
+	// URL, and it is absent for a destination with an address.
+	SinkHost string `json:"sinkHost,omitempty"`
 	// RedeliveryLimit is the largest number of manual redeliveries of a
 	// delivery. RedeliveriesRemaining is the number that it has left.
 	RedeliveryLimit       int   `json:"redeliveryLimit"`
@@ -251,9 +256,14 @@ func toDeliveryDocument(d *notify.Delivery) deliveryDocument {
 		ID: d.ID, Notification: d.Notification, Subscription: d.Subscription, Sink: d.Sink, Contact: d.Contact,
 		Principal: d.Principal, State: string(d.State), Attempts: d.Attempts, CreatedAt: d.CreatedAt.UTC(),
 		NextAt:    d.NextAt.UTC(),
-		LastError: d.LastError, DeliveredAt: d.DeliveredAt.UTC(), RedeliverableAt: nil,
+		LastError: d.LastError, DeliveredAt: d.DeliveredAt.UTC(), RedeliverableAt: nil, SinkHost: "",
 		RedeliveryLimit: notify.MaxAttempts, RedeliveriesRemaining: notify.RedeliveriesRemaining(*d),
 		Version: d.Version,
+	}
+
+	// A delivery that was sent again keeps the time of its last stop in the store.
+	if d.State == notify.DeliveryPending {
+		doc.DeliveredAt = time.Time{}
 	}
 
 	// A stopped delivery with no stop time shows no redeliverableAt.
@@ -774,6 +784,12 @@ func (h *Handler) history(w http.ResponseWriter, r *http.Request, _ identity.Pri
 		resp.Deliveries = append(resp.Deliveries, toDeliveryDocument(&page.Deliveries[i]))
 	}
 
+	if err = h.showHosts(ctx, ns, resp.Deliveries); err != nil {
+		h.writeSubscriptionError(ctx, w, err)
+
+		return
+	}
+
 	if page.More {
 		last := page.Deliveries[len(page.Deliveries)-1]
 		token, encodeErr := pagetoken.Encode(historyToken{
@@ -790,6 +806,74 @@ func (h *Handler) history(w http.ResponseWriter, r *http.Request, _ identity.Pri
 
 	w.Header().Set("Cache-Control", "no-store")
 	h.writeJSON(ctx, w, resp)
+}
+
+// sinkHost returns the host of s for a delivery document. Only the kinds that send
+// to a URL have one. The check is an allowlist: a new kind shows nothing until a
+// person adds it here.
+func (h *Handler) sinkHost(s *notify.Sink) string {
+	if s.Kind == notify.SinkWebhook || s.Kind == notify.SinkChat {
+		return h.answerTarget(s)
+	}
+
+	return ""
+}
+
+// showsHost reports whether the history shows a host for d: it can be sent again, and
+// it goes to a sink and not to the contact of a person.
+func showsHost(d deliveryDocument) bool { return d.RedeliverableAt != nil && d.Contact == "" }
+
+// showHosts sets the host of each document of docs that can be sent again. It reads
+// the sinks of ns one time, and only when a document needs it. A document whose sink
+// is gone keeps no host.
+func (h *Handler) showHosts(ctx context.Context, ns namespace.Name, docs []deliveryDocument) error {
+	if !slices.ContainsFunc(docs, showsHost) {
+		return nil
+	}
+
+	all, err := h.sinks.List(ctx, ns)
+	if err != nil {
+		return fmt.Errorf("read the destinations of the deliveries: %w", err)
+	}
+
+	hosts := make(map[string]string, len(all))
+	for i := range all {
+		hosts[all[i].ID] = h.sinkHost(&all[i])
+	}
+
+	for i := range docs {
+		if showsHost(docs[i]) {
+			docs[i].SinkHost = hosts[docs[i].Sink]
+		}
+	}
+
+	return nil
+}
+
+var errRedeliveryResult = errors.New("the store passed a result that is not a redelivery")
+
+// redeliveredAnswer answers a redelivery: 200 with the delivery and the host that it
+// goes to. Both come from the transaction of the write.
+func (h *Handler) redeliveredAnswer(*requestState) answerFunc {
+	return func(result any) (idempotency.Answer, error) {
+		out, ok := result.(notifystore.Redelivery)
+		if !ok {
+			return idempotency.Answer{}, errRedeliveryResult
+		}
+
+		doc := toDeliveryDocument(&out.Delivery)
+		// The answer is also the stored answer of an idempotency key. The contact is
+		// the address of a person, so the answer never holds it.
+		doc.Contact = ""
+		// Defense in depth: the store gives no sink for a delivery to a contact. This
+		// check stays so that the answer never names a host for one, and it does not
+		// rely on the store.
+		if out.Delivery.Contact == "" {
+			doc.SinkHost = h.sinkHost(&out.Sink)
+		}
+
+		return jsonAnswer(http.StatusOK, doc, nil)
+	}
 }
 
 // recordRedeliverRefusal records a refusal of the redeliver route with the
@@ -809,7 +893,8 @@ func (h *Handler) redeliver(w http.ResponseWriter, r *http.Request, p identity.P
 	ctx := r.Context()
 	id := r.PathValue("delivery_id")
 
-	if err := h.subscriptions.Redeliver(ctx, subscriptionCaller(r, p), obj.Namespace(), id); err != nil {
+	d, sink, err := h.subscriptions.Redeliver(ctx, subscriptionCaller(r, p), obj.Namespace(), id)
+	if err != nil {
 		// A refusal at the limit and a refusal that comes too soon are denials
 		// that a caller can repeat. The service writes no entry for them, so the
 		// adapter records them through the shared denial limiter.
@@ -826,5 +911,5 @@ func (h *Handler) redeliver(w http.ResponseWriter, r *http.Request, p identity.P
 		return
 	}
 
-	h.send(w, r, deletedAnswer(stateOf(ctx)), id)
+	h.send(w, r, h.redeliveredAnswer(stateOf(ctx)), notifystore.Redelivery{Delivery: d, Sink: sink})
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -67,31 +68,90 @@ func (s *Store) SetGroupTrust(
 			return err
 		}
 
-		row, err := q.GetGroupClaimState(ctx, groupID)
-		if err != nil {
-			return fmt.Errorf("select the trust of the group: %w", err)
-		}
-
-		before, err := groupTrustOf(row.TrustedBy, row.TrustedAtMs)
+		changed, err := writeGroupTrust(ctx, q, groupID, t, entry.At)
 		if err != nil {
 			return err
 		}
 
-		n, err := q.SetGroupTrust(ctx, db.SetGroupTrustParams{
-			TrustedBy: t.SetBy(), TrustedAtMs: groupTrustMillis(t), UpdatedAtMs: codec.Millis(entry.At), ID: groupID,
-		})
-		if err != nil {
-			return fmt.Errorf("update the trust of the group: %w", err)
-		}
-
-		if n == 0 {
-			return fmt.Errorf("group: %w", principal.ErrNotFound)
-		}
-
-		entry.Changes = append(slices.Clone(e.Changes), principal.GroupTrustChange(before, t))
+		entry.Changes = append(slices.Clone(e.Changes), changed)
 
 		return nil
 	})
+}
+
+// writeGroupTrust replaces the trust of the group groupID with t in the
+// transaction of q, and returns the audit change with the old value.
+func writeGroupTrust(
+	ctx context.Context, q *db.Queries, groupID string, t principal.GroupTrust, at time.Time,
+) (audit.Change, error) {
+	row, err := q.GetGroupClaimState(ctx, groupID)
+	if err != nil {
+		return audit.Change{}, fmt.Errorf("select the trust of the group: %w", err)
+	}
+
+	before, err := groupTrustOf(row.TrustedBy, row.TrustedAtMs)
+	if err != nil {
+		return audit.Change{}, err
+	}
+
+	n, err := q.SetGroupTrust(ctx, db.SetGroupTrustParams{
+		TrustedBy: t.SetBy(), TrustedAtMs: groupTrustMillis(t), UpdatedAtMs: codec.Millis(at), ID: groupID,
+	})
+	if err != nil {
+		return audit.Change{}, fmt.Errorf("update the trust of the group: %w", err)
+	}
+
+	if n == 0 {
+		return audit.Change{}, fmt.Errorf("group: %w", principal.ErrNotFound)
+	}
+
+	return principal.GroupTrustChange(before, t), nil
+}
+
+// decideGroupTrust writes the decision t on the trust of the group groupID with
+// the grant that goes with it. A decision that keeps a group with no trust
+// changes no row, so a group of a directory takes it too.
+func decideGroupTrust(
+	ctx context.Context, q *db.Queries, groupID string, t principal.GroupTrust, at time.Time,
+) (audit.Change, error) {
+	before, _, err := grantReads{q: q}.GroupTrustState(ctx, groupID)
+	if err != nil {
+		return audit.Change{}, err
+	}
+
+	if !before.Trusted() && !t.Trusted() {
+		return principal.GroupTrustChange(before, t), nil
+	}
+
+	if err := localGroup(ctx, q, groupID); err != nil {
+		return audit.Change{}, err
+	}
+
+	return writeGroupTrust(ctx, q, groupID, t, at)
+}
+
+// GroupTrustState implements access.ReachReads.
+func (r grantReads) GroupTrustState(ctx context.Context, groupID string) (principal.GroupTrust, bool, error) {
+	row, err := r.q.GetGroupClaimState(ctx, groupID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return principal.GroupTrust{}, false, fmt.Errorf("group: %w", principal.ErrNotFound)
+	}
+
+	if err != nil {
+		return principal.GroupTrust{}, false, fmt.Errorf("select the trust of the group: %w", err)
+	}
+
+	trust, err := groupTrustOf(row.TrustedBy, row.TrustedAtMs)
+	if err != nil {
+		return principal.GroupTrust{}, false, err
+	}
+
+	n, err := r.q.CountProviderMembersOfGroup(ctx, groupID)
+	if err != nil {
+		return principal.GroupTrust{}, false, fmt.Errorf("count the members from an identity provider: %w", err)
+	}
+
+	return trust, n > 0, nil
 }
 
 // groupTrustMillis returns the stored time of t, NULL for a group that is not

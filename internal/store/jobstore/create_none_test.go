@@ -135,8 +135,17 @@ func checkUnitRefusal(t *testing.T, err, wantErr, cause error) {
 		t.Errorf("create = %v, want job.ErrUnitOutsideFence too", err)
 	}
 
+	if errors.Is(err, job.ErrCheckUnavailable) != (cause != nil) {
+		t.Errorf("create = %v, want unavailable only for a failed read", err)
+	}
+
 	if cause == nil {
 		return
+	}
+
+	wantText := "the unit of the job could not be checked: " + job.ErrInvalid.Error() + ": " + job.ErrUnitOutsideFence.Error()
+	if err.Error() != wantText {
+		t.Errorf("unit read refusal = %q, want %q", err, wantText)
 	}
 
 	if strings.Contains(err.Error(), cause.Error()) {
@@ -248,7 +257,7 @@ func TestCreateNoneAuthKinds(t *testing.T) {
 			j.Spec.Operation = tc.op
 			j.Phases[0].Approvals = []job.Approval{{
 				Gate: "", For: nil, Subject: subject, Agent: "", Verdict: job.VerdictApprove, Comment: "", Plan: nil,
-				At: now, Auth: tc.auth, AuthAt: time.Time{},
+				At: now, Auth: tc.auth, AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 			}}
 			if tc.auth == job.ConfirmAuthMFA {
 				j.Phases[0].Approvals[0].AuthAt = now
