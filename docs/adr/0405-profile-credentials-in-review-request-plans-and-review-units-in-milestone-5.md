@@ -6,6 +6,7 @@ Changed by:
 
 - ADR 409 changes decision 1: under `none`, the ref decides for every source kind. An unprotected ref, or a start by hash or file set, opens no profile.
 - ADR 412 extends decision 2: a review unit is an ephemeral unit with the origin "review request". Its definition comes from the source unit's code at the head SHA.
+- ADR 465 changes decision 1: the value `read` does not open `login/opendustpan` for a plan of a branch that is not protected.
 
 Changes:
 
