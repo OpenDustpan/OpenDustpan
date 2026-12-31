@@ -255,6 +255,49 @@ func TestRecordFails(t *testing.T) {
 	}
 }
 
+// gapAtEnd is a store that the server cannot reach at the end of a snapshot.
+type gapAtEnd struct{ source.Store }
+
+func (gapAtEnd) Complete(context.Context, string, source.Pack, namespace.Fence) error {
+	return fmt.Errorf("complete: %w", namespace.ErrUnreachable)
+}
+
+// TestGapAtTheLastAttempt proves that a database that cannot be reached does not
+// end a fetch, also at its last attempt: the snapshot stores no reason, and the
+// next run gets the code.
+func TestGapAtTheLastAttempt(t *testing.T) {
+	t.Parallel()
+
+	last := durable.DefaultMaxAttempts - 1
+
+	for name, set := range map[string]func(w *world){
+		"the end of the snapshot": func(w *world) { w.store = gapAtEnd{Store: w.store} },
+		"the Git host": func(w *world) {
+			w.get = func(context.Context, io.Writer) error {
+				return fmt.Errorf("read the credential: %w", namespace.ErrUnreachable)
+			}
+		},
+	} {
+		w := newWorld(t)
+		store, get := w.store, w.get
+		set(w)
+
+		if err := w.run(t, w.input(t), last); !errors.Is(err, namespace.ErrUnreachable) || final(err) {
+			t.Errorf("%s: the fetch in a gap = %v, want ErrUnreachable and another run", name, err)
+		}
+
+		if got := w.now(t).Failed; got != "" {
+			t.Errorf("%s: the reason after a gap = %q, want none", name, got)
+		}
+
+		w.store, w.get = store, get
+
+		if err := w.run(t, w.input(t), last); err != nil || !w.now(t).Ready {
+			t.Errorf("%s: the fetch after the gap = %v, ready %v; want the code", name, err, w.now(t).Ready)
+		}
+	}
+}
+
 // failingFail is a store that cannot record a failure.
 type failingFail struct{ source.Store }
 

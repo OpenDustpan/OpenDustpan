@@ -74,6 +74,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/githostevent"
+	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/itemkeycleanup"
 	"opendustpan.org/opendustpan/internal/jobattempt"
@@ -82,6 +83,7 @@ import (
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/requestid"
@@ -377,8 +379,9 @@ type settings struct {
 	// console sign-in. newAdapters sets it with sessionCookies. Empty before
 	// that, which is off.
 	consoleSignIn consolesignin.Condition
-	// instanceID names this server process in the sink leases of its audit
-	// shipper. See WithInstanceID.
+	// instanceID names this server process in its claims, its heartbeat and
+	// its sink leases. It is never empty: defaultSettings makes a random ID,
+	// and WithInstanceID ignores an empty one.
 	instanceID string
 	// instanceName is the stable ID of the version row of this process.
 	// Empty means the instance ID. See WithInstanceName.
@@ -748,6 +751,9 @@ type Server struct {
 	backups       *backup.Service
 	restores      *backup.RestoreService
 	storeChecks   *storecheck.Service
+	// passkeys is the service of the passkeys, or nil. Each process loads the
+	// break-glass passkeys that it knows.
+	passkeys *mfasvc.Service
 	// sessionKeys is the session key ring, or nil. Run reloads it.
 	sessionKeys *sessionkeysvc.Ring
 	now         func() time.Time
@@ -1061,20 +1067,24 @@ func defaultSettings() *settings {
 		drainPeriod:                 0,
 		ipAllowlists:                defaultIPAllowlistSettings(),
 		auditSinks:                  nil,
-		instanceID:                  "",
-		instanceName:                "",
-		auditShipper:                nil,
-		auditSigner:                 nil,
-		durableStore:                nil,
-		runners:                     nil,
-		sourceFilters:               nil,
-		trustRules:                  trustRuleSettings{store: nil, cas: nil, loopback: false},
-		selfService:                 selfServiceSettings{store: nil},
-		jobClaimer:                  nil,
-		jobRecorder:                 nil,
-		components:                  AllComponents(),
-		operationLease:              0,
-		watch:                       nil,
+		// One ID names this process in every claim, every lease and the worker
+		// heartbeat. The store compares the owner of an expired claim with
+		// the owner of a heartbeat, so two IDs in one process would count a
+		// gap as a crash.
+		instanceID:     instance.NewID(),
+		instanceName:   "",
+		auditShipper:   nil,
+		auditSigner:    nil,
+		durableStore:   nil,
+		runners:        nil,
+		sourceFilters:  nil,
+		trustRules:     trustRuleSettings{store: nil, cas: nil, loopback: false},
+		selfService:    selfServiceSettings{store: nil},
+		jobClaimer:     nil,
+		jobRecorder:    nil,
+		components:     AllComponents(),
+		operationLease: 0,
+		watch:          nil,
 		builtinStore: builtinStoreSettings{
 			source: builtinStoreNone, path: "", dsn: "", config: defaultStoreConfig(), handle: nil,
 			open: nil, close: nil,
@@ -1194,7 +1204,7 @@ func buildServer(cfg *settings) (*Server, error) {
 	// get the watch.
 	backups, err := newBackupService(backupInputs{
 		settings: cfg.backup, store: cfg.namespaceStore, blobs: cfg.blobStore, workspaces: svc.workspaces,
-		watch: nil, owner: durableOwner(cfg), lease: cfg.operationLease, version: cfg.version,
+		watch: nil, owner: cfg.instanceID, lease: cfg.operationLease, version: cfg.version,
 		now: cfg.now, logger: cfg.logger,
 	})
 	if err != nil {
@@ -1452,7 +1462,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		workspaces:    svc.workspaces,
 		backups:       early.backups,
 		restores:      mount.restores,
-		storeChecks:   mount.storeChecks, sessionKeys: mount.sessionKeys,
+		storeChecks:   mount.storeChecks, sessionKeys: mount.sessionKeys, passkeys: mount.passkeys,
 		now:         cfg.now,
 		registry:    observed.Registry(),
 		tlsCertFile: cfg.tlsCertFile,
@@ -1470,7 +1480,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		signInProviders: bindingOf(cfg, mount.signIn),
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable: cfg.durableStore, sourceSweeper: workers.sourceSweeper,
-		durableOwner: durableOwner(cfg), profilePurger: workers.purger, sourceFetches: workers.fetches,
+		durableOwner: cfg.instanceID, profilePurger: workers.purger, sourceFetches: workers.fetches,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
 		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
 		itemKeyCleaner:    workers.itemKeys,
@@ -1697,7 +1707,9 @@ type adapters struct {
 	maintenance  *maintenance.Watcher
 	restores     *backup.RestoreService
 	storeChecks  *storecheck.Service
-	chain        *auditChain
+	// passkeys is the service of the passkeys, or nil.
+	passkeys *mfasvc.Service
+	chain    *auditChain
 	// signIn is the console sign-in, or nil with no provider.
 	signIn *serverapi.SignIn
 	// sessionKeys is the session key ring, or nil for a store with no
@@ -1772,9 +1784,9 @@ func newAdapters(
 		ready:       newReadiness(cfg, observed, chain),
 		maintenance: watcher,
 		restores:    parts.restores,
-		storeChecks: parts.storeChecks,
-		chain:       chain,
-		signIn:      console.signIn, sessionKeys: console.ring,
+		storeChecks: parts.storeChecks, passkeys: parts.passkeys,
+		chain:  chain,
+		signIn: console.signIn, sessionKeys: console.ring,
 		gitHostWebhook: parts.webhook,
 	}
 
@@ -2740,11 +2752,33 @@ func newSessionPolicyService(cfg *settings) (*session.Policies, error) {
 // method: an unlocked state write that meets the gates is refused when the
 // handler cannot set a read deadline. A backup that a request starts waits for a worker. An SDK user who
 // serves Handler without Run must call Work on the service that Backups
-// returns, or no instance runs the backup. Only Run ends the waiting polls of
+// returns, or no instance runs the backup. The same user must call WatchSignIns,
+// or no failed passkey sign-in of a break-glass account raises an alert, and a
+// break-glass sign-in has no queue of its own. Only Run ends the waiting polls of
 // the runners at a stop: http.Server.Shutdown of your own server can wait up to
 // 50 seconds for each of them.
 func (s *Server) Handler() http.Handler {
 	return s.handler
+}
+
+// WatchSignIns does the work of the passkey sign-ins that is outside of the
+// requests, until ctx is done. It loads the passkeys of the break-glass accounts,
+// now and each minute, so that a flood does not hold their sign-ins. It also writes
+// the counts of the failed sign-ins of these accounts, which raise the alert. After
+// ctx is done it writes the counts that wait, in 10 seconds at most, and returns.
+// Run calls it. An SDK user who serves Handler without Run calls it after Start in
+// a goroutine, and ends ctx after the HTTP server stopped.
+func (s *Server) WatchSignIns(ctx context.Context) {
+	if s.passkeys == nil {
+		return
+	}
+
+	var hints sync.WaitGroup
+
+	hints.Go(func() { s.passkeys.RunGlassHints(ctx) })
+	s.passkeys.RunGlassFailures(ctx)
+	hints.Wait()
+	s.passkeys.CountGlassFailures(context.WithoutCancel(ctx))
 }
 
 // Workspaces returns the workspace service the server was wired with.
@@ -2844,6 +2878,8 @@ func (s *Server) Run(ctx context.Context) error {
 		return errors.Join(err, closeListener(ln))
 	}
 
+	endSignIns := s.startSignInWatch(ctx)
+
 	// The shipper stops when Run returns, also after a serve error, and Run
 	// returns only after it stopped.
 	shipCtx, stopShipper := context.WithCancel(ctx)
@@ -2855,6 +2891,7 @@ func (s *Server) Run(ctx context.Context) error {
 	waitBackups := s.workerOnly(func() func() { return s.startBackupWorker(backupCtx) })
 
 	defer func() {
+		endSignIns()
 		s.flushDenialCounts(ctx)
 		stopBackups()
 		waitBackups()
@@ -2867,6 +2904,23 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 
 	return s.serveUntilDone(ctx, srv, ln)
+}
+
+// startSignInWatch starts WatchSignIns. The server still answers sign-ins between the
+// stop signal and the end of the HTTP server, so the end of ctx does not stop the
+// work. The returned function stops it: Run calls it after the last answer, so the
+// counts of these sign-ins are written too.
+func (s *Server) startSignInWatch(ctx context.Context) func() {
+	own, cancel := context.WithCancel(context.WithoutCancel(ctx))
+
+	var watch sync.WaitGroup
+
+	watch.Go(func() { s.WatchSignIns(own) })
+
+	return func() {
+		cancel()
+		watch.Wait()
+	}
 }
 
 // newHTTPServer returns the HTTP server that serves the handler on ln.
@@ -2916,7 +2970,8 @@ func (s *Server) startBackupWorker(ctx context.Context) func() {
 }
 
 // flushDenialCounts writes the counts of refused requests that no entry carries
-// yet. It uses a fresh context with a timeout, because ctx is done at shutdown.
+// yet. It uses a fresh context with a timeout, because
+// ctx is done at shutdown.
 func (s *Server) flushDenialCounts(ctx context.Context) {
 	if s.flushDenials == nil {
 		return
@@ -3824,12 +3879,12 @@ type installationDeps struct {
 // tool-neutral installation API, in this order. It is assembly: it calls the
 // constructors of the backup area and of the installation area.
 func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts, error) {
-	none := installationParts{handler: nil, restores: nil, storeChecks: nil, webhook: nil}
+	none := installationParts{handler: nil, restores: nil, storeChecks: nil, webhook: nil, passkeys: nil}
 
 	restores, err := newRestoreService(restoreInputs{
 		settings: cfg.backup, store: cfg.namespaceStore, blobs: cfg.blobStore, watch: cfg.watch,
 		backups: deps.backups, maint: deps.maint, chain: deps.chain, key: cfg.secretWrapper,
-		installation: cfg.installation.String(), owner: durableOwner(cfg), lease: cfg.operationLease,
+		installation: cfg.installation.String(), owner: cfg.instanceID, lease: cfg.operationLease,
 		now: cfg.now, logger: cfg.logger, accessSetting: restoreAccessSettingReader(cfg),
 		accessSettingStatic: restoreAccessSettingStaticReader(cfg),
 		signInPath:          signInPathOf(cfg),
@@ -3861,6 +3916,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 	}
 
 	serverAPI, err := newServerHandler(&serverHandlerInputs{
+		proxies:       cfg.proxies,
 		lockStatic:    ipAllowlistStatic(cfg),
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer, addressGate: routeAddressGate(cfg),
 		store: cfg.namespaceStore, namespaces: deps.services.namespaces, access: deps.services.access,
@@ -3891,6 +3947,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 
 	return installationParts{
 		handler: serverAPI, restores: restores, storeChecks: checks, webhook: svc.gitHost.webhook,
+		passkeys: svc.extras.passkeys,
 	}, nil
 }
 
@@ -3900,6 +3957,7 @@ type installationParts struct {
 	handler     *serverapi.Handler
 	restores    *backup.RestoreService
 	storeChecks *storecheck.Service
+	passkeys    *mfasvc.Service
 	// webhook takes the deliveries of the Git host webhook, or is nil when no
 	// Git host store is set.
 	webhook http.Handler
@@ -4615,6 +4673,19 @@ func (c requestCaller) callerForRequest(ctx context.Context, r *http.Request) (i
 type requestAddr struct {
 	resolver *clientip.Resolver
 	warns    *warnLimiter
+	// untrusted keeps the last request with a forwarding header from a peer
+	// that is not a trusted proxy. Nil keeps none.
+	untrusted *clientip.ForwardWatch
+}
+
+// warn reports a request whose forwarding header does not fit the trusted
+// proxies: a trusted proxy that sent none, or another peer that sent one.
+func (a requestAddr) warn(ctx context.Context, r *http.Request, resolved netip.Addr, logger *slog.Logger) {
+	if a.warns != nil {
+		a.warns.warnMissingHeader(ctx, r, resolved, a.resolver, logger)
+	}
+
+	a.noteUntrustedForwarder(ctx, r, logger)
 }
 
 func adapterLabelForPattern(labels map[string]string, pattern string) string {
@@ -4662,9 +4733,7 @@ func withRequestLog(
 		resolved := addr.resolver.Resolve(r)
 		ctx = clientip.WithAddr(ctx, resolved)
 
-		if addr.warns != nil {
-			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
-		}
+		addr.warn(ctx, r, resolved, logger)
 
 		ctx = withSignInState(ctx, resolved)
 		r = r.WithContext(ctx)
@@ -5113,7 +5182,7 @@ func routes(a *adapters, cfg *settings, observed *metrics.ServerMetrics) (routeH
 		return routeHandlers{}, err
 	}
 
-	addr := requestAddr{resolver: resolver, warns: newWarnLimiter(cfg.now)}
+	addr := requestAddr{resolver: resolver, warns: newWarnLimiter(cfg.now), untrusted: cfg.proxies.untrusted}
 
 	allow, err := newAllowlistRequestGate(cfg)
 	if err != nil {

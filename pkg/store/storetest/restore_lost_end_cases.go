@@ -381,7 +381,7 @@ func testRefusedEnd(t *testing.T, newStore RestoreFactory) {
 	finish := held.Claim.Step(backup.RestoreStepFinish)
 	end := backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "restore failed", EndedAt: now(), DevReport: nil,
-		LeaveMaintenance: false, LiveUnchanged: true,
+		LeaveMaintenance: false, LiveUnchanged: true, Audit: nil,
 	}
 
 	if _, err := ops.FinishRestore(t.Context(), finish, end); !errors.Is(err, backup.ErrRestoreLiveChanged) {

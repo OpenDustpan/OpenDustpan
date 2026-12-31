@@ -696,6 +696,7 @@ CREATE TABLE durable_operations (
         CHECK (state IN ('pending', 'running', 'succeeded', 'failed', 'canceled')),
     attempt             INTEGER NOT NULL,
     expiries            INTEGER NOT NULL DEFAULT 0,
+    living_expiries     INTEGER NOT NULL DEFAULT 0,
     deadline_releases   INTEGER NOT NULL DEFAULT 0,
     failures            INTEGER NOT NULL DEFAULT 0,
     last_error          TEXT    NOT NULL,
@@ -714,6 +715,16 @@ CREATE TABLE durable_operations (
     avoid_owners        TEXT    NOT NULL DEFAULT '[]'
         CHECK (json_valid(avoid_owners) AND json_type(avoid_owners) = 'array'),
     avoid_until_ms      INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+-- The expired claims that durable_operations.expiries counts, so that a later
+-- heartbeat of the owner can take one back.
+CREATE TABLE durable_expiries (
+    operation_id  TEXT    NOT NULL REFERENCES durable_operations (id) ON DELETE CASCADE,
+    claim_token   INTEGER NOT NULL,
+    owner         TEXT    NOT NULL,
+    expired_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (operation_id, claim_token)
 ) STRICT;
 
 CREATE TABLE durable_steps (

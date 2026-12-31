@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinchallenge"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -168,11 +169,15 @@ type SignIn struct {
 	// passkey sign-in uses. Nil mounts no passkey sign-in route.
 	PasskeySignIn PasskeySignInService
 	// PasskeyBeginLimiter is the per-address budget of the begins of a passkey
-	// sign-in. Nil mounts no passkey sign-in route.
-	PasskeyBeginLimiter SignInLimiter
+	// sign-in. It slows a begin over the budget and never refuses it. Nil mounts
+	// no passkey sign-in route.
+	PasskeyBeginLimiter PasskeyBudget
 	// PasskeyLimiter is the per-address budget of the failed responses of a
 	// passkey sign-in. Nil mounts no passkey sign-in route.
-	PasskeyLimiter SignInLimiter
+	PasskeyLimiter PasskeyBudget
+	// SecondFactorBeginLimiter is the per-address budget of the starts of a
+	// passkey as a second factor. Nil mounts no second factor route.
+	SecondFactorBeginLimiter PasskeyBudget
 	// SecondFactor turns a pending sign-in into a session. Nil mounts no
 	// second-factor route: the server has no built-in MFA.
 	SecondFactor SecondFactorService
@@ -195,7 +200,7 @@ type SignIn struct {
 	Sealer session.Sealer
 	// StateSealer seals the request of each sign-in into the sign-in cookie at
 	// the start and opens it at the callback. Required.
-	StateSealer session.StateSealer
+	StateSealer signinpath.RequestSealer
 	// OnExchangeLimit is called for each callback that waits for a place at the
 	// identity provider, and for each one that gets none. Nil means no call.
 	OnExchangeLimit func(ExchangeLimit)
@@ -247,13 +252,19 @@ type signInState struct {
 	// passkeySignIn, passkeyBegins and passkeyFailures are the passkey
 	// sign-in and its two budgets.
 	passkeySignIn   PasskeySignInService
-	passkeyBegins   SignInLimiter
-	passkeyFailures SignInLimiter
-	secondFactor    SecondFactorService
-	mfa             mfa.PolicySource
-	stored          StoredProviders
-	admin           *session.ProviderAdmin
-	rebind          *dirrebind.Service
+	passkeyBegins   PasskeyBudget
+	passkeyFailures PasskeyBudget
+	// secondFactorBegins is the budget of the starts of a passkey as a second
+	// factor.
+	secondFactorBegins PasskeyBudget
+	// usedChallenges holds the challenges that an end of a passkey sign-in
+	// named.
+	usedChallenges *signinchallenge.Used
+	secondFactor   SecondFactorService
+	mfa            mfa.PolicySource
+	stored         StoredProviders
+	admin          *session.ProviderAdmin
+	rebind         *dirrebind.Service
 	// casAllowedRanges are the ranges that the answer of a CAS provider shows.
 	casAllowedRanges []string
 	providers        map[string]SignInProvider
@@ -266,7 +277,7 @@ type signInState struct {
 	// sealer seals the access cookie of each sign-in.
 	sealer session.Sealer
 	// stateSealer seals the sign-in request cookie.
-	stateSealer session.StateSealer
+	stateSealer signinpath.RequestSealer
 	// exchanges limits the token requests of the callbacks.
 	exchanges *exchanges
 	// challengeSealer seals the challenge cookie of a passkey sign-in.
@@ -365,24 +376,26 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		passwords:        cfg.PasswordLimiter,
 		passkeys:         cfg.Passkeys,
 		passkeySignIn:    cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
-		passkeyFailures:   cfg.PasskeyLimiter,
-		secondFactor:      cfg.SecondFactor,
-		mfa:               cfg.MFA,
-		stored:            cfg.Stored,
-		admin:             cfg.Admin,
-		rebind:            cfg.Rebind,
-		providers:         providers,
-		passwordProviders: passwordProviders,
-		checker:           checker,
-		origins:           slices.Clone(cfg.Origins),
-		otherSite:         &otherSiteLog{next: atomic.Int64{}},
-		sealer:            cfg.Sealer,
-		stateSealer:       cfg.StateSealer,
-		challengeSealer:   cfg.ChallengeSealer,
-		configured:        cfg.Switch,
-		methods:           cfg.StepMethod,
-		devCode:           cfg.DevCode,
-		devAdmin:          cfg.DevAdmin,
+		passkeyFailures:    cfg.PasskeyLimiter,
+		secondFactor:       cfg.SecondFactor,
+		usedChallenges:     signinchallenge.NewUsed(),
+		secondFactorBegins: cfg.SecondFactorBeginLimiter,
+		mfa:                cfg.MFA,
+		stored:             cfg.Stored,
+		admin:              cfg.Admin,
+		rebind:             cfg.Rebind,
+		providers:          providers,
+		passwordProviders:  passwordProviders,
+		checker:            checker,
+		origins:            slices.Clone(cfg.Origins),
+		otherSite:          &otherSiteLog{next: atomic.Int64{}},
+		sealer:             cfg.Sealer,
+		stateSealer:        cfg.StateSealer,
+		challengeSealer:    cfg.ChallengeSealer,
+		configured:         cfg.Switch,
+		methods:            cfg.StepMethod,
+		devCode:            cfg.DevCode,
+		devAdmin:           cfg.DevAdmin,
 	}, nil
 }
 
@@ -475,7 +488,7 @@ func (h *Handler) routeProvider(r *http.Request) (SignInProvider, error) {
 	case errors.Is(err, session.ErrMethodUnavailable):
 		h.logger.WarnContext(ctx, "sign-in provider cannot start", slog.String("provider", id),
 			slog.String("error", err.Error()))
-		h.recordSignInDenial(ctx, r, "sign-in:"+id, causeProviderBuild, reasonProviderBuild)
+		h.recordSignInDenial(ctx, r, providerSignInRoute(id), causeProviderBuild, reasonProviderBuild)
 
 		return provider, errProviderDown
 	case err != nil:
@@ -721,6 +734,8 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 
 	methodErr := cb.err
 	if methodErr == nil {
+		ctx = signinpath.WithRequestKey(ctx, cb.keyID)
+		r = r.WithContext(ctx)
 		assertion, methodErr = h.exchange(ctx, provider, cb.callback)
 	}
 
@@ -757,7 +772,7 @@ func (h *Handler) completeSignIn(
 	// also when the method gave an error: only a damaged row can bring such a
 	// path here, and then the entry names the path and not the error of the method.
 	if !session.ValidReturnPath(out.returnPath) {
-		h.recordSignInDenial(ctx, r, "sign-in:"+provider.ID, causeReturnPath, reasonReturnPath)
+		h.recordSignInDenial(ctx, r, providerSignInRoute(provider.ID), causeReturnPath, reasonReturnPath)
 		h.writeError(ctx, w, errUnsafeReturnPath)
 
 		return
@@ -834,6 +849,7 @@ func (h *Handler) answerSignInError(ctx context.Context, w http.ResponseWriter, 
 // parsedCallback is what the parse of a callback gives: the input of the
 // method, the return path of the sign-in request, and the error of the parse.
 type parsedCallback struct {
+	keyID      string
 	err        error
 	callback   session.Callback
 	returnPath string
@@ -866,7 +882,7 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 
 	binding := func(why string) parsedCallback {
 		return parsedCallback{
-			err: fmt.Errorf("%w: %s", session.ErrRequestBinding, why),
+			keyID: "", err: fmt.Errorf("%w: %s", session.ErrRequestBinding, why),
 			callback: session.Callback{
 				Pending: nil, State: "", Code: "", Ticket: "", ProviderError: "", SAMLResponse: nil,
 			},
@@ -880,7 +896,7 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 		return binding("the browser holds no sign-in request")
 	}
 
-	claims, err := h.signIn.stateSealer.OpenRequest(ctx, cookie.Value, h.signIn.sessions.Now())
+	claims, keyID, err := h.signIn.stateSealer.OpenBoundRequest(ctx, cookie.Value, h.signIn.sessions.Now())
 	if err != nil {
 		h.warnUnopened(ctx, provider.ID, err)
 
@@ -905,7 +921,7 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 	}
 
 	return parsedCallback{
-		err: nil, returnPath: req.ReturnPath,
+		keyID: keyID, err: nil, returnPath: req.ReturnPath,
 		callback: session.Callback{
 			Pending: &session.PendingRedirect{
 				StartedAt:   req.CreatedAt,
@@ -1163,6 +1179,66 @@ func classifySignIn(err error) (failure, bool) {
 // reasonProviderBuild is the audit reason of a sign-in through a stored
 // provider whose method the server cannot make.
 const reasonProviderBuild = "sign-in provider cannot start: the server log holds the cause"
+
+// signInKind is the kind of a sign-in route.
+type signInKind string
+
+// The kinds of the sign-in routes that refuse a request of another site.
+const (
+	signInKindPasskey      signInKind = "passkey"
+	signInKindPassword     signInKind = "password"
+	signInKindDevCode      signInKind = "dev-code"
+	signInKindProvider     signInKind = "provider"
+	signInKindOther        signInKind = "other"
+	signInKindSecondFactor signInKind = "second-factor"
+)
+
+// signInRoute names a sign-in route in the audit log and in the limiter of the
+// refusals. The kind is a part of the limiter key, so a configured provider with
+// the ID "passkey" never shares a key with the passkey sign-in. provider is the
+// ID of a provider of the configuration, and empty for every other kind.
+type signInRoute struct {
+	kind     signInKind
+	actor    string
+	provider string
+}
+
+// limiterCode returns the code of the route in the key of the limiter. The kind
+// comes first, so that a cut of a long code cannot remove it.
+func (s signInRoute) limiterCode() string {
+	return "route:" + string(s.kind) + ":" + s.provider
+}
+
+// passkeySignInRoute returns the route of the sign-in with a passkey.
+func passkeySignInRoute() signInRoute {
+	return signInRoute{kind: signInKindPasskey, actor: signInWebauthnAuditActor, provider: ""}
+}
+
+// passwordSignInRoute returns the route of the sign-in with a password.
+func passwordSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindPassword, actor: passwordSignInAuditActor, provider: ""}
+}
+
+// secondFactorSignInRoute returns the route of the second factor of a sign-in.
+func secondFactorSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindSecondFactor, actor: secondFactorActor, provider: ""}
+}
+
+// devCodeSignInRoute returns the route of the sign-in with the code of the dev mode.
+func devCodeSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindDevCode, actor: devCodeAuditActor, provider: ""}
+}
+
+// otherSignInRoute returns the route that stands for each provider that the server does
+// not have, so that a caller opens no new key with the path.
+func otherSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindOther, actor: otherProviderActor, provider: ""}
+}
+
+// providerSignInRoute returns the route of the configured provider id.
+func providerSignInRoute(id string) signInRoute {
+	return signInRoute{kind: signInKindProvider, actor: "sign-in:" + id, provider: id}
+}
 
 // reasonReturnPath is the audit reason of a sign-in whose return path is not a
 // path of this server at the end of the sign-in.

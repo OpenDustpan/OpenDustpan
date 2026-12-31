@@ -27,6 +27,7 @@ func defaultGate() job.Gate {
 		BindPlan:   false,
 		Users:      nil,
 		UserIDs:    nil,
+		MachineIDs: nil, HumansOnly: false,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 		FreshAuth:  gate.NoFreshAuth(),

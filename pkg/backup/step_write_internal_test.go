@@ -333,6 +333,7 @@ func stepOperation(opID durable.ID) durable.Operation {
 		Attempt:          1,
 		Failures:         0,
 		Expiries:         0,
+		LivingExpiries:   0,
 		DeadlineReleases: 0,
 		LastError:        "",
 		Claim: durable.Claim{

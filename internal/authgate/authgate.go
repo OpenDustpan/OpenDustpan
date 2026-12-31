@@ -410,7 +410,38 @@ func (g *Gate) Fail(ctx context.Context) {
 		return
 	}
 
-	g.spend(ctx, req.source)
+	g.countFailure(ctx, req.source)
+}
+
+// Spend uses one unit of the budget of the source of the request in ctx in one
+// step, so that requests at the same time cannot all pass the last unit. Over
+// the budget it uses nothing and writes nothing to the shared count. A gate of
+// NewRefusing then returns ErrLimited, and a gate of New waits the penalty and
+// returns true: the request was slowed. It returns ErrLimited when the waiting
+// cap of the source is full, and identity.ErrRateLimited when ctx ends during
+// the wait. Requests without a source share one budget.
+func (g *Gate) Spend(ctx context.Context) (bool, error) {
+	// Defense in depth: the middleware of the server gives each request its
+	// source. This default stays so that a request without one shares one budget
+	// and is never free of the limit.
+	source := unknownSource
+	if req, ok := ctx.Value(key{}).(*request); ok && req != nil {
+		source = req.source
+	}
+
+	held, err := g.waitTurn(ctx, source, takeUnit)
+	if err != nil {
+		return false, err
+	}
+
+	if held == nil {
+		return true, nil
+	}
+
+	g.keep(held)
+	g.countShared(ctx, source)
+
+	return false, nil
 }
 
 // Unit is one unit of the budget of a source that a step in progress holds. The
@@ -453,7 +484,7 @@ func (g *Gate) Take(ctx context.Context) (*Unit, error) {
 
 	if held == nil {
 		// The step waited the penalty and took no unit.
-		return NewUnit(func() { g.spend(ctx, req.source) }, func() {}), nil
+		return NewUnit(func() { g.countFailure(ctx, req.source) }, func() {}), nil
 	}
 
 	return NewUnit(func() {
@@ -509,7 +540,7 @@ func (g *Gate) lookup(ctx context.Context, source, token string) (identity.Princ
 
 	if held == nil {
 		// The lookup waited the penalty and took no unit.
-		g.spend(ctx, source)
+		g.countFailure(ctx, source)
 
 		return p, err
 	}
@@ -680,9 +711,9 @@ const (
 // database cannot hold the goroutines of the misses.
 const counterTimeout = 5 * time.Second
 
-// spend uses one unit of the budget of source and adds one miss of source
+// countFailure uses one unit of the budget of source and adds one miss of source
 // to the shared count.
-func (g *Gate) spend(ctx context.Context, source string) {
+func (g *Gate) countFailure(ctx context.Context, source string) {
 	g.spendLocal(source)
 	g.countShared(ctx, source)
 }

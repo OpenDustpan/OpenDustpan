@@ -189,6 +189,7 @@ func (s *Server) historyExpiryKind() []durable.KindSpec {
 				return out, nil
 			}},
 		},
+		EndStuck: nil,
 	}}
 }
 

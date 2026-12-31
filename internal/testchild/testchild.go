@@ -6,6 +6,7 @@
 package testchild
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 var (
@@ -38,6 +40,14 @@ var envName = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 func Run(t *testing.T, filter string, env ...string) (string, error) {
 	t.Helper()
 
+	return RunContext(t.Context(), t, filter, env...)
+}
+
+// RunContext runs the child as Run does, but cancels it with ctx. Give
+// the child its own test alarm too, in case the parent exits first.
+func RunContext(ctx context.Context, t *testing.T, filter string, env ...string) (string, error) {
+	t.Helper()
+
 	for _, entry := range env {
 		if err := checkEnvEntry(entry); err != nil {
 			t.Fatalf("testchild: %v", err)
@@ -50,7 +60,16 @@ func Run(t *testing.T, filter string, env ...string) (string, error) {
 	// layer and this call does not rely on it, and the check does not rely on
 	// the fixed filter or on the argument list.
 	//nolint:gosec // The command is the test binary itself (os.Args[0]); the arguments come from the test.
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run="+filter, "-test.count=1", "-test.v")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run="+filter, "-test.count=1", "-test.v")
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return "", context.DeadlineExceeded
+		}
+
+		cmd.Args = append(cmd.Args, "-test.timeout="+remaining.String())
+	}
+
 	cmd.Env = append(os.Environ(), env...)
 
 	out, err := cmd.CombinedOutput()
