@@ -79,7 +79,7 @@ func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now t
 	case job.EventHold:
 		return hold(next, c)
 	case job.EventReplan:
-		return replan(next)
+		return replan(next, c.Reason, now)
 	case job.EventPhaseDone, job.EventLastPhaseDone, job.EventDelivered:
 		return finish(next, c, now)
 	case job.EventMerged:
@@ -462,8 +462,9 @@ func hold(next *job.Job, c *job.Change) error {
 	return nil
 }
 
-// replan moves the job back to the plan phase before the current phase.
-func replan(next *job.Job) error {
+// replan moves the job back to the plan phase before the current phase. The phase
+// keeps the record of the attempt that ends here, with the reason.
+func replan(next *job.Job, reason string, now time.Time) error {
 	if next.Current == 0 || next.Phases[next.Current-1].Kind != job.PhasePlan {
 		return fmt.Errorf("%w: no plan phase before phase %d", job.ErrInvalid, next.Current)
 	}
@@ -471,6 +472,10 @@ func replan(next *job.Job) error {
 	next.Phases[next.Current].Approvals = nil
 	next.Phases[next.Current].Decision = nil
 	next.Current--
+
+	p := &next.Phases[next.Current]
+	p.Earlier = append(p.Earlier, p.Attempt(reason, now))
+
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
