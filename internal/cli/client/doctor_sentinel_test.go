@@ -48,47 +48,58 @@ func TestDoctorNeverShowsASentinel(t *testing.T) {
 	}{
 		{
 			name: "malformed database URL",
+			env:  nil,
 			args: []string{"--database", "postgres://app:pw@" + doctorSentinel + "@db.example/app?sslmode=verify-full"},
 		},
 		{
 			name: "valid database URL with a password",
+			env:  nil,
 			args: []string{"--database", "postgres://app:" + doctorSentinel + "@db.example/app?sslmode=verify-full"},
 		},
 		{
 			name: "key file path",
+			env:  nil,
 			args: []string{"--key-encryption-key-file", filepath.Join(dir, doctorSentinel+".key")},
 		},
 		{
 			name: "admin token file path",
 			env:  map[string]string{"DUSTPAN_ADMIN_TOKEN_FILE": filepath.Join(dir, doctorSentinel+"tokens")},
+			args: nil,
 		},
 		{
 			name: "blob directory",
+			env:  nil,
 			args: []string{"--blob-dir", filepath.Join(dir, doctorSentinel)},
 		},
 		{
 			name: "backup target",
+			env:  nil,
 			args: []string{"--backup-target", "dir:" + filepath.Join(dir, doctorSentinel)},
 		},
 		{
 			name: "configuration file path",
+			env:  nil,
 			args: []string{"--config", filepath.Join(dir, doctorSentinel+".yaml")},
 		},
 		{
 			name: "log level",
+			env:  nil,
 			args: []string{"--log-level", doctorSentinel},
 		},
 		{
 			name: "bad bool variable",
 			env:  map[string]string{"DUSTPAN_ALLOW_PLAIN_HTTP": doctorSentinel},
+			args: nil,
 		},
 		{
 			name: "bad admin token",
 			env:  map[string]string{"DUSTPAN_ADMIN_TOKEN": doctorSentinel},
+			args: nil,
 		},
 		{
 			name: "bad key variable",
 			env:  map[string]string{"DUSTPAN_KEY_ENCRYPTION_KEY": doctorSentinel},
+			args: nil,
 		},
 	}
 
@@ -118,10 +129,11 @@ func TestDoctorNeverShowsASentinel(t *testing.T) {
 // TestDoctorSentinelFileIsNotAKey proves that a file whose path holds the
 // sentinel does not show the path in the report of its mode or size.
 func TestDoctorSentinelFileIsNotAKey(t *testing.T) {
+	t.Setenv("DUSTPAN_KEY_ENCRYPTION_KEY", "")
 	cleanDoctorEnv(t)
 
 	path := filepath.Join(t.TempDir(), doctorSentinel+".key")
-	if err := os.WriteFile(path, []byte(doctorKey), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(doctorKey), 0o600); err != nil {
 		t.Fatalf("write key: %v", err)
 	}
 

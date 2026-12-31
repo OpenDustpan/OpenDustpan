@@ -412,7 +412,8 @@ func checkShownOnlyInItsLine(t *testing.T, s *cli.Setting, output string) {
 	t.Helper()
 
 	for line := range strings.SplitSeq(output, "\n") {
-		if form := leak(line, usageCanary); form != "" && (s.FreeText == "" || !strings.Contains(line, `"msg":"setting"`)) {
+		if form := leak(line, usageCanary); form != "" &&
+			(s.FreeText == "" || !strings.Contains(line, `"msg":"setting"`)) {
 			t.Errorf("a line that must not show %s of the value of %s shows it: %s", form, settingID(s), line)
 		}
 	}

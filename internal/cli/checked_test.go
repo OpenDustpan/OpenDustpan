@@ -339,14 +339,12 @@ func TestDigestDoesNotDependOnTheChecks(t *testing.T) {
 	}
 }
 
-// TestFilePathSettingsShowPresenceOnly proves that a setting that holds a file
-// path shows only set or not set in the log, the audit entry and the settings
-// API, also when the process checked the path.
-func TestFilePathSettingsShowPresenceOnly(t *testing.T) {
-	t.Parallel()
-
+// filePathInputs answers a value that holds the canary for each file path
+// setting: from the configuration file or from the environment.
+func filePathInputs() (cli.ConfigFile, map[string]string) {
 	file := cli.ConfigFile{}
 	env := map[string]string{}
+
 	for _, s := range cli.ServeSettings() {
 		if !s.FilePath {
 			continue
@@ -359,12 +357,13 @@ func TestFilePathSettingsShowPresenceOnly(t *testing.T) {
 		}
 	}
 
-	resolved, err := cli.Resolve(serveFlagSet(t), cli.ServeSettings(), mapLookup(env), file)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	return file, env
+}
 
-	markFor(resolved, allComponents()...)
+// logFilePathSettings answers the log text and the encoded audit entry of
+// resolved.
+func logFilePathSettings(t *testing.T, resolved []cli.Resolved) (string, []byte) {
+	t.Helper()
 
 	var logs bytes.Buffer
 
@@ -378,6 +377,14 @@ func TestFilePathSettingsShowPresenceOnly(t *testing.T) {
 		t.Fatalf("encode the entry: %v", err)
 	}
 
+	return logs.String(), entries
+}
+
+// checkFilePathSettingsShown proves that each file path setting in resolved
+// shows only set in the resolution and in the settings API.
+func checkFilePathSettingsShown(t *testing.T, resolved []cli.Resolved) {
+	t.Helper()
+
 	layer := cli.NewStaticLayer(resolved)
 
 	for i := range resolved {
@@ -390,15 +397,35 @@ func TestFilePathSettingsShowPresenceOnly(t *testing.T) {
 			t.Errorf("%s shows %q, want set", r.Setting.Name(), r.Shown())
 		}
 
-		if r.Setting.File != "" {
-			if value, ok := layer.Lookup(r.Setting.File); !ok || value.Value != "set" {
-				t.Errorf("the settings API shows %s = %q, %v, want set", r.Setting.File, value.Value, ok)
-			}
+		if r.Setting.File == "" {
+			continue
+		}
+
+		if value, ok := layer.Lookup(r.Setting.File); !ok || value.Value != "set" {
+			t.Errorf("the settings API shows %s = %q, %v, want set", r.Setting.File, value.Value, ok)
 		}
 	}
+}
+
+// TestFilePathSettingsShowPresenceOnly proves that a setting that holds a file
+// path shows only set or not set in the log, the audit entry and the settings
+// API, also when the process checked the path.
+func TestFilePathSettingsShowPresenceOnly(t *testing.T) {
+	t.Parallel()
+
+	file, env := filePathInputs()
+
+	resolved, err := cli.Resolve(serveFlagSet(t), cli.ServeSettings(), mapLookup(env), file)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	markFor(resolved, allComponents()...)
+	logs, entries := logFilePathSettings(t, resolved)
+	checkFilePathSettingsShown(t, resolved)
 
 	for place, text := range map[string]string{
-		"the log": logs.String(), "an audit entry": string(entries),
+		"the log": logs, "an audit entry": string(entries),
 	} {
 		if strings.Contains(text, canaryValue) {
 			t.Errorf("%s shows a file path: %s", place, text)

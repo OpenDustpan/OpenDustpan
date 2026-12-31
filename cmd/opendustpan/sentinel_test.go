@@ -50,12 +50,37 @@ func startEntryWithEnv(t *testing.T, env map[string]string) audit.Entry {
 	return store.entry
 }
 
+// readSink reads the audit sink file at path through a root of its directory.
+func readSink(t *testing.T, path string) []byte {
+	t.Helper()
+
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("open the sink directory: %v", err)
+	}
+
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the sink directory: %v", closeErr)
+		}
+	}()
+
+	raw, err := root.ReadFile(filepath.Base(path))
+	if err != nil {
+		t.Fatalf("read the file audit sink: %v", err)
+	}
+
+	return raw
+}
+
 // TestAuditSinkNeverShowsASentinel writes the start entry with a sentinel in
 // each secret variable of the environment to a file audit sink through the
 // audit shipper. It proves that the sink receives no sentinel, no last eight
 // characters of one and no hash of one. The shipper uses a fixed clock, so the
 // test waits for no wall-clock time.
 func TestAuditSinkNeverShowsASentinel(t *testing.T) {
+	t.Parallel()
+
 	env := map[string]string{}
 	for _, name := range environmentSecrets(t) {
 		env[name] = marker(name)
@@ -68,6 +93,7 @@ func TestAuditSinkNeverShowsASentinel(t *testing.T) {
 		ID:                  namespace.NewID(),
 		Name:                "acme",
 		PrimaryInstallation: "eu-west",
+		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
 		FailoverVersion:     1,
 	}
 
@@ -91,27 +117,30 @@ func TestAuditSinkNeverShowsASentinel(t *testing.T) {
 	})
 
 	shipper, err := audit.NewShipper(audit.ShipperConfig{
-		Feed:       feed,
-		Namespaces: feed,
-		Now:        func() time.Time { return time.Unix(0, 0) },
-		Sinks: []audit.ShipSink{{
-			Sink: sink, Name: sinkKindFile, Kind: sinkKindFile, Interval: time.Hour,
-		}},
+		Feed:          feed,
+		Namespaces:    feed,
+		Logger:        nil,
+		OnShipped:     nil,
+		OnFailure:     nil,
+		OnSkipped:     nil,
+		OnLag:         nil,
+		OnLagEntries:  nil,
+		Now:           func() time.Time { return time.Unix(0, 0) },
+		Sinks:         []audit.ShipSink{{Sink: sink, Name: sinkKindFile, Kind: sinkKindFile, Interval: time.Hour}},
+		InstanceID:    "",
+		Leases:        nil,
+		LeaseTTL:      0,
+		RenewInterval: 0,
 	})
 	if err != nil {
 		t.Fatalf("new audit shipper: %v", err)
 	}
 
-	if err := shipper.ShipOnce(t.Context()); err != nil {
-		t.Fatalf("ship the start entry: %v", err)
+	if shipErr := shipper.ShipOnce(t.Context()); shipErr != nil {
+		t.Fatalf("ship the start entry: %v", shipErr)
 	}
 
-	raw, err := os.ReadFile(sinkPath)
-	if err != nil {
-		t.Fatalf("read the file audit sink: %v", err)
-	}
-
-	shipped := string(raw)
+	shipped := string(readSink(t, sinkPath))
 
 	if !strings.Contains(shipped, `"key":"DUSTPAN_ADMIN_TOKEN"`) {
 		t.Fatalf("the audit sink did not receive the start entry: %s", shipped)
