@@ -391,6 +391,7 @@ func phaseOf(k job.PhaseKind, claims int, steps []job.StepRecord) job.Phase {
 		Waits:        0,
 		HeldToken:    0,
 		Decision:     nil,
+		Earlier:      nil,
 	}
 }
 
@@ -766,5 +767,37 @@ func TestCheckSuccessAsksForThePlanOfThePlanPhase(t *testing.T) {
 					declares, kind, err, want)
 			}
 		}
+	}
+}
+
+// TestPhaseAttempt keeps the totals of both attempts and the plan ID even
+// after the phase moves on to a new plan.
+func TestPhaseAttempt(t *testing.T) {
+	t.Parallel()
+
+	p := phaseOf(job.PhasePlan, 2, []job.StepRecord{ended("plan", 1)})
+	p.StartedAt, p.FinishedAt = time.Unix(10, 0), time.Unix(20, 0)
+	first := p.Attempt("state changed", time.Unix(21, 0))
+	if first.Plan != "" || first.Claims != 2 || first.Steps != 1 {
+		t.Fatalf("first attempt without a stored plan = %+v", first)
+	}
+
+	p.Earlier = []job.PhaseAttempt{first}
+	p.Claims++
+	p.Steps = append(p.Steps, ended("plan", 3))
+	p.StateVersion = "sv-2"
+	p.StartedAt, p.FinishedAt = time.Unix(30, 0), time.Unix(40, 0)
+	p.Plan = new(job.PlanRef)
+	p.Plan.ID = "pln-2"
+
+	got := p.Attempt("state changed again", time.Unix(41, 0))
+	p.Plan.ID = "pln-3"
+
+	want := job.PhaseAttempt{
+		Claims: 3, Steps: 2, Executor: "runner-1", StateVersion: "sv-2", Plan: "pln-2",
+		Reason: "state changed again", StartedAt: p.StartedAt, FinishedAt: p.FinishedAt, ReplacedAt: time.Unix(41, 0),
+	}
+	if got != want {
+		t.Fatalf("second attempt = %+v, want %+v", got, want)
 	}
 }

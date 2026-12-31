@@ -226,8 +226,11 @@ of `change.planned` about the stored plan before the apply starts:
 | `deny` | The job ends. |
 | `error` | A gate or a fact gave no answer. The apply waits, and the server asks the gates again at the time `nextEvaluationAt` of the job. |
 
-This version has no source for the facts `context.change`, so each evaluation of a
-job ends with `error`, and no apply after a plan phase starts yet.
+The server has no source for the input keys of a change yet, so
+`context.change.available` is `false` and each key set is empty. A gate that
+reads the keys uses its guard for unknown keys. A stored gate that fails the
+current check, for example one saved with `context.change.paths`, counts as a
+gate in error and the apply waits.
 
 Use `deny` for a plan that must not run, `warn` for a plan that a person must look
 at, and an approval default for a plan that other people must approve. The job shows

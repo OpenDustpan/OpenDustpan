@@ -54,6 +54,10 @@ func TestPathSetFacts(t *testing.T) {
 	} {
 		got := pathFactsOf(t, tt.paths, network, docs)
 
+		if !slices.Equal(got.Changed, tt.paths) {
+			t.Errorf("%s: changed paths = %v, want %v", name, got.Changed, tt.paths)
+		}
+
 		if !got.Available {
 			t.Errorf("%s: the facts are not available", name)
 		}
@@ -120,7 +124,7 @@ func TestPathSetFactsEndWithTheContext(t *testing.T) {
 
 	sets := []gate.PathSet{pathSet(gate.NamespaceScope("acme"), "docs", "docs/**")}
 	if got, err := gate.ComputePathFactsForTest(ctx, changed, sets); !errors.Is(err, context.Canceled) ||
-		got.Available || len(got.Touches)+len(got.Only) != 0 {
+		got.Available || len(got.Changed)+len(got.Touches)+len(got.Only) != 0 {
 		t.Errorf("facts = %+v, %v, want facts that are not available and context.Canceled", got, err)
 	}
 }
@@ -131,7 +135,7 @@ func checkNoPathFacts(t *testing.T, name string, changed gate.ChangedPaths) {
 	all := pathSet(gate.NamespaceScope("acme"), "all", "**")
 
 	got, err := gate.ComputePathFactsForTest(t.Context(), changed, []gate.PathSet{all})
-	if err != nil || got.Available || len(got.Touches)+len(got.Only) != 0 {
+	if err != nil || got.Available || len(got.Changed)+len(got.Touches)+len(got.Only) != 0 {
 		t.Errorf("%s: facts = %+v, %v, want facts that are not available", name, got, err)
 	}
 }
@@ -171,7 +175,7 @@ func TestPathSetHostileInput(t *testing.T) {
 	got, err := gate.ComputePathFactsForTest(t.Context(), changed,
 		[]gate.PathSet{pathSet(acme, "docs", "docs/**"), pathSet(acme, "bad", "../**")})
 	if !errors.Is(err, gate.ErrInvalid) || !strings.Contains(err.Error(), `"bad"`) ||
-		got.Available || len(got.Touches)+len(got.Only) != 0 {
+		got.Available || len(got.Changed)+len(got.Touches)+len(got.Only) != 0 {
 		t.Errorf(
 			"facts with a stored set that is not valid = %+v, %v, want no facts and an error with its ID",
 			got,

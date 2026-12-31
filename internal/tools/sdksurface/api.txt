@@ -3354,6 +3354,7 @@ func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
 func (*pkg/job.OperationEnd).Refuse(refusals []pkg/job.Refusal, now time.Time) []pkg/job.Refusal
 func (*pkg/job.OperationEnd).Validate() error
+func (*pkg/job.Phase).Attempt(reason string, now time.Time) pkg/job.PhaseAttempt
 func (*pkg/job.PlanDecision).NextEvaluation() (time.Time, bool)
 func (*pkg/job.PlanDecision).Validate() error
 func (*pkg/job.PlanDecision).Wait() pkg/job.WaitReason
@@ -7260,7 +7261,7 @@ type pkg/gate.CarryOver string
 type pkg/gate.CarryOverSetting struct{Scope pkg/gate.Scope; Version int64; Value pkg/gate.CarryOver}
 type pkg/gate.Cause string
 type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceFacts; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Caller *pkg/identity.Principal; Fence pkg/namespace.Fence; State *pkg/gate.StateChange; PathSets []pkg/gate.PathSet}
-type pkg/gate.ChangeFacts struct{InputKeys []string "json:\"inputKeys\""; SecretKeys []string "json:\"secretKeys\""; TruncatedKeys []string "json:\"truncatedKeys\""; Paths []string "json:\"paths\""}
+type pkg/gate.ChangeFacts struct{Available bool "json:\"available\""; InputKeys []string "json:\"inputKeys\""; SecretKeys []string "json:\"secretKeys\""; TruncatedKeys []string "json:\"truncatedKeys\""}
 type pkg/gate.ChangeKind string
 type pkg/gate.ChangeRef struct{Kind pkg/gate.ChangeKind "json:\"kind\""; ID string "json:\"id\""}
 type pkg/gate.CheckError struct{Diagnostics []pkg/gate.Diagnostic}
@@ -7309,7 +7310,7 @@ type pkg/gate.Outcome string
 type pkg/gate.OwnershipEntry struct{If string; Result pkg/gate.OwnershipResult}
 type pkg/gate.OwnershipResult string
 type pkg/gate.OwnershipRule struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Mode pkg/gate.Mode; Paths []string; When []pkg/gate.OwnershipEntry; Approvers pkg/gate.Approvers; Count int; FreshAuth pkg/gate.FreshAuth; Reads []pkg/gate.ID}
-type pkg/gate.PathFacts struct{Available bool "json:\"available\""; Touches map[pkg/gate.ID]bool "json:\"touches\""; Only map[pkg/gate.ID]bool "json:\"only\""}
+type pkg/gate.PathFacts struct{Available bool "json:\"available\""; Changed []string "json:\"changed\""; Touches map[pkg/gate.ID]bool "json:\"touches\""; Only map[pkg/gate.ID]bool "json:\"only\""}
 type pkg/gate.PathSet struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Globs []string}
 type pkg/gate.PathSetVersion struct{Scope pkg/gate.Scope "json:\"scope\""; ID pkg/gate.ID "json:\"id\""; Version int64 "json:\"version\""}
 type pkg/gate.PlanFacts struct{Available bool "json:\"available\""; Add int64 "json:\"add\""; Change int64 "json:\"change\""; Replace int64 "json:\"replace\""; Destroy int64 "json:\"destroy\""; ResourceTypes []string "json:\"resourceTypes\""}
@@ -7642,7 +7643,8 @@ type pkg/job.Outcome struct{Succeeded bool; Message string; ResourcesLeft *pkg/j
 type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string; Args []string}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
-type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Waits int; Refusals []pkg/job.Refusal; HeldToken int64; Executor string; Steps []pkg/job.StepRecord; ProxyLogs []pkg/job.ProxyLog; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; Decision *pkg/job.PlanDecision; StartedAt time.Time; FinishedAt time.Time}
+type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Waits int; Refusals []pkg/job.Refusal; HeldToken int64; Executor string; Steps []pkg/job.StepRecord; ProxyLogs []pkg/job.ProxyLog; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; Decision *pkg/job.PlanDecision; StartedAt time.Time; FinishedAt time.Time; Earlier []pkg/job.PhaseAttempt}
+type pkg/job.PhaseAttempt struct{Claims int; Steps int; Executor string; StateVersion string; Plan string; Reason string; StartedAt time.Time; FinishedAt time.Time; ReplacedAt time.Time}
 type pkg/job.PhaseClaim struct{Job pkg/job.ID; Phase int; Claim pkg/durable.Claim; Fence pkg/namespace.Fence}
 type pkg/job.PhaseClock struct{Jobs pkg/job.Store}
 type pkg/job.PhaseKind string

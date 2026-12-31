@@ -36,6 +36,7 @@ func TestOutputsNeededByALaterPhase(t *testing.T) {
 			Waits:     0,
 			HeldToken: 0,
 			Decision:  nil,
+			Earlier:   nil,
 		}
 	}
 

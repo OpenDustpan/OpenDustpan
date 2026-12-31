@@ -11,6 +11,7 @@ Changes:
 Changed by:
 
 - ADR 478 changes decision 2: the client supplies the serial under a whole-workspace claim.
+- ADR 481 changes decision 4: a refresh cannot clear this hold. A person needs forced write access to release it.
 
 ## Context
 

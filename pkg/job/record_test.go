@@ -42,6 +42,7 @@ func emptyPhase(k job.PhaseKind) job.Phase {
 		Waits:        0,
 		HeldToken:    0,
 		Decision:     nil,
+		Earlier:      nil,
 	}
 }
 
