@@ -35,7 +35,7 @@ the service of the runner does not enforce a memory budget for each workload.
    A step cannot change it. CPU enforcement stays.
 2. **No memory limit of its own (owner, 2026-12-31).** A sandbox of the
    isolation `process` has no memory limit and no limit of the number of its
-   processes. The guide shows runner operators how to apply systemd
+   processes. The runner guide must show runner operators how to apply systemd
    [MemoryMax and TasksMax](https://www.freedesktop.org/software/systemd/man/261/systemd.resource-control.html)
    to the runner service. The service budget is shared: it covers the runner
    and its steps together, and a step can use all of it.
