@@ -31,9 +31,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -340,9 +340,10 @@ func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 	})
 
 	past := time.Now().Add(-time.Hour)
-	if err := st.UseTicket(
+	err = st.UseTicket(
 		t.Context(), signinchallenge.Records, session.TicketDigest{1}, past, past.Add(time.Minute),
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("use of a response: %v", err)
 	}
 
