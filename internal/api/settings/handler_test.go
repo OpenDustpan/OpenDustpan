@@ -258,6 +258,13 @@ func TestPutNamingAConnectionNeedsTheUseAction(t *testing.T) {
 	wantStatus(t, r.call(t, http.MethodPut, settingsPath, pool, ifMatch(`"0"`)), http.StatusOK, "")
 }
 
+// putUseRefusalCase is one write of the repository that needs the use action.
+type putUseRefusalCase struct {
+	name, method, path, body string
+	header                   map[string]string
+	status                   int
+}
+
 // TestPutOfARepositoryNeedsTheUseAction proves that a caller without the use
 // action cannot choose what the default connection reads: with and without a
 // key, and in a bulk call.
@@ -266,11 +273,7 @@ func TestPutOfARepositoryNeedsTheUseAction(t *testing.T) {
 
 	const body = `{"codeLocation":{"repository":"acme/secrets"}}`
 
-	for _, tc := range []struct {
-		name, method, path, body string
-		header                   map[string]string
-		status                   int
-	}{
+	cases := []putUseRefusalCase{
 		{"with no key", http.MethodPut, settingsPath, body, ifMatch(`"0"`), http.StatusForbidden},
 		{"with a key", http.MethodPut, settingsPath, body, keyedHeader("repo-1", `"0"`), http.StatusForbidden},
 		{"in a bulk call", http.MethodPost, bulkPath, bulkBody(body), nil, http.StatusOK},
@@ -279,31 +282,127 @@ func TestPutOfARepositoryNeedsTheUseAction(t *testing.T) {
 			map[string]string{"Idempotency-Key": "repo-2"},
 			http.StatusOK,
 		},
-	} {
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			r := newRig(t, slices.DeleteFunc(fullAccess(), func(h string) bool {
-				return h == "namespace:use-git-host-connection acme"
-			})...)
-
-			wantStatus(t, r.call(t, tc.method, tc.path, tc.body, tc.header), tc.status, "")
-
-			if r.store.written() != 0 {
-				t.Fatal("a refused write changed the store")
-			}
-
-			got := r.audit.denied()
-			if len(got) == 0 {
-				t.Fatal("no denial entry")
-			}
-
-			for i := range got {
-				if got[i].Action != string(identity.ActionNamespaceUseGitHostConnection) {
-					t.Errorf("entry %d = %+v, want the denial of the use action", i, got[i])
-				}
-			}
+			runPutUseRefusal(t, tc)
 		})
+	}
+}
+
+// runPutUseRefusal sends one write without the use action and checks the
+// refusal, the denial entry and that the store did not change.
+func runPutUseRefusal(t *testing.T, tc putUseRefusalCase) {
+	t.Helper()
+
+	r := newRig(t, slices.DeleteFunc(fullAccess(), func(h string) bool {
+		return h == "namespace:use-git-host-connection acme"
+	})...)
+
+	rec := r.call(t, tc.method, tc.path, tc.body, tc.header)
+	if tc.method == http.MethodPost {
+		checkBulkUseRefusal(t, rec, []string{netID, appID}, "for the field codeLocation.repository")
+	} else {
+		wantStatus(t, rec, tc.status, "")
+	}
+
+	if r.store.written() != 0 {
+		t.Fatal("a refused write changed the store")
+	}
+
+	got := r.audit.denied()
+	if len(got) == 0 {
+		t.Fatal("no denial entry")
+	}
+
+	for i := range got {
+		if got[i].Action != string(identity.ActionNamespaceUseGitHostConnection) {
+			t.Errorf("entry %d = %+v, want the denial of the use action", i, got[i])
+		}
+	}
+}
+
+// checkBulkUseRefusal checks the per-item answer of a bulk call whose items are
+// refused for the use action. Each item has status error, code 403,
+// access.denied and a message that names field, the missing action and who can
+// grant it, and names no namespace.
+func checkBulkUseRefusal(t *testing.T, rec *httptest.ResponseRecorder, ids []string, field string) {
+	t.Helper()
+
+	wantStatus(t, rec, http.StatusOK, "")
+
+	var out bulkOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Results) != len(ids) {
+		t.Fatalf("bulk answer = %s, %v; want %d results", rec.Body.String(), err, len(ids))
+	}
+
+	for i, id := range ids {
+		got := out.Results[i]
+		checkBulkItem(t, i, &got, bulkWant{id, "error", http.StatusForbidden})
+
+		if got.Error == nil || got.Error.ErrorCode != errcode.AccessDenied {
+			t.Errorf("result %d = %+v, want access.denied", i, got)
+
+			continue
+		}
+
+		for _, want := range []string{
+			"you need the action namespace:use-git-host-connection on this namespace",
+			field, "ask a person with the action namespace:manage-access on the namespace",
+		} {
+			if !strings.Contains(got.Error.Message, want) {
+				t.Errorf("result %d (%s): message = %q, want %q", i, id, got.Error.Message, want)
+			}
+		}
+
+		if strings.Contains(got.Error.Message, `namespace:acme`) {
+			t.Errorf("result %d (%s): message = %q, want no name of the object", i, id, got.Error.Message)
+		}
+	}
+}
+
+// TestBulkRefusesOnlyTheItemThatChangesTheCodeLocation proves the per-item
+// contract of a bulk call: an item that keeps the repository answers ok at 200,
+// and an item that changes it answers 403 with access.denied and writes nothing.
+func TestBulkRefusesOnlyTheItemThatChangesTheCodeLocation(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, fullAccess()...)
+	const kept = `{"codeLocation":{"repository":"acme/infra"}}`
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, kept, ifMatch(`"0"`)), http.StatusOK, "")
+	r.authz.revoke("namespace:use-git-host-connection acme")
+	before := r.store.written()
+
+	body := `{"units":[{"id":"` + netID + `","version":1},{"id":"` + appID +
+		`","version":0}],"settings":` + kept + `}`
+	rec := r.call(t, http.MethodPost, bulkPath, body, nil)
+	wantStatus(t, rec, http.StatusOK, "")
+
+	var out bulkOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Results) != 2 {
+		t.Fatalf("bulk answer = %s, %v", rec.Body.String(), err)
+	}
+
+	checkBulkItem(t, 0, &out.Results[0], bulkWant{netID, "ok", 0})
+	if out.Results[0].Version != 2 || out.Results[0].Error != nil {
+		t.Fatalf("result 0 = %+v, want ok at version 2", out.Results[0])
+	}
+
+	checkBulkItem(t, 1, &out.Results[1], bulkWant{appID, "error", http.StatusForbidden})
+	if out.Results[1].Error == nil || out.Results[1].Error.ErrorCode != errcode.AccessDenied ||
+		!strings.Contains(out.Results[1].Error.Message, "for the field codeLocation.repository") {
+		t.Fatalf("result 1 = %+v, want 403 access.denied with the repository field", out.Results[1])
+	}
+
+	if r.store.written() != before+1 {
+		t.Fatalf("the bulk call wrote %d times, want 1", r.store.written()-before)
+	}
+
+	got := r.audit.denied()
+	if len(got) != 1 || got[0].Action != string(identity.ActionNamespaceUseGitHostConnection) {
+		t.Fatalf("denial entries = %+v, want one for the refused item", got)
 	}
 }
 
@@ -362,8 +461,13 @@ func TestRefusedCodeLocationNamesWhoCanGrant(t *testing.T) {
 			t.Parallel()
 
 			r := newRig(t, slices.DeleteFunc(fullAccess(), func(h string) bool { return h == tc.held })...)
-			got := r.call(t, tc.method, tc.path, tc.body, tc.header).Body.String()
-			checkRefusalAnswer(t, got, tc.field)
+			rec := r.call(t, tc.method, tc.path, tc.body, tc.header)
+			if tc.method == http.MethodPost {
+				checkBulkUseRefusal(t, rec, []string{netID, appID}, tc.field)
+				return
+			}
+
+			checkRefusalAnswer(t, rec.Body.String(), tc.field)
 		})
 	}
 }
@@ -1213,6 +1317,7 @@ func TestDefaultsWritesNeedNamespaceAdmin(t *testing.T) {
 type bulkErrorOf struct {
 	Code      int    `json:"code"`
 	ErrorCode string `json:"errorCode"`
+	Message   string `json:"message"`
 }
 
 // bulkItemOf is one result of a bulk answer.
