@@ -86,9 +86,9 @@ type WorkspaceService interface {
 		ctx context.Context, id workspace.ID, expect workspace.Lock, by string,
 		allow namespace.Overrides, record func() error, entry audit.Entry,
 	) (workspace.Workspace, bool, error)
-	// Current returns the workspace's current state version, or
+	// ReadStateForClaim returns the version visible to the caller, or
 	// workspace.ErrNoState.
-	Current(ctx context.Context, id workspace.ID) (workspace.StateVersion, error)
+	ReadStateForClaim(ctx context.Context, id workspace.ID, job string) (workspace.StateVersion, error)
 	// Open returns the content of sv. The caller closes it.
 	Open(ctx context.Context, sv workspace.StateVersion) (io.ReadCloser, error)
 	// WriteState stores one state version streamed from body (ADR 49, decision 7).
@@ -500,6 +500,8 @@ func classifyAccess(err error) (int, string, bool) {
 // refuses to a status. ok is false for any other error.
 func classifyClaim(err error) (int, string, bool) {
 	switch {
+	case errors.Is(err, workspace.ErrClaimEnded):
+		return http.StatusConflict, "claim.ended: the apply claim ended. Save the state and reconcile it before another apply.", true
 	case errors.Is(err, workspace.ErrWholeUnitLocked):
 		return http.StatusLocked, wholeUnitLockedText(err), true
 	case errors.Is(err, workspace.ErrBaseSuperseded):
