@@ -73,6 +73,8 @@ type realRunTool struct {
 	tool e2e.Tool
 	// unit is the JSON object of the unit in the start of a job.
 	unit string
+	// inventoryTool and inventoryName name the unit in the inventory.
+	inventoryTool, inventoryName string
 	// prepare makes the unit on the server.
 	prepare func(t *testing.T, env *e2e.Env)
 	// file is the name of the file that holds the code of the unit.
@@ -277,7 +279,9 @@ func realRunnerPlan(t *testing.T, env *e2e.Env, runs *realRunTool, parts *realRu
 	ctx := t.Context()
 	parts.pool = realRunSetup(t, env)
 	runs.prepare(t, env)
-	workspace := jobWorkspace(t, jobsUnit, readInventoryUnits(ctx, t, env, e2e.Namespace))
+	workspace := jobWorkspaceOf(
+		t, runs.inventoryTool, runs.inventoryName, readInventoryUnits(ctx, t, env, e2e.Namespace),
+	)
 
 	held := newHeldFile(t, runs.held(t))
 	parts.code = realRunCode(t, runs, held.server.URL)
@@ -638,8 +642,9 @@ func realRunCode(t *testing.T, runs *realRunTool, heldURL string) string {
 // workspace.
 func tofuRuns() *realRunTool {
 	return &realRunTool{
-		tool:    e2e.OpenTofu(),
-		unit:    `{"tool":"opentofu","name":"` + jobsUnit + `"}`,
+		tool:          e2e.OpenTofu(),
+		unit:          `{"tool":"opentofu","name":"` + jobsUnit + `"}`,
+		inventoryTool: "OpenTofu", inventoryName: jobsUnit,
 		prepare: createJobsWorkspace,
 		file:    "main.tf",
 		code: func(url string) string {
@@ -656,8 +661,9 @@ func tofuRuns() *realRunTool {
 // plugin. The CLI reads the stack from the server with the token of the job.
 func pulumiRuns() *realRunTool {
 	return &realRunTool{
-		tool: e2e.Pulumi(),
-		unit: `{"tool":"pulumi","name":"` + exportProject + "/" + exportOwn + `"}`,
+		tool:          e2e.Pulumi(),
+		unit:          `{"tool":"pulumi","name":"` + exportProject + "/" + exportOwn + `"}`,
+		inventoryTool: "Pulumi", inventoryName: exportProject + "/" + exportOwn,
 		prepare: func(t *testing.T, env *e2e.Env) {
 			t.Helper()
 			createStack(t.Context(), t, env, e2e.Namespace+"/"+exportProject+"/"+exportOwn)

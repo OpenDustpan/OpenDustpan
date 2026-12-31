@@ -737,7 +737,9 @@ func TestPlannerPulumiStackChecksLocation(t *testing.T) {
 
 	unit := testUnit(t, "pulumi", "web/prod")
 	req := plannerRequest(unit)
-	req.Location = job.Location{}
+	req.Location = job.Location{
+		Connection: "", Repository: "", Ref: "", Directory: "", Revision: "",
+	}
 
 	_, err := jobPlanner{pools: nil, connections: nil}.Plan(t.Context(), unit, &req)
 	if !errors.Is(err, job.ErrUnsupported) || !strings.Contains(err.Error(), "the unit has no code location") {
