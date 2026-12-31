@@ -12019,7 +12019,7 @@ func (q *Queries) GetLatestStateVersionOfClaim(ctx context.Context, arg GetLates
 }
 
 const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
-SELECT c.id, c.base, c.job_id, v.holder, v.serial AS client_serial, v.force, c.last_client_serial,
+SELECT c.id, c.base, c.no_state, c.strict_case, c.job_id, v.holder, v.origin_attempt, v.serial AS client_serial, v.force, c.last_client_serial,
        CAST(COALESCE(b.serial, -1) AS BIGINT) AS base_serial
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 LEFT JOIN state_versions AS b ON b.id = c.base AND b.workspace_id = c.workspace_id AND b.status = 'finalized'
@@ -12037,8 +12037,11 @@ type GetLiveClaimOfStateVersionParams struct {
 type GetLiveClaimOfStateVersionRow struct {
 	ID               string
 	Base             string
+	NoState          bool
+	StrictCase       string
 	JobID            string
 	Holder           string
+	OriginAttempt    string
 	ClientSerial     int64
 	Force            bool
 	LastClientSerial int64
@@ -12063,8 +12066,11 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 	err := row.Scan(
 		&i.ID,
 		&i.Base,
+		&i.NoState,
+		&i.StrictCase,
 		&i.JobID,
 		&i.Holder,
+		&i.OriginAttempt,
 		&i.ClientSerial,
 		&i.Force,
 		&i.LastClientSerial,

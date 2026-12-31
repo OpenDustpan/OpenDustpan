@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/generationstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
@@ -87,6 +88,9 @@ func (s *Store) storeSession(
 	var stored session.Session
 
 	err := s.inAuditedTxThen(ctx, &e, func(tx serverAuditTx) error {
+		if err := signinpath.CheckRequestKey(ctx, sessionKeyTx{q: tx.q, srv: tx}.RetiredAt); err != nil {
+			return err
+		}
 		var err error
 
 		stored, err = create(tx.q)

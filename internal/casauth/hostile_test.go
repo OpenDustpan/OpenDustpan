@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -373,6 +374,40 @@ func TestFinishRefusesASubjectWithOuterSpaces(t *testing.T) {
 
 			a, err := s.method.Finish(t.Context(), s.issue(t, s.begin(t, false), p, castest.AnswerSuccess))
 			refused(t, a, err, session.ErrMethodAnswer)
+		})
+	}
+}
+
+// TestFinishChecksValidationRenew checks the validation request itself.
+// The login URL and the authentication time do not prove what Finish sent.
+func TestFinishChecksValidationRenew(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		want  []string
+		fresh bool
+	}{
+		{name: "fresh", want: []string{"true"}, fresh: true},
+		{name: "ordinary", want: nil, fresh: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
+			r := s.begin(t, tc.fresh)
+
+			if _, err := s.method.Finish(t.Context(), s.browse(t, r, alice())); err != nil {
+				t.Fatalf("Finish() = %v", err)
+			}
+
+			if got := s.srv.Validations(); got != 1 {
+				t.Fatalf("validation requests = %d, want 1", got)
+			}
+
+			if got := s.srv.ValidationRenew(); !slices.Equal(got, tc.want) {
+				t.Fatalf("renew at validation = %q, want %q", got, tc.want)
+			}
 		})
 	}
 }

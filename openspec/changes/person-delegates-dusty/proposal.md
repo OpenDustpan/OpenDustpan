@@ -7,9 +7,11 @@ Roadmap: `docs/roadmap.md:769` (A person delegates to Dusty).
 ADR 402 records the owner's decision on RFC 139. Dusty acts on short approvals, not on a long delegation. The effect on this change:
 
 - The delegation record, its routes, its modes, its renewal and its lifetimes for Dusty are withdrawn. A person does not delegate to Dusty. A Dusty session and the approvals of RFC 139 items 3, 10 and 12 replace the delegation.
-- The replacement needs a new capability (a working name is `dusty-approval`). The spec factory writes it only after the PM agrees. Until then, the specs, the design and the tasks of this change describe the withdrawn model. Do not implement them.
+- See the [replacement draft](../dusty-approval/). The rest of this proposal, its specs, its design and its tasks describe the withdrawn model. Do not implement them.
 - The lifetimes of ADR 354 decision 3 stay only for a standing approval of scheduled work and for the token family of an outside client (ADR 402 decision 4).
 - The agent block field is `approvalID`, not `delegationID` (ADR 402 decision 5).
+
+See the [owner answers](#open-questions). All references to open questions below describe the withdrawn draft.
 
 ## Why
 
@@ -215,77 +217,33 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 
 ## Open questions
 
-Open questions: 7 open, 2 moot, 2 answered, parked. The change is not spec-ready (see "Re-scope").
+Open questions: none.
 
-ADR 406 (owner, 2026-12-05) answers questions 5 and 6. Another pull request writes ADR 406 now, so this list gives its decisions in short form.
+The owner closed the eleven questions on 2026-12-31. These answers apply
+only where a surviving client contract needs them. They authorize no
+Dusty delegation API. Keep the withdrawn tasks parked.
 
-The questions below are not decided. No ADR line and no RFC line settles them. The owner decides each one. This change is not spec-ready until each one has an answer in a repository record. The tasks that depend on an answer say so.
-
-1. **Which authorization action guards the own-row routes?** RFC 121 decision 17 settles only the administrator routes (`server:manage-access`). Options:
-   - (a) A self action on `CallerObject` in the family `FamilySelf`, held by every signed-in person through `identity.SelfAllowed`, like `token:manage-own` (`pkg/identity/identity.go:385`) and `caller:manage-git-host-links` (`pkg/identity/identity.go:397`). Cost: one new action and one entry in the allowlist at `pkg/dustpan/dustpan.go:965`. A person cannot be denied the action by a grant, so the installation agent policy is the only brake. A site administrator cannot take the right away from one person.
-   - (b) A grant-based action on the namespace objects of the scope. Cost: a person with no grant on a namespace cannot delegate there, which is the intersection rule, but it needs one check for each namespace and it makes "list own" depend on grants that can change.
-   - Decides: the owner.
-2. **What does the server check on the scope at create?** The intersection of person, ceiling and scope limits the reach at call time (RFC 121 decision 18). No line says what create refuses. Options:
-   - (a) Only that each namespace ID exists. Cost: a person can store a scope wider than their reach. The reach at call time is still the intersection, but the consent page shows a scope that does nothing.
-   - (b) The person holds at least one read action on each namespace of the scope. Cost: one read check for each namespace at create, and a later loss of access does not change the row.
-   - (c) The person holds every action that the mode expands to on each namespace. Cost: the strictest check, and a person with a narrow role cannot pick `operate` even for a smaller list.
-   - Decides: the owner.
-3. **What is the shape and the name of the lifetimes setting?** ADR 354 decision 3 says "an installation setting holds the lifetimes" and "The API shows the effective values". RFC 121 decision 19 says that the installation agent policy is one stored policy. Options:
-   - Status (ADR 402 decision 4): the setting now holds the lifetimes of a standing approval and of an outside client token family only. Dusty has no delegation lifetime.
-   - (a) One setting `agent.delegationLifetimes` with a table for each client type (`public`, `confidential`, `server`) of a default and a maximum, read at `GET /api/dustpan/v1/delegations/settings`. Cost: one more stored shape, which RFC 121 decision 19 may later absorb.
-   - (b) Separate keys for each client type and value in the generic settings API of ADR 212. Cost: six keys, and the effective values are in six places.
-   - (c) Put the lifetimes in the installation agent policy of RFC 121 decision 19 when its slice lands, and fix the values in code until then. Cost: the setting that ADR 354 decision 3 asks for does not exist in this change.
-   - Decides: the owner. This change uses only the client type `server` (Dusty).
-4. **What are the rules of renewal?** RFC 121 decision 15 gives "the same delegation ID", "the same or a narrower scope", an audit entry and no automatic renewal. It does not say:
-   - whether the maximum lifetime counts from the creation or from each renewal,
-   - whether an expired delegation can be renewed, or only a live one,
-   - whether a revoked or an ended delegation can be renewed.
-   Status: moot for Dusty. ADR 402 withdraws the delegation of Dusty, and an "allow for N hours" approval is never renewed (ADR 402 decision 3).
-   Options:
-   - (a) The maximum counts from each renewal, only a live delegation renews, and an ended one needs a new delegation. Cost: a delegation can last for ever by renewal, with a fresh authentication each time. A new ID after an end keeps the audit chain clear.
-   - (b) The maximum counts from the creation, and only a live delegation renews. Cost: a person must delegate again after 90 days in all cases.
-   - (c) As (a), and an expired delegation can renew for a grace time that a setting holds. Cost: one more setting, and a row that was dead is live again with the same ID.
-   - Decides: the owner.
-5. **What writes the end entry when no request causes the end?** RFC 121 decision 16 says that each end writes an audit entry with the cause and that the work stops "at the next resolve". Expiry and a disabled person or agent are not requests. Options:
-   - (a) A sweep job of the server writes the entry at the end time. Cost: a durable operation, a fence, and a delay of up to one sweep period between the end and the entry.
-   - (b) The first resolve after the end writes the entry, in the same transaction as its refusal. Cost: a delegation that nobody uses never gets an entry until someone reads it, so the list route must also write it.
-   - (c) Both: the resolve writes it at once and a sweep writes the rest. Cost: the two writers need one idempotency key, the delegation ID with the cause.
-   - Answered (ADR 406, D1-5): an end takes effect at once. An end by a request writes its entry in the end transaction. A fenced sweep writes the entry of an end by time.
-6. **Do the lifecycle entries of a person carry the agent block?** The owner relayed that the entries for create, renew and end use the block of ADR 380. ADR 380 decision 1 defines `delegationID` as the delegation "under which the agent acted". A create or a revoke by a person is not a step of an agent. On main, `audit.NewOrigin` refuses a block with only `delegationID` set (`pkg/audit/audit.go:256`: a block with no run and no session is partial unless `breakGlass` is set). ADR 380 decision 2 says that an entry with any field set writes the block. Options:
-   - Status: partly answered. ADR 402 decision 5 renames the field to `approvalID`. The question stays for the entries of a grant and an end of an approval.
-   - (a) The lifecycle entries carry the block with only `delegationID`, and `NewOrigin` accepts that. Cost: a change of the constructor that ADR 380 decision 2 asks for, and the filter "everything under this delegation" finds the lifecycle entries too, which RFC 121 decision 51 asks for.
-   - (b) The lifecycle entries carry no block. The delegation is the object of the entry, and the filter of RFC 121 decision 51 matches the object too. Cost: two places to match in the audit query.
-   - Answered (ADR 406, D3-2): option (a). `NewOrigin` accepts a block with only `approvalID` set, and its test changes. The change `every-step-audited` holds the task.
-7. **Does the fresh step of create and renew follow `freshAuthEnabled`?** RFC 121 decision 14 says "with a fresh authentication (ADR 227)". ADR 385 decision 2 lists the steps that the setting turns off and does not name a delegation. The console-session rule holds in each option. Options:
-   - (a) Create and renew need the fresh step only when `freshAuthEnabled` is on, as a confirmation does (ADR 385 decision 2). Cost: with the default off, a stolen console session can create a delegation with no second factor.
-   - (b) Create and renew always need the fresh step. Cost: an installation with no factor enrolled cannot delegate (ADR 301 decision 4: "No factor, no fresh step"), and it contradicts "off means no step".
-   - Decides: the owner. Revoke needs no fresh step in both options (see the change `revoke-stops-work`).
-8. **What is the table of mode to actions?** RFC 121 decision 13 stores the expanded list. The expansion needs the agent class of each catalog action (RFC 121 decision 20). The class is not on main, and no change in `openspec/changes/` makes it. Options:
-   - Status: moot. ADR 402 replaces the modes with the action families read, propose and operate (RFC 139 item 23).
-   - (a) This change depends on the change for the agent class, and the table is its output. Cost: this change waits.
-   - (b) This change stores the list that the caller sends and checks it against the modes by a fixed table in this change. Cost: the table is a decision on security semantics that the owner has not taken.
-   - Decides: the owner.
-9. **Does the code identifier `access.FamilyDelegation` change now?** The GLOSSARY now says "act-as" and keeps the code word. `FamilyDelegation` has the wire value `delegation` (`pkg/access/access.go:110`) and is used in 11 files of `pkg` and `internal`. Item 2 of the one-way doors of RFC 121 lists "the names of the members of the group `delegation`" among the shapes that are hard to change after the first tag. Options:
-   - (a) Rename the identifier and the wire value to `act-as` in a separate preflight before the first tag. Cost: one mechanical change, the guide `docs/guides/roles-and-grants.md:47` and the pin test change, and the wire value of stored roles changes before any tag.
-   - (b) Keep the wire value `delegation` and say "act-as" only in the docs. Cost: the word means two things in code, and a reader of the API sees `delegation` for the act-as family and for the new record.
-   - Decides: the owner.
-10. **What happens to the scope when a listed namespace is deleted?** The record stores the stable namespace ID (ADR 362). No decision says what a delete does to a live delegation that names it. Options:
-   - (a) The store refuses to delete a namespace that a live delegation names. Cost: a delete needs a revoke first, and a person who left blocks the delete until an administrator revokes the row.
-   - (b) The row keeps the ID, and the intersection gives no reach there. Cost: the list shows a scope that names nothing, and a new namespace never reuses an ID, so there is no leak.
-   - (c) The delete removes the ID from the list of each live delegation and writes one audit entry for each. Cost: a write inside the delete, and a delegation can end up with an empty scope.
-   - Decides: the owner.
-
-11. **What does an "allow for N hours" approval match, and how does the server store it?** RFC 139 item 12 gives what the session scope and the always scope match. ADR 402 decision 3 does not give the match of the hours scope. Options:
-   - (a) It matches like an "allow always" rule (action and object pattern) and is stored as an approval rule of item 7 with an expiry. Cost: an approval rule gets a second lifetime shape.
-   - (b) It is an approval object of its own. Cost: one more stored object, one more list route and one more end path.
-   - Decides: the PM records it, as ADR 402 "Consequences" says.
-
-Questions considered and answered:
-
-- May a person delegate for another person? No. RFC 121 decision 11: "Only a person delegates", and the creator is always the person.
-- May an agent create, renew, widen or revoke a delegation? No. RFC 121 decision 20 (e) gives such an action the agent class `never`.
-- May a break-glass session create a delegation? No. RFC 121 decision 14.
-- Does this change enforce a delegated call? No. Enforcement is RFC 121 slice 3.
-- May the person who delegated later confirm what the agent proposed? Yes by default (ADR 354 decision 1). It is the subject of the change `person-confirms`.
-- Is the lifetime a fixed number? No. ADR 354 decision 3 makes it an installation setting with the effective values in the API. The shape is open question 3.
-- Does a delegation need the model connect change in this pull request? No. The record stores the stable ID of the agent principal. Creating Dusty is a dependency to be written.
+1. Use a self-only action for a person's own rows. Derive the person from
+   authentication and filter by that stable ID in the query.
+2. Verify that the person can read the requested scope at creation.
+   Check current rights on each use.
+3. Keep lifetimes in the installation agent policy. Show effective values
+   in the API. ADR 402 decision 4 limits the 30 and 90 day values.
+4. Never renew automatically or revive an expired or ended record.
+   Each new hours grant has a new ID.
+5. Apply ADR 406 decision 5. End dependent authority, cancel queued work
+   and audit the cause in the end transaction. Use a fenced sweep for
+   timed ends. Enforce expiry on use even before the sweep.
+6. Apply ADR 406 decision 15. The grant, expiry and revocation entries
+   carry `approvalID` without an agent run.
+7. Require fresh authentication to grant or renew persistent client
+   authority. Ending authority never requires a fresh step.
+8. Allow only explicitly listed actions. Deny new actions until classified
+   and allowed.
+9. Keep the wire value `delegation` for the act-as family.
+10. A deleted target invalidates its stable reference. Reusing the name
+    gives no access.
+11. Apply [ADR 442](../../../docs/adr/0442-an-hours-approval-is-an-object-of-its-own.md).
+    A separate hours object matches the exact holder, agent principal,
+    namespace, action, object kind and stable object ID. Use stable IDs
+    for principals and the namespace. See the [approval scenarios](../dusty-approval/specs/dusty-approval/spec.md).
