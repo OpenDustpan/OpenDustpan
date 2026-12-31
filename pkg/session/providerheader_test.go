@@ -2,9 +2,11 @@ package session_test
 
 import (
 	"errors"
+	"log/slog"
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/pkg/egress"
@@ -280,6 +282,106 @@ func TestProviderAdminRefusesAKeyURLAddress(t *testing.T) {
 				t.Fatalf("change = %v, want a refusal of the egress rules", err)
 			}
 		})
+	}
+}
+
+// headerAdminWithKeyRanges returns an admin fixture with the private ranges of
+// the trusted-header key URL set to ranges and no CAS range.
+func headerAdminWithKeyRanges(t *testing.T, ranges ...netip.Prefix) adminFixture {
+	t.Helper()
+
+	store := newMemProviderConfigs()
+	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
+		Store: store, Secrets: xorSealer{}, Now: time.Now, Static: nil, Guard: nil,
+		Logger: slog.New(slog.DiscardHandler), Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: ranges,
+	})
+	if err != nil {
+		t.Fatalf("provider admin: %v", err)
+	}
+
+	return adminFixture{admin: admin, store: store, binder: store.binder}
+}
+
+// headerInputPrivate returns a new provider "iap" with the key URL keyURL.
+func headerInputPrivate(keyURL string) session.ProviderInput {
+	valid := validHeaderProvider()
+	in := corpInput()
+	in.ID, in.Mode, in.Issuer, in.ClientID, in.ClientSecret = "iap", session.ModeHeader, "", "", ""
+	in.Scopes, in.HeaderPreset, in.HeaderName = nil, valid.HeaderPreset, valid.HeaderName
+	in.HeaderIssuer, in.HeaderAudience = valid.HeaderIssuer, valid.HeaderAudience
+	in.HeaderKeyURL, in.HeaderTrustedProxies = keyURL, valid.HeaderTrustedProxies
+
+	return in
+}
+
+// TestProviderAdminHeaderAllowedRanges proves that a private key URL of a
+// trusted header is refused with no range, with the setting that helps, and
+// that a range of the server accepts only private-network addresses inside it.
+func TestProviderAdminHeaderAllowedRanges(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newAdminFixture(t)
+
+	_, err := f.admin.Create(ctx, sessionCallerEntry(), headerInputPrivate("https://10.20.0.5/jwks.json"), allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) || !errors.Is(err, egress.ErrRefused) ||
+		!strings.Contains(err.Error(), "--header-allowed-ranges") {
+		t.Fatalf("create with no range = %v, want a refusal that names --header-allowed-ranges", err)
+	}
+
+	if len(f.store.providers) != 0 || len(f.binder.issuers) != 0 {
+		t.Fatalf("the refused create left %v and %v", f.store.providers, f.binder.issuers)
+	}
+
+	allowed := headerAdminWithKeyRanges(t, netip.MustParsePrefix("10.20.0.0/16"))
+
+	_, createErr := allowed.admin.Create(
+		ctx, sessionCallerEntry(), headerInputPrivate("https://10.20.0.5/jwks.json"), allowReach,
+	)
+	if createErr != nil {
+		t.Fatalf("create with an allowed key URL = %v, want success", createErr)
+	}
+
+	for _, keyURL := range []string{
+		"https://10.21.0.5/jwks.json",
+		"https://127.0.0.1/jwks.json",
+		"https://169.254.169.254/jwks.json",
+		"https://[fd00:ec2::254]/jwks.json",
+	} {
+		refuser := headerAdminWithKeyRanges(t, netip.MustParsePrefix("10.20.0.0/16"))
+		_, err := refuser.admin.Create(ctx, sessionCallerEntry(), headerInputPrivate(keyURL), allowReach)
+		if !errors.Is(err, session.ErrInvalidProvider) || !errors.Is(err, egress.ErrRefused) {
+			t.Errorf("create with the key URL %s = %v, want a refusal of the egress rules", keyURL, err)
+		}
+	}
+}
+
+// TestProviderAdminCASRangesDoNotOpenAKeyURL proves that the allowed ranges of
+// the CAS servers do not let a trusted header read its keys from a private
+// address.
+func TestProviderAdminCASRangesDoNotOpenAKeyURL(t *testing.T) {
+	t.Parallel()
+
+	store := newMemProviderConfigs()
+	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
+		Store: store, Secrets: xorSealer{}, Now: time.Now, Static: nil, Guard: nil,
+		Logger: slog.New(slog.DiscardHandler), Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")},
+		HeaderAllowed: nil,
+	})
+	if err != nil {
+		t.Fatalf("provider admin: %v", err)
+	}
+
+	_, err = admin.Create(
+		t.Context(),
+		sessionCallerEntry(),
+		headerInputPrivate("https://10.20.0.5/jwks.json"),
+		allowReach,
+	)
+	if !errors.Is(err, session.ErrInvalidProvider) || !errors.Is(err, egress.ErrRefused) {
+		t.Fatalf("create with a CAS range only = %v, want a refusal of the egress rules", err)
 	}
 }
 

@@ -63,15 +63,16 @@ func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores
 	}
 
 	lookup := newStoredProviders(&storedProvidersConfig{
-		Admin:      admin,
-		HTTPClient: nil,
-		TLS:        tlspolicy.Policy{},
-		Now:        time.Now,
-		Tickets:    ticketStoreOf(cfg),
-		RootCAs:    nil,
-		Base:       "https://dustpan.example",
-		Loopback:   false,
-		CASAllowed: nil,
+		Admin:         admin,
+		HTTPClient:    nil,
+		TLS:           tlspolicy.Policy{},
+		Now:           time.Now,
+		Tickets:       ticketStoreOf(cfg),
+		RootCAs:       nil,
+		Base:          "https://dustpan.example",
+		Loopback:      false,
+		CASAllowed:    nil,
+		HeaderAllowed: nil,
 	})
 
 	return storedFixture{admin: admin, lookup: lookup}

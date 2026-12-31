@@ -32,8 +32,16 @@ func casInput(serverURL string) session.ProviderInput {
 // when loopback is true.
 func casLookup(f storedFixture, srv *castest.Server, loopback bool) *storedProviders {
 	return newStoredProviders(&storedProvidersConfig{
-		Admin: f.admin, HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: time.Now, Tickets: f.lookup.tickets,
-		RootCAs: srv.RootCAs(), Base: "https://dustpan.example", Loopback: loopback, CASAllowed: nil,
+		Admin:         f.admin,
+		HTTPClient:    nil,
+		TLS:           tlspolicy.Policy{},
+		Now:           time.Now,
+		Tickets:       f.lookup.tickets,
+		RootCAs:       srv.RootCAs(),
+		Base:          "https://dustpan.example",
+		Loopback:      loopback,
+		CASAllowed:    nil,
+		HeaderAllowed: nil,
 	})
 }
 

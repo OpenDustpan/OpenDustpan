@@ -423,6 +423,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 	signIn := &apiserver.SignIn{
 		Rebind:              nil,
 		CASAllowedRanges:    nil,
+		HeaderAllowedRanges: nil,
 		Service:             newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),

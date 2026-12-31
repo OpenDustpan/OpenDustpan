@@ -6,11 +6,17 @@
 package castest
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/xml"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -145,9 +151,22 @@ type Server struct {
 	loginAnswer Answer
 }
 
-// New starts a Server over TLS. The test cleanup closes it.
+// New starts a Server over TLS on the loopback address. The test cleanup
+// closes it.
 func New(tb testing.TB, cfg Config) *Server {
 	tb.Helper()
+
+	return NewOn(tb.Context(), tb, cfg, net.ParseIP("127.0.0.1"))
+}
+
+// NewOn starts a Server over TLS on the address ip. The certificate names ip
+// and the loopback addresses. The test cleanup closes it.
+func NewOn(ctx context.Context, tb testing.TB, cfg Config, ip net.IP) *Server {
+	tb.Helper()
+
+	if ip == nil || ip.IsUnspecified() {
+		tb.Fatalf("castest: NewOn needs one address, got %v", ip)
+	}
 
 	now := cfg.Now
 	if now == nil {
@@ -179,10 +198,69 @@ func New(tb testing.TB, cfg Config) *Server {
 	mux.HandleFunc("GET "+BasePath+"/login", s.serveLogin)
 	mux.HandleFunc("GET "+BasePath+"/p3/serviceValidate", s.serveValidate)
 
-	s.srv = httptest.NewTLSServer(mux)
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort(ip.String(), "0"))
+	if err != nil {
+		tb.Fatalf("castest: listen on %s: %v", ip, err)
+	}
+
+	srv := httptest.NewUnstartedServer(mux)
+	if cerr := srv.Listener.Close(); cerr != nil {
+		tb.Fatalf("castest: close the loopback listener: %v", cerr)
+	}
+
+	srv.Listener = ln
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{newCertificate(tb, ip)}}
+	srv.StartTLS()
+	s.srv = srv
 	tb.Cleanup(s.Close)
 
 	return s
+}
+
+// newCertificate returns a self-signed certificate for ip, the loopback
+// addresses and the example.com names.
+func newCertificate(tb testing.TB, ip net.IP) tls.Certificate {
+	tb.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		tb.Fatalf("generate key: %v", err)
+	}
+
+	now := time.Now()
+
+	var tmpl x509.Certificate
+
+	tmpl.SerialNumber = big.NewInt(1)
+	tmpl.Subject.CommonName = "castest"
+	tmpl.NotBefore, tmpl.NotAfter = now.Add(-time.Hour), now.Add(time.Hour)
+	tmpl.IsCA, tmpl.BasicConstraintsValid = true, true
+	tmpl.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign
+	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	tmpl.DNSNames = []string{"localhost", "example.com", "*.example.com"}
+	tmpl.IPAddresses = []net.IP{net.ParseIP("127.0.0.1"), net.IPv6loopback}
+
+	if !ip.IsLoopback() && !ip.Equal(net.ParseIP("127.0.0.1")) && !ip.Equal(net.IPv6loopback) {
+		tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
+	if err != nil {
+		tb.Fatalf("create certificate: %v", err)
+	}
+
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		tb.Fatalf("parse certificate: %v", err)
+	}
+
+	var cert tls.Certificate
+
+	cert.Certificate, cert.PrivateKey, cert.Leaf = [][]byte{der}, key, leaf
+
+	return cert
 }
 
 // URL returns the base URL of the CAS server, for example
@@ -209,6 +287,9 @@ func (s *Server) RootCAs() *x509.CertPool {
 
 	return pool
 }
+
+// Certificate returns the certificate of the server.
+func (s *Server) Certificate() *x509.Certificate { return s.srv.Certificate() }
 
 // Client returns a client that trusts the server, as a browser would.
 func (s *Server) Client() *http.Client {
