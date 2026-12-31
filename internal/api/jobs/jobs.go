@@ -405,17 +405,7 @@ func keepDenied(err error) (problem.Problem, bool) {
 // classifier runs, and the other shared refusals in the same words for every
 // API.
 func classify(err error) (problem.Problem, bool) {
-	if p, ok := classifyLookup(err); ok {
-		return p, ok
-	}
-	if p, ok := classifyUnstoredOne(err); ok {
-		return p, ok
-	}
-	if p, ok := classifyUnstoredTwo(err); ok {
-		return p, ok
-	}
-
-	return classifyPlan(err)
+	return classifyLookup(err)
 }
 
 func classifyLookup(err error) (problem.Problem, bool) {
@@ -440,7 +430,7 @@ func classifyLookup(err error) (problem.Problem, bool) {
 	case errors.Is(err, errInvalidQuery):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidQuery, err.Error()), true
 	default:
-		return problem.Pass()
+		return classifyUnstoredOne(err)
 	}
 }
 
@@ -473,7 +463,7 @@ func classifyUnstoredOne(err error) (problem.Problem, bool) {
 	case errors.Is(err, job.ErrUnstoredConflict):
 		return problem.New(http.StatusConflict, errcode.UnstoredStateNotNext, job.ErrUnstoredConflict.Error()), true
 	default:
-		return problem.Pass()
+		return classifyUnstoredTwo(err)
 	}
 }
 
@@ -488,7 +478,7 @@ func classifyUnstoredTwo(err error) (problem.Problem, bool) {
 	case errors.Is(err, errUnstoredGuard):
 		return problem.New(http.StatusServiceUnavailable, errcode.GateUnavailable, errUnstoredGuard.Error()), true
 	default:
-		return problem.Pass()
+		return classifyPlan(err)
 	}
 }
 

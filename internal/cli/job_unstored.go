@@ -128,6 +128,15 @@ func newUnstoredFlags(action string, stderr io.Writer) *unstoredFlags {
 	f.command = jobUnstoredCommand + " " + action
 	f.fs = flag.NewFlagSet(f.command, flag.ContinueOnError)
 	f.fs.SetOutput(stderr)
+	var declared []*Setting
+	switch action {
+	case unstoredActionShow:
+		declared = JobUnstoredShowCommand(nil).Settings
+	case unstoredActionRead:
+		declared = JobUnstoredReadCommand(nil).Settings
+	case unstoredActionStore:
+		declared = JobUnstoredStoreCommand(nil).Settings
+	}
 	f.fs.Usage = func() {
 		_, err := fmt.Fprintf(stderr, "Usage: opendustpan %s %s\n"+
 			"Set DUSTPAN_ADMIN_TOKEN to an access token with job:read and the unit rights.\n",
@@ -135,7 +144,7 @@ func newUnstoredFlags(action string, stderr io.Writer) *unstoredFlags {
 		if err != nil {
 			return
 		}
-		f.fs.PrintDefaults()
+		PrintDefaults(f.fs, declared)
 	}
 	f.registerErr = f.server.register(f.fs)
 	ByFlag(unstoredFlagNamespace).String(f.fs, &f.ns)
@@ -158,7 +167,7 @@ func parseUnstored(ctx context.Context, args []string, stderr io.Writer, action 
 	if f.registerErr != nil {
 		return none, fmt.Errorf("read settings: %w", f.registerErr)
 	}
-	if err := f.fs.Parse(args); err != nil {
+	if err := Parse(f.fs, args); err != nil {
 		return none, fmt.Errorf("parse flags: %w", err)
 	}
 	name, err := checkUnstoredArgs(f, action)

@@ -94,7 +94,7 @@ func parseHoldCommand(ctx context.Context, args []string, stderr io.Writer) (inv
 			return conn, p, helpErr
 		}
 		fs.SetOutput(stderr)
-		fs.PrintDefaults()
+		PrintDefaults(fs, ReleaseHoldCommand(nil).Settings)
 		return conn, p, err
 	}
 	p.UnitID = id
