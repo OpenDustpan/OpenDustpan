@@ -1,11 +1,11 @@
 package blobrefs_test
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"syscall"
@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/membench"
 	"opendustpan.org/opendustpan/internal/store/blobrefs"
+	"opendustpan.org/opendustpan/internal/testchild"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -581,18 +582,18 @@ func TestCollectorScales(t *testing.T) {
 	// a fresh copy of the binary so other tests cannot affect either sample.
 	const child = "BLOBREFS_SCALE_CHILD"
 	if os.Getenv(child) != "1" {
-		self, err := os.Executable()
-		if err != nil {
-			t.Fatalf("find test executable: %v", err)
+		// Leave time for the parent to reap the child before the test alarm.
+		const fallback = 10 * time.Minute
+		timeout := fallback
+		if deadline, ok := t.Deadline(); ok {
+			timeout = time.Until(deadline) - time.Second
 		}
 
-		cmd := &exec.Cmd{
-			Path: self, Args: []string{self, "-test.v", "-test.run=^" + t.Name() + "$"},
-			Env: append(os.Environ(), child+"=1"),
-		}
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
 
-		out, err := cmd.CombinedOutput()
-		if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" ") {
+		out, err := testchild.RunContext(ctx, t, "^"+t.Name()+"$", child+"=1")
+		if err != nil || !strings.Contains(out, "--- PASS: "+t.Name()+" ") {
 			t.Fatalf("isolated collector scale test: %v\n%s", err, out)
 		}
 

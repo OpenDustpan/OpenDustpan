@@ -1,11 +1,13 @@
 package testchild_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/testchild"
 )
@@ -54,6 +56,37 @@ func TestChildProbe(t *testing.T) {
 		t.Logf("probe-reached-after-bad-entry: %q %v", out, err)
 	default:
 		t.Fatalf("unknown probe mode %q", os.Getenv(childMode))
+	}
+}
+
+func TestRunContextBoundsChild(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv(childMode) == "deadline" {
+		deadline, ok := t.Deadline()
+		if !ok || time.Until(deadline) > time.Minute {
+			t.Fatal("child did not receive the one-minute time limit")
+		}
+
+		t.Log("probe-deadline-marker")
+
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	out, err := testchild.RunContext(ctx, t, "^"+t.Name()+"$", childMode+"=deadline")
+	if err != nil || !strings.Contains(out, "probe-deadline-marker") {
+		t.Fatalf("child with deadline: %v\n%s", err, out)
+	}
+
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+
+	out, err = testchild.RunContext(expired, t, "^TestChildProbe$", childMode+"=pass")
+	if !errors.Is(err, context.DeadlineExceeded) || out != "" {
+		t.Fatalf("expired context: %q, %v, want no output and deadline exceeded", out, err)
 	}
 }
 
