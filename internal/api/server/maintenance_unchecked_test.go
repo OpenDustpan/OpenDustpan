@@ -206,7 +206,7 @@ func TestMaintenanceRefusesAHostileUncheckedID(t *testing.T) {
 		t.Fatalf("state after refused leave = %q, %v, want maintenance", state, err)
 	}
 
-	_, _ = leaveObject(t, stores.path, 0)
+	_ = leaveObject(t, stores.path, 0)
 
 	fix.audit.mu.Lock()
 	defer fix.audit.mu.Unlock()
@@ -397,13 +397,13 @@ func mustLeaveEffect(t *testing.T, stores backupStores, fix restoreFixture, tc l
 		t.Fatalf("the audit log holds %d denied leaves, want %d", got, tc.denied)
 	}
 
-	object, reason := leaveObject(t, stores.path, tc.left)
-	if tc.left == 1 && object != "leave maintenance mode; restore "+tc.planted+": restore.data-unchecked" {
-		t.Fatalf("the leave entry names %q, want the restore %s and its code", object, tc.planted)
+	entry := leaveObject(t, stores.path, tc.left)
+	if tc.left == 1 && entry.object != "leave maintenance mode; restore "+tc.planted+": restore.data-unchecked" {
+		t.Fatalf("the leave entry names %q, want the restore %s and its code", entry.object, tc.planted)
 	}
 
-	if tc.left == 1 && !strings.Contains(reason, "acknowledged the risk") {
-		t.Fatalf("the leave entry reason = %q, want the acknowledged risk", reason)
+	if tc.left == 1 && !strings.Contains(entry.reason, "acknowledged the risk") {
+		t.Fatalf("the leave entry reason = %q, want the acknowledged risk", entry.reason)
 	}
 }
 
@@ -483,9 +483,15 @@ func TestLeaveMaintenanceNeedsTheBackupTarget(t *testing.T) {
 	}
 }
 
+// leaveRecord holds the object and the reason of the last leave audit entry.
+type leaveRecord struct {
+	object string
+	reason string
+}
+
 // leaveObject checks the count of the stored audit entries of a leave and
 // returns the object and the reason of the last one.
-func leaveObject(t *testing.T, path string, want int) (string, string) {
+func leaveObject(t *testing.T, path string, want int) leaveRecord {
 	t.Helper()
 
 	conn, err := sql.Open("sqlite3", path)
@@ -500,15 +506,14 @@ func leaveObject(t *testing.T, path string, want int) (string, string) {
 	}()
 
 	var (
-		count  int
-		object string
-		reason string
+		count int
+		entry leaveRecord
 	)
 
 	const query = `SELECT count(*), coalesce(max(object), ''), coalesce(max(reason), '') FROM audit_entries
 		WHERE object LIKE 'leave maintenance mode;%'`
 
-	if err := conn.QueryRowContext(t.Context(), query).Scan(&count, &object, &reason); err != nil {
+	if err := conn.QueryRowContext(t.Context(), query).Scan(&count, &entry.object, &entry.reason); err != nil {
 		t.Fatalf("read the leave entry: %v", err)
 	}
 
@@ -516,7 +521,7 @@ func leaveObject(t *testing.T, path string, want int) (string, string) {
 		t.Fatalf("the audit log holds %d leave entries, want %d", count, want)
 	}
 
-	return object, reason
+	return entry
 }
 
 // TestUncheckedRestoreIsInsideTheLimits proves that the ID, the code and the

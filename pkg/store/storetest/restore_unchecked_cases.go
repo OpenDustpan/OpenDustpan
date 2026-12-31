@@ -195,10 +195,11 @@ func testLeaveUnchecked(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("leave audit reason = %q, want the acknowledged risk", entry.Reason)
 	}
 
-	row, err := r.st.GetRestore(t.Context(), id)
+	row, getErr := r.st.GetRestore(t.Context(), id)
 
-	if err != nil || row.State != backup.RestoreFailed || !strings.Contains(row.Error, backup.UncheckedRestoreMessage) {
-		t.Fatalf("restore after the override = %+v, %v, want failed with its warning", row, err)
+	if getErr != nil || row.State != backup.RestoreFailed ||
+		!strings.Contains(row.Error, backup.UncheckedRestoreMessage) {
+		t.Fatalf("restore after the override = %+v, %v, want failed with its warning", row, getErr)
 	}
 }
 
