@@ -16,6 +16,10 @@ Changes:
 - Changes ADR 20 decision 2: an unknown outcome or a result after the lease needs more than the right to update the stack.
 - Extends ADR 136 decision 6: the coordinator names the UID of the Job when it deletes the Job.
 
+Changed by:
+
+- ADR 481 changes decisions 1 and 16: a signed finish cannot clear a hold for a missing final state. A person reconciles the resources before release.
+
 ## Context
 
 ADR 416 decision 3 asks for a recorded result, closed logs and evidence of

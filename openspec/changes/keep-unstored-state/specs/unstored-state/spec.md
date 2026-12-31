@@ -4,7 +4,7 @@
 After a step that changes resources, the launcher SHALL look for a new file
 `errored.tfstate` in the directory of the step, whatever the end of the step is. It
 SHALL upload the file over the job session. The server SHALL seal the file and tie
-it to the job, the step and the claim. The server SHALL NOT make a state version from
+it to the stable workspace, job, invocation, attempt, step and claim. The server SHALL NOT make a state version from
 it without the action of a person.
 
 #### Scenario: Refused last upload
@@ -12,7 +12,7 @@ it without the action of a person.
 - **THEN** the job is failed, and it names the kept file with its size and SHA-256
 
 #### Scenario: No file
-- **WHEN** an apply ends and the directory of the step has no `errored.tfstate`
+- **WHEN** an apply finishes in time with a confirmed final save and the directory of the step has no `errored.tfstate`
 - **THEN** the job names no kept file, and the hold ends with the result
 
 #### Scenario: File of the source
@@ -27,9 +27,31 @@ it without the action of a person.
 - **WHEN** `errored.tfstate` is a link, a pipe, a directory or a file of another user
 - **THEN** the launcher does not read it, and the job says that the state is lost
 
-#### Scenario: File after a force-unlock
-- **WHEN** a person released the workspace before the file arrives, and the late window is open
-- **THEN** the server keeps the file for reading, and a store of it answers 409
+#### Scenario: File after manual release
+- **WHEN** a person released the workspace before the file arrives and the window is open
+- **THEN** the server keeps the file as evidence and refuses a store with 409
+- **AND** neither the hold nor the lease resumes
+
+### Requirement: Authenticate the recovery file
+The server SHALL verify the original session, signed digest and identity
+at receipt. It SHALL serialize acceptance with finish, takeover and restore.
+It SHALL record provenance and SHALL NOT renew the lease.
+
+#### Scenario: Retry
+- **WHEN** the same invocation and attempt repeat an upload within the window
+- **THEN** identical bytes produce one encrypted file and different bytes give 409
+
+#### Scenario: Wrong attempt or invocation
+- **WHEN** the proof belongs to another attempt or invocation of the same job
+- **THEN** the server refuses the file and audits the denial
+
+#### Scenario: Closed window
+- **WHEN** a finish, takeover, restore fence or the stored deadline precedes the upload
+- **THEN** the server refuses the upload even if it is an identical retry
+
+#### Scenario: Late file before release
+- **WHEN** the server receives the file after lease loss but before the finish and deadline
+- **THEN** a person can read it but cannot install it and the hold stays
 
 ### Requirement: Report a lost state
 When the launcher finds the file and the server does not have it, the job SHALL say
@@ -53,9 +75,9 @@ resources, and the finish SHALL say failed.
 - **THEN** the second does not start, and the job is failed
 
 ### Requirement: Hold the workspace
-After an apply or a destroy whose last state was not stored, the server SHALL keep the
-hold of the workspace. The workspace SHALL name the job and the reason. The server SHALL
-refuse each other apply. For a job with an apply claim, it SHALL refuse only an apply that
+The server SHALL create the hold with the changing step start in one transaction.
+It SHALL keep the hold on lease loss, unknown end or missing or refused final state. The workspace SHALL name the job and the reason. The server SHALL
+refuse each other apply. Only for a complete claim that the server derives, it SHALL refuse only an apply that
 overlaps that claim. The job SHALL keep its recorded result. The server SHALL send the alert.
 
 #### Scenario: OpenTofu releases its lock
@@ -63,7 +85,7 @@ overlaps that claim. The job SHALL keep its recorded result. The server SHALL se
 - **THEN** another run does not get the lock
 
 #### Scenario: Disjoint apply
-- **WHEN** the job had an apply claim, and another job has a claim that does not overlap it
+- **WHEN** the server derived a complete address set for the job, and another job has a claim that does not overlap it
 - **THEN** the other job applies
 
 #### Scenario: Restore
@@ -82,56 +104,62 @@ overlaps that claim. The job SHALL keep its recorded result. The server SHALL se
 - **WHEN** the server refused the last state upload of the job and the finish names no file
 - **THEN** the hold stays
 
+#### Scenario: No evidence of a final save
+- **WHEN** the server has only an intermediate version and the signed finish says exit zero without a file
+- **THEN** the hold survives the finish and a refresh and the recorded result stays
+
+#### Scenario: Incomplete scope
+- **WHEN** the only address set comes from the caller
+- **THEN** the hold covers the whole workspace
+
+#### Scenario: Restore an earlier backup
+- **WHEN** a restore predates a live hold or its recorded release
+- **THEN** the restore preserves the hold or release and fences the old writer
+
 ### Requirement: Release the workspace
-The audited force-unlock SHALL end the hold, together with a lock of OpenTofu that is left. It
-SHALL work when no lock is left. After a claim for a part of the state, only the release
-of that claim SHALL end the hold.
-Its rights and its fence do not change. The
-kept file SHALL stay readable after it.
+After reconciliation the server SHALL require a person with `unit:write-forced`,
+the exact affected jobs and a reason. It SHALL exclude competing writers,
+audit success and denial and require a new lineage for whole-workspace release.
 
-#### Scenario: Release with the HTTP backend
-- **WHEN** OpenTofu released its own lock and a person with `unit:write-forced` runs the force-unlock
-- **THEN** the hold ends, and the next apply starts
+#### Scenario: Tool unlock
+- **WHEN** the job releases its HTTP lock or a person tries a tool unlock without a reason
+- **THEN** the hold stays and the CLI reports the tool lock separately
 
-#### Scenario: Release with the cloud block
-- **WHEN** the lock of the job is left and a person with `unit:write-forced` runs `tofu force-unlock`
-- **THEN** the lock and the hold end in one transaction
+#### Scenario: Release after reconciliation
+- **WHEN** the operator verifies real resources even without a file and meets all release conditions
+- **THEN** the server releases the whole workspace with a new lineage and records the file disposition
 
 #### Scenario: Missing right
-- **WHEN** the caller has no `unit:write-forced`
+- **WHEN** the caller has only `unit:manage` or uses a job token
 - **THEN** the server answers 403 and writes a denied audit entry
 
-### Requirement: Name a file that nobody stored
-While a kept file is not stored, the workspace document, the alert and the lock information of the HTTP
-backend SHALL name the job, the file and the command that stores it, or reads it when a store is not
-possible. The answer of a force-unlock SHALL say that
-the file was not stored, and its audit entry SHALL record this with the job and the SHA-256.
+#### Scenario: Stale or unsafe release
+- **WHEN** the job set changed, a competing writer exists or the server cannot fence the lineage
+- **THEN** the server refuses release and audits the denial
 
-#### Scenario: Before the force-unlock
-- **WHEN** a person reads the hold of the workspace, or OpenTofu with the HTTP backend does not get the lock
-- **THEN** the text names the job and the command
+### Requirement: Explain the recovery
+The workspace, job and alert SHALL identify the hold and recovery action.
+Authorized operators SHALL see the attempt, invocation, last durable version
+and status of the file. The HTTP lock information SHALL name the next command.
 
-#### Scenario: Force-unlock with a file that nobody stored
-- **WHEN** a person runs the force-unlock and the file was not stored
-- **THEN** the workspace is released, the answer names the file and the command that reads it, and the audit entry says that the file was not stored
-
-#### Scenario: Force-unlock after a store
-- **WHEN** a person stored the file before the force-unlock
-- **THEN** the answer has no warning, and the audit entry names the stored version
+#### Scenario: Missing state
+- **WHEN** the final state is missing
+- **THEN** the operator sees “Final state missing. Further writes are blocked.”
+- **AND** the guide directs the operator to compare, reconcile and then release
 
 ### Requirement: Store the kept file
-A person with `unit:write` and `unit:write-forced` SHALL be able to store the kept file as the
+A person with `unit:write` and `unit:write-forced` SHALL be able to store a timely kept file as the
 next version, one time, after the job ended and while its hold stands. The hold SHALL stay. The
 server SHALL refuse the store for a job that had an apply claim for a part of the state. The store SHALL pass the gate and
 the manual lock of a state write. The audit entry SHALL name the job, the version, the size and the
 SHA-256.
 
 #### Scenario: Store, then release
-- **WHEN** a person stores the file and then runs the force-unlock
+- **WHEN** a person stores the file and then releases the hold
 - **THEN** the current version has the resources of the file, and the next plan reads it
 
 #### Scenario: Store after the release
-- **WHEN** a person stores the file after the force-unlock
+- **WHEN** a person stores the file after release
 - **THEN** the server answers 409 and changes nothing, and the file stays readable
 
 #### Scenario: Store before the end of the job
@@ -166,6 +194,10 @@ SHA-256.
 - **WHEN** a person stores the file of a job that had an apply claim for a part of the state
 - **THEN** the server answers 409, and the changes of the other jobs stay
 
+#### Scenario: Serial gap
+- **WHEN** a person stores a valid timely file with serial 43 after serial 40 under a whole-workspace hold
+- **THEN** the server preserves serial 43 and the exact bytes
+
 ### Requirement: Store a client-encrypted file
 The server SHALL store a client-encrypted file as it is, only as the first version, or with the
 lineage of the current version and a higher serial.
@@ -176,7 +208,7 @@ lineage of the current version and a higher serial.
 
 #### Scenario: Client-encrypted file that does not follow the current version
 - **WHEN** the lineage or the serial does not fit
-- **THEN** the server answers 409, and the guide says how to decrypt the file with OpenTofu
+- **THEN** the server answers 409, and the guide explains local comparison without sharing the key
 
 ### Requirement: Read the kept file
 The download of the file SHALL need the actions of a full state download. The server SHALL refuse a job token. Each download by a person SHALL write an audit
@@ -191,9 +223,14 @@ entry of the kind `reveal`. No log SHALL hold the content of the file.
 - **THEN** the server stores and returns the encrypted bytes, and it never asks for a key
 
 ### Requirement: Retention of the kept file
-The server SHALL keep the file as long as the record of the job. This change SHALL NOT add a
-removal of the file or of the job.
+The server SHALL retain the encrypted original and its key through
+reconciliation and state retention. It SHALL honor deletion holds and warn
+before expiry.
 
-#### Scenario: File after the release
-- **WHEN** a person released the workspace and did not store the file
-- **THEN** the download still gives the file
+#### Scenario: Expiry under a hold
+- **WHEN** the job log expires or the state retention period ends during a hold
+- **THEN** an authorized person can still download the original under reveal controls
+
+#### Scenario: Expiry after reconciliation
+- **WHEN** expiry approaches after reconciliation
+- **THEN** the operator sees a warning before the file becomes eligible for deletion

@@ -5208,3 +5208,15 @@ decisions:
   accepted_artifact: "docs/adr/0478-the-serial-under-a-whole-workspace-claim.md"
   evidence:
   - "docs/adr/0478-the-serial-under-a-whole-workspace-claim.md"
+- id: "adr-0481"
+  title: "ADR 481: A missing final state keeps the hold"
+  decision: "1. **Hold (owner).** Store the hold in the transaction that records the changing step start. Only a complete address set that the server derives can narrow the scope from the whole unit. Keep the hold on an unknown end, lease loss or missing or refused final state, even on exit zero. A signed finish, a refresh and a tool unlock cannot clear such a hold. Keep the recorded result separate from the evidence of a save.\n2. **Evidence (owner).** Authenticate the original session and its signed file digest for the exact invocation, attempt, claim and step. Accept the file before the finish through the existing deadline of ADR 439, even after manual release. A takeover or restore fence takes precedence. Keep the exact bytes encrypted. Record their origin and receipt time. Accept identical retries once and refuse different bytes. Never renew the lease, install a file automatically or reopen a released hold. A late file serves only as evidence.\n3. **Recovery (owner).** Show the attempt, last durable version and file status. Apply the rights and audit of a state reveal to each download. Keep the encrypted original until reconciliation. Apply state retention, warn before expiry and respect holds on deletion. A person compares the state with real resources and reconciles them, also when no file exists.\n4. **Release (owner).** Require a person with `unit:write-forced`, the current set of affected jobs, a reason and no competing writer. Audit success and denial. A whole-workspace release needs a new lineage. Report the tool lock and the hold separately. Preserve unresolved holds and recorded releases across a restore.\n5. **Manual write (lead).** A person with `unit:write` and `unit:write-forced` can store a timely file once after the job ends. Require the original whole-workspace hold, its expected parent, the namespace fence and the usual state checks and gates. Preserve valid serial jumps under ADR 478. The write leaves the hold in place."
+  reason: "A provider can make a resource before the server refuses the final state. The signed result proves that the tool ended. A refresh can miss a resource that the stored state does not name."
+  scope:
+  - "docs/adr/0481-missing-final-state.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-31"
+  accepted_artifact: "docs/adr/0481-missing-final-state.md"
+  evidence:
+  - "docs/adr/0481-missing-final-state.md"

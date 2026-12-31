@@ -196,3 +196,4 @@ both together.
 | [149](0149-a-rotation-of-signing-keys-and-the-subscriptions.md) | A rotation of signing keys and the subscriptions | accepted (ADR 444) |
 | [152](0152-the-digest-of-an-uploaded-file-set.md) | The digest of an uploaded file set confirms a guess of a small secret | accepted (ADR 475) |
 | [155](0155-the-serial-under-a-whole-workspace-claim.md) | Which serial to store under a whole-workspace claim | accepted (ADR 478) |
+| [161](0161-missing-final-state.md) | What ends a hold when the final state is missing | accepted (ADR 481) |

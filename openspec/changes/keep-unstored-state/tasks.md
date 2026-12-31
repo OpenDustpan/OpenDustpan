@@ -1,6 +1,7 @@
 ## 0. Before the code
 
-- [ ] 0.1 The project owner answers the three open questions. ADR 439, ADR 368 and ADR 133 get the sentences. ADR 26 decision 3 gets the case of the lead. `make docs-lint` passes.
+- [x] 0.1 Record the three owner decisions and manual write in RFC 161 and ADR 481. Verify the links to ADRs 26, 133, 368 and 439 with `make docs-lint`.
+
 - [ ] 0.2 The hold and the late window of ADR 439 are on main. `openPlanFile` is on main.
 
 Each SECURITY task has, for each guard, a removal test and a test of the denial entry in the audit log.
@@ -16,18 +17,21 @@ Each SECURITY task has, for each guard, a removal test and a test of the denial 
 ## 2. Server
 
 - [ ] 2.1 Conformance tests of the port, then both SQL adapters.
-- [ ] 2.2 SECURITY. The runner route. Hostile table for each layer: other claim, ended claim, step that did not start, wrong hash, too large, other bytes a second time.
-- [ ] 2.3 SECURITY. The hold, with the five properties of the design; add each one that is missing. It stays from the finish, from a refused last upload with no word of the launcher, and after a kept file with no finish. A second run asks for the lock between the unlock of OpenTofu and the upload, and gets a refusal. A disjoint claim starts. The force-unlock ends the hold with and without a lock that is left. The alert and the fields of the job and the workspace are there.
-- [ ] 2.4 SECURITY. The store of the file, in one transaction. A test for each row of the table in the design, each missing right, a job token, the job of another workspace, two stores at the same time, a store at the same time as the force-unlock, a gate, and a manual lock.
-- [ ] 2.5 SECURITY. The download: rights, job token, audit entry.
-- [ ] 2.6 The backup and the restore carry the file, the record and the hold, on both databases.
-- [ ] 2.7 Each place of the table "While nobody stored the file" names it: the workspace document, the alert, the lock information of the HTTP backend, the answer of each force-unlock route and the audit entry. `tofu force-unlock` still works with the added `meta`. An issue in the console repository asks for the text in its dialog.
-- [ ] 2.8 The CLI commands, with the question of `workspace force-unlock` when a file waits. A test runs each command that the job page and the alert name. The API description and the clients come from a new run of their generators.
+- [ ] 2.2 SECURITY. Test signed upload, wrong session, attempt, invocation, claim, digest, size, missing start, takeover, finish and deadline. Race identical and different retries. Verify provenance and denial audit. Remove each guard and show a failure at each layer.
+- [ ] 2.3 SECURITY. Test atomic start, incomplete and disjoint scopes, lock release, exit zero, missing final save, lease loss, refused upload, refresh and missing finish. Remove each guard and verify denial audit at each layer.
+- [ ] 2.4 SECURITY. Race store with release and a second store. Test digest, parent, lineage, serial jumps, duplicate version, partial claim, late receipt, gates, manual lock, wrong workspace and rights. Remove each guard and verify denial audit at each layer.
+
+- [ ] 2.5 SECURITY. Test reveal rights, revocation, job token refusal and audit before download. Remove each guard and verify denial audit at each layer.
+- [ ] 2.6 SECURITY. On SQLite and PostgreSQL test restore with live holds, releases, old sessions, stale writers, evidence and keys. Test retention across job cleanup, expiry warning and blocked deletion. Remove each guard and verify denial audit at each layer.
+- [ ] 2.7 SECURITY. Race release with a competing writer and changed job set. Test reason, rights, reconciliation without a file, new lineage, late evidence after release and audited success. Remove each guard and verify denial audit at each layer.
+- [ ] 2.8 Test every displayed command, warning and HTTP lock message. Verify that the CLI distinguishes lock release from hold release. Regenerate the API description and clients.
 
 ## 3. End to end and docs
 
-- [ ] 3.1 An e2e test with the real OpenTofu on both databases, with the HTTP backend and with the `cloud` block: the server refuses the last upload, the next apply is refused, a person stores the file and releases the workspace, and the next plan shows no change.
-- [ ] 3.2 The same with client encryption, and the steps of the design that decrypt the file and push it.
-- [ ] 3.3 A guide page: what to do after a state that was not stored. A test runs its commands. The deletion of `plain.tfstate` is in the block of the push. The restore guide says that a backup during an apply restores a held workspace. `GLOSSARY.md` gets the term "kept state". The change `operation-lifecycle` names the hold.
+- [ ] 3.1 An e2e test with a mounted runner and the real OpenTofu on both databases, with the HTTP backend and with the `cloud` block: the server refuses the last upload, the next apply is refused, a person stores the file and releases the workspace, and the next plan shows no change.
+- [ ] 3.2 Test client encryption, exact bytes and local comparison. Prove release fails closed without a new lineage.
+- [ ] 3.3 Test the guide commands for comparison, reconciliation, protected imports, release and restore. Add “kept state” with its Avoid line to `GLOSSARY.md`. Run `make docs-lint`.
+
 - [ ] 3.4 `docs/reference/launcher.md`: the file, the reasons, and the risk of a state in the output.
-- [ ] 3.5 Usability check of the path from the failed job to the released lock.
+- [ ] 3.5 Usability check of the path from the failed job to the released hold.
+- [ ] 3.6 Show a failing test on main for each scenario, run `make check` and obtain independent security review. Keep runner applies disabled until the recovery path passes.
