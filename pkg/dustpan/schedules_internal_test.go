@@ -628,7 +628,7 @@ func newArtifactSweepServer(t *testing.T) *Server {
 		Jobs: store.Jobs(), Names: store.Jobs(), Blobs: artifacts, Namespaces: store, Guard: store,
 		Clock: store, Operations: store.DurableOperations(), Audit: store,
 		Principal: housekeepingTestPrincipal(t, "artifact-sweep"), Authorizer: allowAllAuthorizer{},
-		Logger: nil, Now: nil, OnDeleteWait: nil,
+		Logger: nil, Now: nil, OnDeleteWait: nil, Unstored: nil,
 	})
 	if err != nil {
 		t.Fatalf("new sweeper: %v", err)

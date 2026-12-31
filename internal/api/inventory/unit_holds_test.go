@@ -124,3 +124,22 @@ func TestUnitHoldHostileRows(t *testing.T) {
 		})
 	}
 }
+
+func TestUnitHoldReportsStateNotStored(t *testing.T) {
+	t.Parallel()
+
+	allow := grantAuthorizer{allow: map[string]bool{
+		grant(identity.ActionNamespaceRead, "acme"):            true,
+		grant(identity.ActionUnitRead, "pulumi:acme/web/prod"): true,
+	}}
+	r := newHoldReader()
+	r.rows[0].Reason = changehold.OpenFinalStateMissing
+	h := newUnitHandlerLogged(t, allow, r, slog.New(slog.DiscardHandler))
+	rec := getUnitByID(t, h, acmeUnitID, "test-token")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"state-not-stored"`) {
+		t.Fatalf("GET = %d %q, want the state-not-stored state", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"reason":"final-state-missing"`) {
+		t.Fatalf("GET = %q, want the final-state-missing hold", rec.Body.String())
+	}
+}

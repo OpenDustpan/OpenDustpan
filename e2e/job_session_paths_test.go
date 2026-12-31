@@ -1,6 +1,5 @@
 //go:build e2e
 
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 // This file covers the caps of the job session paths. The e2e launcher client
 // (e2e.FakeLauncher, from Env.OpenSession) opens a job session with the handoff
 // token of a claim, begins the first step, sends
@@ -89,7 +88,9 @@ func runJobSessionLogCap(t *testing.T, store e2e.Store) {
 	run.endsTheOtherSteps(ctx, t)
 	run.storesThePlan(ctx, t)
 
-	finish := protocol.Finish{Succeeded: true, Message: "cap step done", ResourcesLeft: nil, LeaseLost: false}
+	finish := protocol.Finish{
+		Succeeded: true, Message: "cap step done", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil,
+	}
 	if status, body := launcher.Post(ctx, t, protocol.PathSessionFinish, finish); status != http.StatusNoContent {
 		t.Fatalf("finish = %d %s, want 204", status, body)
 	}

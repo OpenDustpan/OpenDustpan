@@ -92,6 +92,7 @@ func coverageJoinConfig(cfg *runnerpools.Config) runnerapi.Config {
 		JobTokens:                  nil,
 		Starters:                   nil,
 		Forges:                     nil,
+		Unstored:                   nil,
 		Authenticator:              cfg.Authenticator,
 		Authorizer:                 cfg.Authorizer,
 		Audit:                      cfg.Audit,

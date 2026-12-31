@@ -220,3 +220,77 @@ type holdSwapDomain struct {
 func (d *holdSwapDomain) SetHoldSwapFailure(err error) {
 	sqlite.SetHoldSwapFailure(d.s, err)
 }
+
+//nolint:gocognit // The fixture binds each store callback in one place.
+func TestUnstoredRetention(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunUnstoredRetention(t, func(t *testing.T) storetest.UnstoredRetentionWorld {
+		t.Helper()
+		s, raw := openJobTokenStore(t)
+		ctx := t.Context()
+
+		return storetest.UnstoredRetentionWorld{
+			//nolint:modernize // The explicit embedded literal names the fixture type.
+			ChangeHoldWorld: storetest.ChangeHoldWorld{
+				Workspaces: s, Updates: s, Claims: s, EmptyBytes: "x''",
+				Exec: func(t *testing.T, statement string) {
+					t.Helper()
+					if _, err := raw.ExecContext(ctx, statement); err != nil {
+						t.Fatalf("exec %q: %v", statement, err)
+					}
+				},
+				CountHolds: func(t *testing.T) int {
+					t.Helper()
+					var n int
+					if err := raw.QueryRowContext(ctx, "SELECT COUNT(*) FROM change_holds").Scan(&n); err != nil {
+						t.Fatalf("count holds: %v", err)
+					}
+					return n
+				},
+			},
+			Retention: s,
+			SeedItemKey: func(t *testing.T, wsID, id, item string) {
+				t.Helper()
+				_, err := raw.ExecContext(ctx,
+					"INSERT INTO item_keys (id, namespace_id, scope_id, kind, item, wrapper_id, created_at_ms, "+
+						"shredded_at_ms, blob_version, blob_size, blob_md5, blob_attempt) VALUES ("+
+						"?, (SELECT id FROM namespaces WHERE name = 'acme'), ?, 'unstored-state', ?, 'w', 1, 0, 1, 1, "+
+						"x'000102030405060708090a0b0c0d0e0f', 'aaaaaaaaaaaaaaaaaaaa')", id, wsID, item)
+				if err != nil {
+					t.Fatalf("insert item key %s: %v", id, err)
+				}
+			},
+			Shredded: func(t *testing.T, id string) bool {
+				t.Helper()
+				var ms int64
+				err := raw.QueryRowContext(ctx, "SELECT shredded_at_ms FROM item_keys WHERE id = ?", id).Scan(&ms)
+				if err != nil {
+					t.Fatalf("read shredded item key %s: %v", id, err)
+				}
+				return ms != 0
+			},
+			Reconciled: func(t *testing.T, jobID, attempt, invocation string) (bool, int64) {
+				t.Helper()
+				var ms int64
+				err := raw.QueryRowContext(ctx,
+					"SELECT COALESCE(reconciled_at_ms, 0) FROM job_unstored_states WHERE job_id = ? "+
+						"AND attempt_id = ? AND invocation_id = ?", jobID, attempt, invocation).Scan(&ms)
+				if err != nil {
+					return false, 0
+				}
+				return true, ms
+			},
+			ReceiptExists: func(t *testing.T, jobID, attempt, invocation string) bool {
+				t.Helper()
+				var n int
+				err := raw.QueryRowContext(ctx, "SELECT COUNT(*) FROM job_unstored_states WHERE job_id = ? "+
+					"AND attempt_id = ? AND invocation_id = ?", jobID, attempt, invocation).Scan(&n)
+				if err != nil {
+					t.Fatalf("count recovery file: %v", err)
+				}
+				return n != 0
+			},
+		}
+	})
+}

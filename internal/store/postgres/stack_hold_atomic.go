@@ -90,6 +90,9 @@ func commitStackEnds(ctx context.Context, locked auditlock.Tx, p *changehold.Sta
 			return err
 		}
 	}
+	if err := markRecoveryFilesReconciled(ctx, q, p.Entry.Namespace.String(), p.Ends, p.Entry.At); err != nil {
+		return err
+	}
 	if _, err := appendAuditEntry(ctx, locked, p.Entry); err != nil {
 		return fmt.Errorf("append stack release audit entry: %w", err)
 	}

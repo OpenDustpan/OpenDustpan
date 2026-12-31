@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -146,6 +147,10 @@ type ArtifactSweeperConfig struct {
 	// Authorizer decides, for each run, whether Principal may sweep the
 	// artifact blobs. It is required and has no default.
 	Authorizer identity.Authorizer
+	// Unstored purges reconciled recovery files whose retention period ended.
+	// Nil keeps the recovery files: a server that does not wire it deletes no
+	// recovery file in the artifact sweep.
+	Unstored UnstoredRetention
 	// Logger is the logger of the sweep. The default discards.
 	Logger *slog.Logger
 	// Now is the clock of the instance, which the sweep compares with the
@@ -245,6 +250,7 @@ type ArtifactSweeper struct {
 	audit        audit.ServerStore
 	principal    identity.Principal
 	authorizer   identity.Authorizer
+	unstored     UnstoredRetention
 	logger       *slog.Logger
 	now          func() time.Time
 }
@@ -306,6 +312,7 @@ func NewArtifactSweeper(cfg ArtifactSweeperConfig) (*ArtifactSweeper, error) {
 		audit:        cfg.Audit,
 		principal:    cfg.Principal,
 		authorizer:   cfg.Authorizer,
+		unstored:     cfg.Unstored,
 		logger:       logger,
 		now:          now,
 	}, nil
@@ -413,6 +420,10 @@ func (s *ArtifactSweeper) SweepJob(ctx context.Context, j *Job) (ArtifactSweepRe
 
 // run sweeps the two passes and the walk at now.
 func (s *ArtifactSweeper) run(ctx context.Context, now time.Time, res *ArtifactSweepResult) error {
+	if err := s.purgeExpiredUnstored(ctx, now, res); err != nil {
+		return heldOrError(res, err)
+	}
+
 	passes := []Filter{
 		{
 			Namespace: "", UnitID: "", States: liveStates(), Limit: artifactSweepBatch, After: "",
@@ -458,6 +469,87 @@ func walkReason(res *ArtifactSweepResult) string {
 	}
 
 	return out
+}
+
+// artifactSweepUnstoredBatch is the most recovery files that one run tries to
+// purge.
+const artifactSweepUnstoredBatch = 200
+
+// purgeExpiredUnstored deletes the reconciled recovery files whose retention
+// period ended and that no open change hold protects. Each file is deleted
+// under a blob delete lease, so a backup or a restore keeps the row and the
+// file for the next run. A failed row or blob is logged and counted, and the
+// run goes on.
+//
+//nolint:cyclop,gocognit // Each recovery file checks the lease, purge result and deletion before counting.
+func (s *ArtifactSweeper) purgeExpiredUnstored(ctx context.Context, now time.Time, res *ArtifactSweepResult) error {
+	if s.unstored == nil {
+		return nil
+	}
+
+	items, err := s.unstored.ListExpiredUnstoredStates(ctx, now, artifactSweepUnstoredBatch)
+	if err != nil {
+		return fmt.Errorf("list expired recovery files: %w", err)
+	}
+
+	for i := range items {
+		item := items[i]
+		if item.Receipt.Job == "" || item.Receipt.Attempt == "" || item.Receipt.Invocation == "" {
+			res.Failed++
+
+			continue
+		}
+		leaseCtx, release, holdErr := blobguard.HoldLease(ctx, s.guard, ident.NewID("dlt-"), s.now)
+		if holdErr != nil {
+			s.onDeleteWait.Count(holdErr)
+
+			return fmt.Errorf("%w: %w", errHeld, holdErr)
+		}
+
+		rec, purgeErr := s.unstored.PurgeExpiredUnstoredState(leaseCtx, item.Fence, item)
+		if purgeErr == nil && rec.Result == UnstoredKept {
+			purgeErr = s.deleteUnstoredBlob(leaseCtx, rec)
+		}
+		if releaseErr := release(ctx); releaseErr != nil {
+			s.logger.WarnContext(ctx, "blob delete lease not released",
+				slog.String("job_id", string(item.Receipt.Job)), slog.String("error", releaseErr.Error()))
+		}
+
+		switch {
+		case purgeErr == nil:
+			if rec.Result == UnstoredKept && rec.BlobKey != "" {
+				if rel, ok := strings.CutPrefix(rec.BlobKey, "job/"+string(rec.Job)+"/"); ok && rel != "" {
+					res.add("namespaces/" + rec.NamespaceID.String() + "/" + rec.BlobKey)
+				} else {
+					res.Deleted++
+				}
+			}
+			res.Jobs++
+		case errors.Is(purgeErr, ErrUnstoredNotReady), errors.Is(purgeErr, ErrNotFound):
+			// An open hold, a changed receipt or another run was first.
+		default:
+			res.Failed++
+
+			s.logger.WarnContext(ctx, "purge an expired recovery file",
+				slog.String("job", string(item.Receipt.Job)), slog.String("error", purgeErr.Error()))
+		}
+	}
+
+	return nil
+}
+
+// deleteUnstoredBlob deletes the sealed recovery file of rec under the delete
+// lease of its caller.
+func (s *ArtifactSweeper) deleteUnstoredBlob(ctx context.Context, rec UnstoredReceipt) error {
+	if rec.BlobKey == "" {
+		return nil
+	}
+	key, err := blob.ParseKey(rec.BlobKey)
+	if err != nil {
+		return fmt.Errorf("%w: recovery file blob key", ErrInvalid)
+	}
+
+	return s.blobs.DeleteUnstoredState(ctx, rec.NamespaceID, rec.Job, key)
 }
 
 // heldOrError returns nil and marks res held when err is errHeld, and err

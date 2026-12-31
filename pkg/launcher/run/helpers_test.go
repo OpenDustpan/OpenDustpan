@@ -215,6 +215,10 @@ type fakeServer struct {
 	finishes        int
 	// planParts holds the uploaded parts, and the parts that a launcher reads.
 	planParts map[string]string
+	// unstored holds the uploaded recovery file of each step, and unstoredAtEnd
+	// records the steps whose file was already uploaded when their end came.
+	unstored      map[string]string
+	unstoredAtEnd map[string]bool
 	// code is the pack that the launcher downloads.
 	code []byte
 	// commits holds each commit of a plan.
@@ -250,7 +254,8 @@ func newFake(steps ...protocol.Step) *fakeServer {
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
 		begun: nil, credentials: nil, variables: nil, credentialCalls: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
-		planParts: map[string]string{}, code: nil, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
+		planParts: map[string]string{}, unstored: map[string]string{}, unstoredAtEnd: map[string]bool{},
+		code: nil, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
 	}
 }
 
@@ -407,6 +412,8 @@ func (f *fakeServer) runBegin(req *session.Request) *session.Response {
 }
 
 // step answers the calls of a step.
+//
+//nolint:cyclop,gocognit // The fake answers each step route in one switch.
 func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 	rest, ok := strings.CutPrefix(req.Path, "/runner/v1/session/steps/")
 	if !ok {
@@ -421,6 +428,10 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 	case action == "end":
 		if f.endAnswer != nil {
 			return f.endAnswer, nil
+		}
+
+		if _, ok := f.unstored[name]; ok {
+			f.unstoredAtEnd[name] = true
 		}
 
 		var end protocol.StepEnd

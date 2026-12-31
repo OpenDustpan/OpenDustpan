@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -284,7 +285,7 @@ func heldWorkspaceWithState(
 	return svc, ns, ws, cur
 }
 
-//nolint:unparam,revive // The fixture names the timing and stored version; result stays explicit for the refused cases.
+//nolint:revive // The fixture names the timing and stored version; result stays explicit for the refused cases.
 func seedUnstoredReceipt(
 	t *testing.T, w ChangeHoldWorld, wsID, body, timing, result, stored string,
 ) seededReceipt {
@@ -315,8 +316,12 @@ func insertUnstoredRow(
 	sum := sha256.Sum256([]byte(body))
 	sha := hex.EncodeToString(sum[:])
 	md5 := "5d41402abc4b2a76b9719d911017c592"
+	itemKey := "ik-test"
+	blobKey := "job/" + lostJob + "/unstored-state/" + attempt + "/" + invocation + "/ustw-x"
+	reason := ""
+	storedSize := "10"
 	if result == "lost" {
-		md5 = ""
+		md5, itemKey, blobKey, reason, storedSize = "", "", "", "not-accepted", "NULL"
 	}
 	storedVersion := stored
 	storedBy := ""
@@ -324,15 +329,18 @@ func insertUnstoredRow(
 		storedBy = "alice"
 	}
 	nowMs := time.Now().UnixMilli()
-	blobKey := "job/" + lostJob + "/unstored-state/" + attempt + "/" + invocation + "/ustw-x"
+	storedAt := strconv.FormatInt(nowMs, 10)
+	if result == "lost" {
+		storedAt = "NULL"
+	}
 	w.Exec(t, fmt.Sprintf(
 		"INSERT INTO job_unstored_states (namespace_id, job_id, attempt_id, invocation_id, workspace_id, session_id, "+
 			"step, claim_id, timing, result, reason, item_key, blob_key, stored_md5, stored_size, sha256, size, "+
 			"received_at_ms, stored_at_ms, expires_at_ms, stored_version_id, stored_by) VALUES ("+
 			"(SELECT id FROM namespaces WHERE name = 'acme'), '%s', '%s', '%s', '%s', 'ses-x', 'apply', "+
-			"'op-lost/1', '%s', '%s', '', 'ik-test', '%s', '%s', 10, '%s', %d, %d, %d, %d, '%s', '%s')",
-		lostJob, attempt, invocation, wsID, timing, result, blobKey, md5, sha, len(body), nowMs, nowMs,
-		nowMs+int64(24*time.Hour/time.Millisecond), storedVersion, storedBy,
+			"'op-lost/1', '%s', '%s', '%s', '%s', '%s', '%s', %s, '%s', %d, %d, %s, %d, '%s', '%s')",
+		lostJob, attempt, invocation, wsID, timing, result, reason, itemKey, blobKey, md5, storedSize, sha, len(body),
+		nowMs, storedAt, nowMs+int64(24*time.Hour/time.Millisecond), storedVersion, storedBy,
 	))
 	return seededReceipt{attempt: attempt, invocation: invocation, sha: sha}
 }

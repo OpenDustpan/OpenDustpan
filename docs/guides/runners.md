@@ -307,7 +307,9 @@ are blocked."
 
 A job can have a tool lock that is gone while the workspace still has the
 hold. Check both `lock` and `changeHolds` in the
-[unit document](../reference/inventory-api.md).
+[unit document](../reference/inventory-api.md). The unit states also show
+`state-not-stored`, separately from `locked`, while a hold with the reason
+`final-state-missing` or `final-state-refused` stays open.
 
 ### Recovery file of a changing step
 
@@ -361,6 +363,18 @@ A late file serves only as evidence and the store refuses it with 409. The
 store never clears the hold. Release the hold after reconciliation with
 `opendustpan units release-hold` as described below. Never overwrite a
 disjoint change with a whole file.
+
+The server keeps a kept file and its key until a person releases the hold and
+the retention period ends. A hold prevents deletion even after the retention
+period, and the job document shows `expiringSoon` when a reconciled file is
+within 30 days of deletion. The release audit entry records the disposition of
+each job's recovery file (`stored`, `kept`, `lost` or `no-file`).
+
+When the job has no file, for example because the launcher reported a loss or
+the last save failed with no file, compare the stored state with the real
+resources. Reconcile the resources that the provider has, then release the
+hold with a reason that records that reconciliation. There is no store action
+for a file that does not exist.
 
 ### Release a change hold
 

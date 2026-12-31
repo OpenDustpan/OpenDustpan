@@ -54,6 +54,20 @@ type jobRunner struct {
 
 var _ jobstore.Runner = jobRunner{s: nil}
 
+// ListExpiredUnstoredStates implements job.UnstoredRetention for the runner.
+func (r jobRunner) ListExpiredUnstoredStates(
+	ctx context.Context, now time.Time, limit int,
+) ([]job.UnstoredExpired, error) {
+	return r.s.ListExpiredUnstoredStates(ctx, now, limit)
+}
+
+// PurgeExpiredUnstoredState implements job.UnstoredRetention for the runner.
+func (r jobRunner) PurgeExpiredUnstoredState(
+	ctx context.Context, fence namespace.Fence, item job.UnstoredExpired,
+) (job.UnstoredReceipt, error) {
+	return r.s.PurgeExpiredUnstoredState(ctx, fence, item)
+}
+
 // Logger implements jobstore.Runner.
 func (r jobRunner) Logger() *slog.Logger { return r.s.logger }
 

@@ -76,7 +76,11 @@ func (t *workspaceClaimTx) prepareDeletedHolds(
 	if err != nil {
 		return nil, err
 	}
-	ends, entry, err := in.Prepare(rows, t.fence, now)
+	files, err := recoveryFilesForHolds(ctx, t.q, t.fence.Namespace.String(), rows)
+	if err != nil {
+		return nil, err
+	}
+	ends, entry, err := in.PrepareWithRecovery(rows, t.fence, now, files)
 	if err != nil {
 		return nil, err
 	}

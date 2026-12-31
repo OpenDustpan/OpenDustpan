@@ -139,6 +139,7 @@ the unit keeps the state only if another job has it. A caller with
 | State | Meaning |
 | --- | --- |
 | `failed` | The latest change to end failed. |
+| `state-not-stored` | The last apply did not store its final state. An open `final-state-missing` or `final-state-refused` change hold records it, separately from the tool lock. |
 | `awaiting-approval` | A job of the unit waits for an approval. |
 | `apply-needed` | A change is ready and nobody applied it. |
 | `drifted` | The latest drift check found a difference. |
@@ -149,7 +150,10 @@ the unit keeps the state only if another job has it. A caller with
 | `in-sync` | The latest drift check found no difference. |
 
 The list is in the order of this table. The order is the order of the badges
-in the console. It does not rank the states.
+in the console. It does not rank the states. `state-not-stored` names a missing
+or refused final state. It stays after the tool lock ends, until a person
+reconciles the real resources and releases the hold. It is separate from
+`locked`.
 
 `locked` is in the list when the unit has a `lock` field, a `manualLock` field, or both.
 This is true for a Pulumi stack with a running update, for an OpenTofu

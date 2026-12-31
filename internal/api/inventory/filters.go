@@ -107,6 +107,13 @@ func unitNameOf(obj identity.Object) coreinventory.UnitName {
 // hasAnyState reports whether the unit e has one of the states in want. It
 // uses the derivation of the entry, the one that the response uses.
 func hasAnyState(e coreinventory.Entry, want map[coreinventory.State]struct{}) bool {
+	if _, ok := want[coreinventory.StateNotStored]; ok {
+		// The store query selects the units of this state from the open
+		// change holds. The entry has no hold rows, so this check relies on
+		// the store query for state-not-stored alone.
+		return true
+	}
+
 	for s := range want {
 		if e.HasState(s) {
 			return true

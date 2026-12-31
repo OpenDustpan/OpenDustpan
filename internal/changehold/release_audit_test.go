@@ -77,6 +77,7 @@ func TestReleaseAuditForAllPhases(t *testing.T) {
 	want.Changes = []audit.Change{
 		{Key: "changeHold", Old: nil, New: "released", Layer: "", TakesEffect: ""},
 		{Key: "jobs", Old: nil, New: `["job-a","job-b"]`, Layer: "", TakesEffect: ""},
+		{Key: "recoveryFiles", Old: nil, New: "[]", Layer: "", TakesEffect: ""},
 	}
 	if !reflect.DeepEqual(entry, want) || !slices.Equal(in.Request.Jobs, []string{"job-b", jobA}) {
 		t.Fatalf("entry = %+v, want %+v with the request unchanged", entry, want)

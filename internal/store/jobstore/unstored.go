@@ -299,3 +299,27 @@ func (s *Store) JobUnstoredStates(
 
 	return out, err
 }
+
+// ListExpiredUnstoredStates implements job.UnstoredRetention over the runner.
+func (s *Store) ListExpiredUnstoredStates(
+	ctx context.Context, now time.Time, limit int,
+) ([]job.UnstoredExpired, error) {
+	retention, ok := s.run.(job.UnstoredRetention)
+	if !ok {
+		return nil, fmt.Errorf("%w: the job store keeps no recovery file retention", job.ErrInvalid)
+	}
+
+	return retention.ListExpiredUnstoredStates(ctx, now, limit)
+}
+
+// PurgeExpiredUnstoredState implements job.UnstoredRetention over the runner.
+func (s *Store) PurgeExpiredUnstoredState(
+	ctx context.Context, fence namespace.Fence, item job.UnstoredExpired,
+) (job.UnstoredReceipt, error) {
+	retention, ok := s.run.(job.UnstoredRetention)
+	if !ok {
+		return job.UnstoredReceipt{}, fmt.Errorf("%w: the job store keeps no recovery file retention", job.ErrInvalid)
+	}
+
+	return retention.PurgeExpiredUnstoredState(ctx, fence, item)
+}

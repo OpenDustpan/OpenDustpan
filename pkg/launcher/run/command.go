@@ -29,6 +29,8 @@ type checkedCommand struct {
 
 // CheckCommand returns the checked command of args, or a refusal. The
 // program is a bare name or a clean absolute path.
+//
+//nolint:revive // The unexported type keeps the checked arguments bound to their constructor.
 func CheckCommand(args []string) (checkedCommand, error) {
 	if err := CheckStepArgs(args); err != nil {
 		return checkedCommand{}, err

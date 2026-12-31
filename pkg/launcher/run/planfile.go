@@ -27,6 +27,8 @@ var (
 	errPlanFileMissing = errors.New("the plan file does not exist")
 	// errPlanTooLarge reports a plan file above job.MaxPlanPart.
 	errPlanTooLarge = errors.New("the plan file is too large")
+	// errStateTooLarge reports a recovery file above job.MaxUnstoredStateBytes.
+	errStateTooLarge = errors.New("the recovery file is too large")
 	// errFileMessage reports a message of the step child that is not one open file.
 	errFileMessage = errors.New("the message of the step child is not one open file")
 )
@@ -41,7 +43,7 @@ func (s stepIdentity) openPlanFile(checkout, path string) (*os.File, int64, erro
 		return nil, 0, err
 	}
 
-	size, err := checkPlanFile(f, s.owner().UID)
+	size, err := checkOwnedFileLimit(f, s.owner().UID, job.MaxPlanPart, errPlanTooLarge)
 	if err != nil {
 		closeQuietly(f)
 
@@ -60,7 +62,7 @@ func (s stepIdentity) createPlanFile(checkout, path string) (*os.File, error) {
 		return nil, err
 	}
 
-	if _, err = checkPlanFile(f, s.owner().UID); err != nil {
+	if _, err = checkOwnedFileLimit(f, s.owner().UID, job.MaxPlanPart, errPlanTooLarge); err != nil {
 		closeQuietly(f)
 
 		return nil, err
@@ -135,13 +137,53 @@ func planFileInProcess(checkout, path, operation string) (*os.File, error) {
 	}
 }
 
-// checkPlanFile checks the open file through its descriptor and returns its
-// size: a regular file of the user uid with at most job.MaxPlanPart bytes.
+// openStateFile opens the recovery file at path in the checkout as the user of
+// the steps. It applies the rules of openPlanFile with the state upload limit.
+func (s stepIdentity) openStateFile(checkout, path string) (*os.File, int64, error) {
+	f, err := s.planFile(checkout, path, "open")
+	if err != nil {
+		return nil, 0, err
+	}
+
+	size, err := checkOwnedFileLimit(f, s.owner().UID, job.MaxUnstoredStateBytes, errStateTooLarge)
+	if err != nil {
+		closeQuietly(f)
+
+		return nil, 0, err
+	}
+
+	return f, size, nil
+}
+
+// fileTooLargeError is a regular file above the limit of its reader. It keeps
+// the size for the caller and still matches the sentinel of the limit.
+type fileTooLargeError struct {
+	sentinel error
+	size     int64
+	limit    int64
+}
+
+// Error returns the refusal with the size and the limit.
+func (e *fileTooLargeError) Error() string {
+	return fmt.Sprintf("%s: it has %d bytes, above %d", e.sentinel.Error(), e.size, e.limit)
+}
+
+// Unwrap returns the sentinel of the limit.
+func (e *fileTooLargeError) Unwrap() error { return e.sentinel }
+
+// checkPlanFile checks the open plan file through its descriptor with the
+// limit of a plan part.
+func checkPlanFile(f *os.File, uid uint32) (int64, error) {
+	return checkOwnedFileLimit(f, uid, job.MaxPlanPart, errPlanTooLarge)
+}
+
+// checkOwnedFileLimit checks the open file through its descriptor and returns
+// its size: a regular file of the user uid with at most limit bytes.
 //
 // Defense in depth: the step child checks the type and the owner too; this
 // check stays so that a child that lies cannot give the launcher a device, a
 // pipe or a file of another user.
-func checkPlanFile(f *os.File, uid uint32) (int64, error) {
+func checkOwnedFileLimit(f *os.File, uid uint32, limit int64, tooLarge error) (int64, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return 0, fmt.Errorf("%w: stat: %w", ErrPlanFile, err)
@@ -152,8 +194,8 @@ func checkPlanFile(f *os.File, uid uint32) (int64, error) {
 		return 0, fmt.Errorf("%w: it is not a regular file of the user of the steps", ErrPlanFile)
 	}
 
-	if info.Size() > job.MaxPlanPart {
-		return 0, fmt.Errorf("%w: it has %d bytes, above %d", errPlanTooLarge, info.Size(), int64(job.MaxPlanPart))
+	if info.Size() > limit {
+		return 0, &fileTooLargeError{sentinel: tooLarge, size: info.Size(), limit: limit}
 	}
 
 	return info.Size(), nil

@@ -1,4 +1,3 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package run
 
 import (
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -88,8 +88,12 @@ func (r *phaseRun) changeBegan() bool {
 // that is not complete does not change the result of its step: the server was
 // not there to take the log. A success has the count of the resources when the
 // launcher has one. No count starts after the loss.
+//
+//nolint:cyclop // It collects each stored step and one recovery file fact.
 func (r *phaseRun) lateFinish() protocol.Finish {
-	f := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: true}
+	f := protocol.Finish{
+		Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: true, UnstoredState: r.storedUnstoredState(),
+	}
 
 	// The phase failed before the loss, and the server can have that report. The
 	// steps of an earlier launcher do not make it a success.
@@ -109,6 +113,9 @@ func (r *phaseRun) lateFinish() protocol.Finish {
 		s := &r.sess.Assignment.Steps[i]
 
 		st, err := r.store.Load(s.Name)
+		if err == nil && st.UnstoredState != nil {
+			f.UnstoredState = st.UnstoredState
+		}
 
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -126,10 +133,43 @@ func (r *phaseRun) lateFinish() protocol.Finish {
 		return f
 	}
 
+	if f.UnstoredState != nil {
+		f.Message = fmt.Sprintf("step %s: %s", f.UnstoredState.Step, recoveryFinishReason(f.UnstoredState))
+
+		return f
+	}
+
 	f.Succeeded = true
 	f.ResourcesLeft = r.resourcesLeft
 
 	return f
+}
+
+// storedUnstoredState returns the recovery file report of the first step of
+// the assignment that has one, or nil when no stored state has one.
+func (r *phaseRun) storedUnstoredState() *protocol.UnstoredState {
+	for i := range r.sess.Assignment.Steps {
+		st, err := r.store.Load(r.sess.Assignment.Steps[i].Name)
+		if err == nil && st.UnstoredState != nil {
+			return st.UnstoredState
+		}
+	}
+
+	return nil
+}
+
+// recoveryFinishReason returns the failure text for a step that left a
+// recovery file. It holds no path and no content.
+func recoveryFinishReason(report *protocol.UnstoredState) string {
+	if report == nil {
+		return ""
+	}
+
+	if report.Result == job.UnstoredKept {
+		return "the step left a recovery file and the server kept it"
+	}
+
+	return "the step left a recovery file that the server did not accept: " + report.Reason
 }
 
 // logReason reports whether the reason of st only says that the log is not

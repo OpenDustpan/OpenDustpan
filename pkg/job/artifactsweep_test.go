@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package job_test
 
 import (
@@ -308,6 +309,8 @@ type sweepSetup struct {
 	guard func() blobguard.Leases
 	// wait receives the reason of each refused take. Nil counts nothing.
 	wait blobguard.WaitCounter
+	// unstored purges expired recovery files. Nil leaves recovery files alone.
+	unstored job.UnstoredRetention
 }
 
 // pagedJobs is a job store that holds one job for each of ids, in the order of
@@ -474,6 +477,7 @@ func newSweepRigWith(t *testing.T, setup sweepSetup, p identity.Principal, authz
 		Logger:       nil,
 		Now:          now,
 		OnDeleteWait: setup.wait,
+		Unstored:     setup.unstored,
 	})
 	if err != nil {
 		t.Fatalf("NewArtifactSweeper = %v", err)

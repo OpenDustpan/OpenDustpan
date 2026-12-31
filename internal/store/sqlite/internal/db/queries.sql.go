@@ -4990,6 +4990,47 @@ func (q *Queries) DeleteExpiredIdempotencyRecord(ctx context.Context, arg Delete
 	return err
 }
 
+const deleteExpiredJobUnstoredState = `-- name: DeleteExpiredJobUnstoredState :execrows
+DELETE FROM job_unstored_states
+WHERE job_unstored_states.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+  AND job_unstored_states.job_id = ?2
+  AND job_unstored_states.attempt_id = ?3
+  AND job_unstored_states.invocation_id = ?4
+  AND job_unstored_states.result = ?5
+  AND job_unstored_states.expires_at_ms IS NOT NULL AND job_unstored_states.expires_at_ms > 0
+  AND job_unstored_states.expires_at_ms <= ?6
+  AND job_unstored_states.reconciled_at_ms IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = job_unstored_states.workspace_id AND h.job_id = job_unstored_states.job_id
+        AND h.ended_at_ms IS NULL
+  )
+`
+
+type DeleteExpiredJobUnstoredStateParams struct {
+	Namespace    string
+	JobID        string
+	AttemptID    string
+	InvocationID string
+	Result       string
+	NowMs        sql.NullInt64
+}
+
+func (q *Queries) DeleteExpiredJobUnstoredState(ctx context.Context, arg DeleteExpiredJobUnstoredStateParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredJobUnstoredState,
+		arg.Namespace,
+		arg.JobID,
+		arg.AttemptID,
+		arg.InvocationID,
+		arg.Result,
+		arg.NowMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteExpiredLocalUserReset = `-- name: DeleteExpiredLocalUserReset :execrows
 DELETE FROM local_user_resets WHERE digest = ?1 AND expires_at_ms <= ?2
 `
@@ -23636,6 +23677,105 @@ func (q *Queries) ListExpiredJobPlans(ctx context.Context, arg ListExpiredJobPla
 	return items, nil
 }
 
+const listExpiredJobUnstoredStates = `-- name: ListExpiredJobUnstoredStates :many
+SELECT u.namespace_id, u.job_id, u.attempt_id, u.invocation_id, u.workspace_id, u.session_id, u.step, u.claim_id,
+       u.timing, u.result, u.reason, u.item_key, u.blob_key, u.stored_md5, u.stored_size, u.sha256, u.size,
+       u.received_at_ms, u.stored_at_ms, u.expires_at_ms, u.reconciled_at_ms, u.stored_version_id, u.stored_by,
+       n.name AS namespace, n.failover_version AS failover_version
+FROM job_unstored_states AS u
+JOIN namespaces AS n ON n.id = u.namespace_id
+WHERE u.expires_at_ms IS NOT NULL AND u.expires_at_ms > 0 AND u.expires_at_ms <= ?1
+  AND u.reconciled_at_ms IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = u.workspace_id AND h.job_id = u.job_id AND h.ended_at_ms IS NULL
+  )
+ORDER BY u.expires_at_ms, u.namespace_id, u.job_id, u.attempt_id, u.invocation_id
+LIMIT ?2
+`
+
+type ListExpiredJobUnstoredStatesParams struct {
+	NowMs    sql.NullInt64
+	RowLimit int64
+}
+
+type ListExpiredJobUnstoredStatesRow struct {
+	NamespaceID     string
+	JobID           string
+	AttemptID       string
+	InvocationID    string
+	WorkspaceID     string
+	SessionID       string
+	Step            string
+	ClaimID         string
+	Timing          string
+	Result          string
+	Reason          string
+	ItemKey         string
+	BlobKey         string
+	StoredMd5       string
+	StoredSize      sql.NullInt64
+	Sha256          string
+	Size            sql.NullInt64
+	ReceivedAtMs    int64
+	StoredAtMs      sql.NullInt64
+	ExpiresAtMs     sql.NullInt64
+	ReconciledAtMs  sql.NullInt64
+	StoredVersionID string
+	StoredBy        string
+	Namespace       string
+	FailoverVersion int64
+}
+
+func (q *Queries) ListExpiredJobUnstoredStates(ctx context.Context, arg ListExpiredJobUnstoredStatesParams) ([]ListExpiredJobUnstoredStatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredJobUnstoredStates, arg.NowMs, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredJobUnstoredStatesRow
+	for rows.Next() {
+		var i ListExpiredJobUnstoredStatesRow
+		if err := rows.Scan(
+			&i.NamespaceID,
+			&i.JobID,
+			&i.AttemptID,
+			&i.InvocationID,
+			&i.WorkspaceID,
+			&i.SessionID,
+			&i.Step,
+			&i.ClaimID,
+			&i.Timing,
+			&i.Result,
+			&i.Reason,
+			&i.ItemKey,
+			&i.BlobKey,
+			&i.StoredMd5,
+			&i.StoredSize,
+			&i.Sha256,
+			&i.Size,
+			&i.ReceivedAtMs,
+			&i.StoredAtMs,
+			&i.ExpiresAtMs,
+			&i.ReconciledAtMs,
+			&i.StoredVersionID,
+			&i.StoredBy,
+			&i.Namespace,
+			&i.FailoverVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpiredPendingStateVersions = `-- name: ListExpiredPendingStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
@@ -25976,6 +26116,41 @@ func (q *Queries) ListJobPlanIDs(ctx context.Context, arg ListJobPlanIDsParams) 
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listJobUnstoredBlobKeys = `-- name: ListJobUnstoredBlobKeys :many
+SELECT blob_key FROM job_unstored_states
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+  AND job_id = ?2 AND result = 'kept' AND blob_key <> ''
+ORDER BY blob_key
+`
+
+type ListJobUnstoredBlobKeysParams struct {
+	Namespace string
+	JobID     string
+}
+
+func (q *Queries) ListJobUnstoredBlobKeys(ctx context.Context, arg ListJobUnstoredBlobKeysParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listJobUnstoredBlobKeys, arg.Namespace, arg.JobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var blob_key string
+		if err := rows.Scan(&blob_key); err != nil {
+			return nil, err
+		}
+		items = append(items, blob_key)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -32853,6 +33028,26 @@ func (q *Queries) MarkHousekeepingInstalled(ctx context.Context, housekeepingIns
 	return result.RowsAffected()
 }
 
+const markJobUnstoredStateReconciled = `-- name: MarkJobUnstoredStateReconciled :execrows
+UPDATE job_unstored_states SET reconciled_at_ms = ?1
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?2)
+  AND job_id = ?3 AND reconciled_at_ms IS NULL
+`
+
+type MarkJobUnstoredStateReconciledParams struct {
+	ReconciledAtMs sql.NullInt64
+	Namespace      string
+	JobID          string
+}
+
+func (q *Queries) MarkJobUnstoredStateReconciled(ctx context.Context, arg MarkJobUnstoredStateReconciledParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markJobUnstoredStateReconciled, arg.ReconciledAtMs, arg.Namespace, arg.JobID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const markJobUnstoredStateStored = `-- name: MarkJobUnstoredStateStored :execrows
 UPDATE job_unstored_states SET stored_version_id = ?1, stored_by = ?2
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?3)
@@ -37802,6 +37997,33 @@ func (q *Queries) ShredItemKey(ctx context.Context, arg ShredItemKeyParams) (int
 		arg.Kind,
 		arg.Item,
 		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const shredUnstoredStateItemKey = `-- name: ShredUnstoredStateItemKey :execrows
+UPDATE item_keys SET shredded_at_ms = ?1
+WHERE item_keys.id = ?2 AND item_keys.shredded_at_ms = 0
+  AND item_keys.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?3)
+  AND item_keys.scope_id = ?4 AND item_keys.kind = 'unstored-state'
+`
+
+type ShredUnstoredStateItemKeyParams struct {
+	ShreddedAtMs int64
+	ID           string
+	Namespace    string
+	ScopeID      string
+}
+
+func (q *Queries) ShredUnstoredStateItemKey(ctx context.Context, arg ShredUnstoredStateItemKeyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, shredUnstoredStateItemKey,
+		arg.ShreddedAtMs,
+		arg.ID,
+		arg.Namespace,
+		arg.ScopeID,
 	)
 	if err != nil {
 		return 0, err

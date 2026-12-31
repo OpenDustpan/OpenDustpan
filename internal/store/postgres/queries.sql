@@ -908,6 +908,55 @@ WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(n
   AND job_id = sqlc.arg(job_id) AND attempt_id = sqlc.arg(attempt_id) AND invocation_id = sqlc.arg(invocation_id)
   AND result = 'kept' AND timing = 'timely' AND stored_version_id = '';
 
+-- name: MarkJobUnstoredStateReconciled :execrows
+UPDATE job_unstored_states SET reconciled_at_ms = sqlc.arg(reconciled_at_ms)
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND job_id = sqlc.arg(job_id) AND reconciled_at_ms IS NULL;
+
+-- name: ListJobUnstoredBlobKeys :many
+SELECT blob_key FROM job_unstored_states
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND job_id = sqlc.arg(job_id) AND result = 'kept' AND blob_key <> ''
+ORDER BY blob_key;
+
+-- name: ListExpiredJobUnstoredStates :many
+SELECT u.namespace_id, u.job_id, u.attempt_id, u.invocation_id, u.workspace_id, u.session_id, u.step, u.claim_id,
+       u.timing, u.result, u.reason, u.item_key, u.blob_key, u.stored_md5, u.stored_size, u.sha256, u.size,
+       u.received_at_ms, u.stored_at_ms, u.expires_at_ms, u.reconciled_at_ms, u.stored_version_id, u.stored_by,
+       n.name AS namespace, n.failover_version AS failover_version
+FROM job_unstored_states AS u
+JOIN namespaces AS n ON n.id = u.namespace_id
+WHERE u.expires_at_ms IS NOT NULL AND u.expires_at_ms > 0 AND u.expires_at_ms <= sqlc.arg(now_ms)
+  AND u.reconciled_at_ms IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = u.workspace_id AND h.job_id = u.job_id AND h.ended_at_ms IS NULL
+  )
+ORDER BY u.expires_at_ms, u.namespace_id, u.job_id, u.attempt_id, u.invocation_id
+LIMIT sqlc.arg(row_limit);
+
+-- name: DeleteExpiredJobUnstoredState :execrows
+DELETE FROM job_unstored_states
+WHERE job_unstored_states.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND job_unstored_states.job_id = sqlc.arg(job_id)
+  AND job_unstored_states.attempt_id = sqlc.arg(attempt_id)
+  AND job_unstored_states.invocation_id = sqlc.arg(invocation_id)
+  AND job_unstored_states.result = sqlc.arg(result)
+  AND job_unstored_states.expires_at_ms IS NOT NULL AND job_unstored_states.expires_at_ms > 0
+  AND job_unstored_states.expires_at_ms <= sqlc.arg(now_ms)
+  AND job_unstored_states.reconciled_at_ms IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM change_holds AS h
+      WHERE h.unit_id = job_unstored_states.workspace_id AND h.job_id = job_unstored_states.job_id
+        AND h.ended_at_ms IS NULL
+  );
+
+-- name: ShredUnstoredStateItemKey :execrows
+UPDATE item_keys SET shredded_at_ms = sqlc.arg(shredded_at_ms)
+WHERE item_keys.id = sqlc.arg(id) AND item_keys.shredded_at_ms = 0
+  AND item_keys.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND item_keys.scope_id = sqlc.arg(scope_id) AND item_keys.kind = 'unstored-state';
+
 -- name: GetUnstoredStoreHold :one
 SELECT phase, operation_id, claim_token FROM change_holds
 WHERE unit_id = sqlc.arg(unit_id) AND job_id = sqlc.arg(job_id) AND cause = 'end-not-confirmed'

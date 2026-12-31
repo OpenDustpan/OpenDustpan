@@ -79,7 +79,11 @@ func prepareDeletedStackHolds(
 	}
 	var locked stack.Stack
 	locked.ID, locked.Ref = stack.ID(row.ID), ref
-	p, err := in.PrepareStack(&locked, nil, rows, in.Fence, now)
+	files, err := recoveryFilesForHolds(ctx, q, in.Fence.Namespace.String(), rows)
+	if err != nil {
+		return nil, err
+	}
+	p, err := in.PrepareStackWithRecovery(&locked, nil, rows, in.Fence, now, files)
 	if err != nil {
 		return nil, err
 	}

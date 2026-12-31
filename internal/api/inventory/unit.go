@@ -149,7 +149,49 @@ func (h *Handler) addOpenHolds(ctx context.Context, ns string, units []unitEntry
 		unit.ChangeHolds = append(unit.ChangeHolds, unitOpening{
 			OpenedAt: hold.OpenedAt.UTC(), Reason: string(hold.Reason),
 		})
+		if opensNotStoredState(hold.Reason) {
+			addNotStoredState(unit, hold.OpenedAt.UTC())
+		}
 	}
 
 	return nil
+}
+
+// opensNotStoredState reports whether the hold reason records a final state
+// that is missing or refused.
+func opensNotStoredState(reason changehold.OpenCode) bool {
+	return reason == changehold.OpenFinalStateMissing || reason == changehold.OpenFinalStateRefused
+}
+
+// addNotStoredState adds the state-not-stored badge at its place in the badge
+// order, once per unit. The state is separate from the tool lock.
+func addNotStoredState(unit *unitEntry, since time.Time) {
+	for i := range unit.States {
+		if unit.States[i].State == string(coreinventory.StateNotStored) {
+			return
+		}
+	}
+	entry := stateEntry{State: string(coreinventory.StateNotStored), Since: formatTime(since)}
+	at := len(unit.States)
+	for i, s := range unit.States {
+		if stateOrder(s.State) > stateOrder(entry.State) {
+			at = i
+
+			break
+		}
+	}
+	unit.States = append(unit.States, stateEntry{State: "", Since: ""})
+	copy(unit.States[at+1:], unit.States[at:])
+	unit.States[at] = entry
+}
+
+// stateOrder returns the badge position of the wire value state.
+func stateOrder(state string) int {
+	for i, s := range coreinventory.States() {
+		if string(s) == state {
+			return i
+		}
+	}
+
+	return len(coreinventory.States())
 }

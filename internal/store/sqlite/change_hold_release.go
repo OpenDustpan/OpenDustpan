@@ -42,7 +42,11 @@ func (t *workspaceClaimTx) prepareHoldRelease(
 
 	// WithClaims verified t.fence against the database before locking the
 	// workspace. Compare the authorization to that fence, not to itself.
-	ends, entry, err := in.Prepare(checked.rows, t.fence, checked.now)
+	files, err := recoveryFilesForHolds(ctx, t.q, t.fence.Namespace.String(), checked.rows)
+	if err != nil {
+		return nil, err
+	}
+	ends, entry, err := in.PrepareWithRecovery(checked.rows, t.fence, checked.now, files)
 	if err != nil {
 		return nil, err
 	}

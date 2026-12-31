@@ -262,6 +262,7 @@ type unstoredRecordAnswer struct {
 	Step               string                `json:"step"`
 	Result             string                `json:"result"`
 	Reason             string                `json:"reason"`
+	Scope              string                `json:"scope"`
 	LastDurableVersion string                `json:"lastDurableVersion"`
 	Size               *int64                `json:"size"`
 	SHA256             string                `json:"sha256"`
@@ -269,6 +270,8 @@ type unstoredRecordAnswer struct {
 	Late               bool                  `json:"late"`
 	ReceivedAt         string                `json:"receivedAt"`
 	ExpiresAt          string                `json:"expiresAt"`
+	ExpiringSoon       bool                  `json:"expiringSoon"`
+	ReconciledAt       string                `json:"reconciledAt"`
 	Stored             *unstoredStoredAnswer `json:"stored"`
 }
 

@@ -1,9 +1,10 @@
-//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 // Package run is the mode run of the launcher: it opens the job session of
 // a claim, runs each step of the assignment as an argument list in its own
 // process group, sends the masked log of each step, renews the claim, and
 // finishes the phase. It returns the exit code of the launcher. It never
 // imports a transport: the caller gives the session client.
+//
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package run
 
 import (
@@ -1087,6 +1088,8 @@ func (r *phaseRun) isLogStateStopped() bool {
 }
 
 // runSteps runs each step in order and returns the outcome of the phase.
+//
+//nolint:cyclop // The loop handles each step result before the next step.
 func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 	// The limit counts from here, for this claim of the phase. A launcher that starts again
 	// cannot give the claim a new limit: the server takes the handoff token one time, so it
@@ -1096,6 +1099,8 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 	if limit > 0 {
 		r.phaseEnd = time.Now().Add(limit)
 	}
+
+	var unstored *protocol.UnstoredState
 
 	for i := range r.sess.Assignment.Steps {
 		step := &r.sess.Assignment.Steps[i]
@@ -1109,7 +1114,7 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 			return protocol.Finish{
 				Succeeded: false, Message: fmt.Sprintf("step %s: %s", step.Name, phaseLimitReason(limit)),
-				ResourcesLeft: nil, LeaseLost: false,
+				ResourcesLeft: nil, LeaseLost: false, UnstoredState: unstored,
 			}
 		}
 
@@ -1118,6 +1123,9 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 		}
 
 		res := r.runStep(ctx, step)
+		if res.unstored != nil {
+			unstored = res.unstored
+		}
 
 		// A failed removal counts also after a failed step: the directory can
 		// still hold the files of the step.
@@ -1127,13 +1135,17 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 		switch {
 		case r.isLost():
-			return protocol.Finish{Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil, LeaseLost: false}
+			return protocol.Finish{
+				Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil, LeaseLost: false,
+				UnstoredState: unstored,
+			}
 		case res.reason != "":
 			return protocol.Finish{
 				Succeeded:     false,
 				Message:       fmt.Sprintf("step %s: %s", step.Name, res.reason),
 				ResourcesLeft: nil,
 				LeaseLost:     false,
+				UnstoredState: unstored,
 			}
 		case res.exitCode != 0 && !step.AllowFailure:
 			return protocol.Finish{
@@ -1141,13 +1153,24 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 				Message:       fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
 				ResourcesLeft: nil,
 				LeaseLost:     false,
+				UnstoredState: unstored,
+			}
+		case res.unstored != nil:
+			return protocol.Finish{
+				Succeeded:     false,
+				Message:       fmt.Sprintf("step %s: %s", step.Name, recoveryFinishReason(res.unstored)),
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+				UnstoredState: unstored,
 			}
 		default:
 			// The step succeeded, or its failure is allowed: the next step runs.
 		}
 	}
 
-	return protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft, LeaseLost: false}
+	return protocol.Finish{
+		Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft, LeaseLost: false, UnstoredState: nil,
+	}
 }
 
 // phaseEnded reports whether the time limit of the phase ended. A phase with no limit has no

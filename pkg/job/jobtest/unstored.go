@@ -75,35 +75,34 @@ func RunUnstoredFinishHold(
 	}
 }
 
-// UnstoredWorld is one store of the recovery file suite. Exec runs raw SQL for
-// the fixture rows that no port writes.
-type UnstoredWorld struct {
-	RecorderHarness
-
-	Exec          func(t *testing.T, statement string)
-	InsertSession func(t *testing.T, session, operation string, token int64, runner string)
-}
-
 // RunUnstoredStates tests the recovery file records of a job store: timely
 // and late receipt, retry identity, conflict, closed window, takeover,
-// restore fence, loss and the unfinished step checks.
+// restore fence, loss and the unfinished step checks. The newWorld function
+// returns a fresh harness, a function that runs raw SQL for fixture rows that
+// no port writes, and a function that inserts a launcher session row.
 //
 //nolint:cyclop,funlen,gocognit,govet,maintidx // The suite keeps all timing and receipt cases in one table.
 //nolint:cyclop,funlen,gocognit,govet // The suite keeps all timing and receipt cases in one table.
-func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) {
+func RunUnstoredStates(
+	t *testing.T,
+	newWorld func(t *testing.T) (
+		RecorderHarness,
+		func(t *testing.T, statement string),
+		func(t *testing.T, session, operation string, token int64, runner string),
+	),
+) {
 	t.Helper()
 
 	t.Run("kept receipt, retry and conflict", func(t *testing.T) {
 		t.Parallel()
-		w := newWorld(t)
-		h := w.RecorderHarness
+		h, _, insertSession := newWorld(t)
 		records := unstoredRecords(t, h)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 		mustBegin(t, h, a, stepApply)
 		session := "ses-" + string(a.Claim.Job)
-		insertLauncherSession(t, w, session, a)
+		insertSession(t, session, string(a.Claim.Claim.Operation), a.Claim.Claim.Token, a.Claim.Claim.Owner)
 		key := unstoredKey(t, h, a, "ust-1")
 		size := fixtureSizeFive
 		sha := "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
@@ -154,15 +153,14 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 
 	t.Run("finish closes the window and refuses an identical retry", func(t *testing.T) {
 		t.Parallel()
-		w := newWorld(t)
-		h := w.RecorderHarness
+		h, _, insertSession := newWorld(t)
 		records := unstoredRecords(t, h)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 		runSteps(t, h, a, 0)
 		session := "ses-" + string(a.Claim.Job)
-		insertLauncherSession(t, w, session, a)
+		insertSession(t, session, string(a.Claim.Claim.Operation), a.Claim.Claim.Token, a.Claim.Claim.Owner)
 		key := unstoredKey(t, h, a, "ust-2")
 		body := []byte("hello")
 		size := int64(len(body))
@@ -182,17 +180,16 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 
 	t.Run("late window after lease loss and deadline", func(t *testing.T) {
 		t.Parallel()
-		w := newWorld(t)
-		h := w.RecorderHarness
+		h, execSQL, insertSession := newWorld(t)
 		records := unstoredRecords(t, h)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 		mustBegin(t, h, a, stepApply)
 		session := "ses-" + string(a.Claim.Job)
-		insertLauncherSession(t, w, session, a)
+		insertSession(t, session, string(a.Claim.Claim.Operation), a.Claim.Claim.Token, a.Claim.Claim.Owner)
 		expireMs := time.Now().Add(-10 * time.Minute).UnixMilli()
-		w.Exec(t, fmt.Sprintf("UPDATE durable_operations SET claim_expires_at_ms = %d WHERE id = '%s'",
+		execSQL(t, fmt.Sprintf("UPDATE durable_operations SET claim_expires_at_ms = %d WHERE id = '%s'",
 			expireMs, a.Claim.Claim.Operation))
 		key := unstoredKey(t, h, a, "ust-3")
 		size := fixtureSizeFive
@@ -216,9 +213,9 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 		a2 := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j2))
 		mustBegin(t, h, a2, stepApply)
 		session2 := "ses-" + string(a2.Claim.Job)
-		insertLauncherSession(t, w, session2, a2)
+		insertSession(t, session2, string(a2.Claim.Claim.Operation), a2.Claim.Claim.Token, a2.Claim.Claim.Owner)
 		oldMs := time.Now().Add(-30 * time.Minute).UnixMilli()
-		w.Exec(t, fmt.Sprintf("UPDATE durable_operations SET claim_expires_at_ms = %d WHERE id = '%s'",
+		execSQL(t, fmt.Sprintf("UPDATE durable_operations SET claim_expires_at_ms = %d WHERE id = '%s'",
 			oldMs, a2.Claim.Claim.Operation))
 		key2 := unstoredKey(t, h, a2, "ust-4")
 		in2 := in
@@ -230,15 +227,14 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 
 	t.Run("takeover, wrong session and restore fence", func(t *testing.T) {
 		t.Parallel()
-		w := newWorld(t)
-		h := w.RecorderHarness
+		h, execSQL, insertSession := newWorld(t)
 		records := unstoredRecords(t, h)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 		mustBegin(t, h, a, stepApply)
 		session := "ses-" + string(a.Claim.Job)
-		insertLauncherSession(t, w, session, a)
+		insertSession(t, session, string(a.Claim.Claim.Operation), a.Claim.Claim.Token, a.Claim.Claim.Owner)
 		key := unstoredKey(t, h, a, "ust-5")
 		size := fixtureSizeFive
 		in := job.UnstoredStateInput{
@@ -256,7 +252,7 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 		if _, _, err := records.PutUnstoredState(t.Context(), badStep); !errors.Is(err, job.ErrInvalid) {
 			t.Fatalf("non-changing step = %v, want ErrInvalid", err)
 		}
-		w.Exec(t, fmt.Sprintf("UPDATE durable_operations SET claim_token = claim_token + 1 WHERE id = '%s'",
+		execSQL(t, fmt.Sprintf("UPDATE durable_operations SET claim_token = claim_token + 1 WHERE id = '%s'",
 			a.Claim.Claim.Operation))
 		if _, _, err := records.PutUnstoredState(t.Context(), in); !errors.Is(err, job.ErrUnstoredClosed) {
 			t.Fatalf("after takeover = %v, want ErrUnstoredClosed", err)
@@ -272,15 +268,14 @@ func RunUnstoredStates(t *testing.T, newWorld func(t *testing.T) UnstoredWorld) 
 
 	t.Run("loss record and no kept replacement", func(t *testing.T) {
 		t.Parallel()
-		w := newWorld(t)
-		h := w.RecorderHarness
+		h, _, insertSession := newWorld(t)
 		records := unstoredRecords(t, h)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
 		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 		mustBegin(t, h, a, stepApply)
 		session := "ses-" + string(a.Claim.Job)
-		insertLauncherSession(t, w, session, a)
+		insertSession(t, session, string(a.Claim.Claim.Operation), a.Claim.Claim.Token, a.Claim.Claim.Owner)
 		size := fixtureSizeNine
 		sha := hashHex([]byte("too-large"))
 		lost := job.UnstoredStateInput{
@@ -312,11 +307,6 @@ func unstoredRecords(t *testing.T, h RecorderHarness) job.UnstoredStates {
 	}
 
 	return records
-}
-
-func insertLauncherSession(t *testing.T, w UnstoredWorld, session string, a *job.Assignment) {
-	t.Helper()
-	w.InsertSession(t, session, string(a.Claim.Claim.Operation), a.Claim.Claim.Token, a.Claim.Claim.Owner)
 }
 
 func unstoredKey(t *testing.T, h RecorderHarness, a *job.Assignment, itemID string) secret.PreparedItemKey {

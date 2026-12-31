@@ -39,6 +39,17 @@ type StackRelease struct {
 func (r *Release) PrepareStack(
 	locked *stack.Stack, active *stack.Update, rows []Row, current namespace.Fence, now time.Time,
 ) (*StackRelease, error) {
+	return r.PrepareStackWithRecovery(locked, active, rows, current, now, nil)
+}
+
+// PrepareStackWithRecovery is PrepareStack with the recovery file
+// dispositions read in the same transaction.
+//
+//nolint:revive // The release inputs match PrepareWithRecovery and include the recovery files.
+func (r *Release) PrepareStackWithRecovery(
+	locked *stack.Stack, active *stack.Update, rows []Row, current namespace.Fence, now time.Time,
+	files []RecoveryFile,
+) (*StackRelease, error) {
 	ref, err := r.StackTarget()
 	if err != nil {
 		return nil, err
@@ -47,7 +58,7 @@ func (r *Release) PrepareStack(
 		return nil, stack.ErrNotFound
 	}
 
-	ends, entry, err := r.Prepare(rows, current, now)
+	ends, entry, err := r.PrepareWithRecovery(rows, current, now, files)
 	if err != nil {
 		return nil, err
 	}

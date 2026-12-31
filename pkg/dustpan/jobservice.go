@@ -1566,6 +1566,7 @@ func newArtifactSweeper(svc services, cfg *settings) (*job.ArtifactSweeper, bool
 		Audit:        ports.entries,
 		Principal:    principal.Housekeeping(purpose),
 		Authorizer:   cfg.authorizer,
+		Unstored:     unstoredRetentionOf(cfg.jobStore),
 		Logger:       log,
 		Now:          cfg.now,
 		OnDeleteWait: blobDeleteWait(cfg.observed),
@@ -1646,4 +1647,16 @@ func queuedRecheck(svc services, cfg *settings) (func(context.Context, *job.Job)
 // the defaults of another namespace never decide a dispatch.
 func sameJobNamespace(ns *namespace.Namespace, j *job.Job) bool {
 	return ns.ID != "" && ns.ID == j.NamespaceID && ns.Name == j.Spec.Unit.Namespace()
+}
+
+// unstoredRetentionOf returns the recovery file retention store of the job
+// store, or nil when the store keeps no recovery file retention.
+//
+//nolint:ireturn // The store is optional and the artifact sweeper takes the port.
+func unstoredRetentionOf(store any) job.UnstoredRetention {
+	if retention, ok := store.(job.UnstoredRetention); ok {
+		return retention
+	}
+
+	return nil
 }

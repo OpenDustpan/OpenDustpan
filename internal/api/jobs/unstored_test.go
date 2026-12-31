@@ -401,6 +401,7 @@ type unstoredDocumentItem struct {
 	Invocation         string               `json:"invocation"`
 	Step               string               `json:"step"`
 	Result             string               `json:"result"`
+	Scope              string               `json:"scope"`
 	LastDurableVersion string               `json:"lastDurableVersion"`
 	Size               *int64               `json:"size"`
 	SHA256             string               `json:"sha256"`
@@ -408,6 +409,8 @@ type unstoredDocumentItem struct {
 	Late               bool                 `json:"late"`
 	ReceivedAt         string               `json:"receivedAt"`
 	ExpiresAt          string               `json:"expiresAt"`
+	ExpiringSoon       bool                 `json:"expiringSoon"`
+	ReconciledAt       string               `json:"reconciledAt"`
 	Stored             *unstoredStoredInDoc `json:"stored"`
 }
 
@@ -427,6 +430,8 @@ func TestUnstoredStateJobDocument(t *testing.T) {
 	rec.StoredVersionID = "sv-recovered"
 	rec.StoredBy = "alice"
 	rec.StoredAt = time.Unix(4, 0).UTC()
+	rec.Reconciled = time.Unix(4, 0).UTC()
+	rec.ExpiresAt = time.Unix(4, 0).UTC().Add(job.UnstoredExpiryWarning - time.Hour)
 	j := unstoredJob(t)
 	auditStore := newTestAudit()
 	authz := newAuthorizer(append(holdsBoth(),
@@ -453,7 +458,8 @@ func TestUnstoredStateJobDocument(t *testing.T) {
 	if got.Attempt != unstoredAttempt || got.Invocation != unstoredInvocation || got.Step != "apply" ||
 		got.Result != job.UnstoredKept || got.LastDurableVersion != "sv-current" || got.SHA256 != unstoredSHA ||
 		got.Size == nil || *got.Size != 5 || got.Limit != job.MaxUnstoredStateBytes || !got.Late ||
-		got.ReceivedAt == "" || got.ExpiresAt == "" || got.Stored == nil ||
+		got.Scope != "whole-workspace" || got.ReceivedAt == "" || got.ExpiresAt == "" || !got.ExpiringSoon ||
+		got.ReconciledAt == "" || got.Stored == nil ||
 		got.Stored.Version != "sv-recovered" || got.Stored.By != "alice" || got.Stored.At == "" {
 		t.Fatalf("unstoredState item = %+v", got)
 	}

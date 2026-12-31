@@ -58,6 +58,7 @@ type unstoredStateResponse struct {
 	Step               string                  `json:"step"`
 	Result             string                  `json:"result"`
 	Reason             string                  `json:"reason,omitempty"`
+	Scope              string                  `json:"scope"`
 	LastDurableVersion string                  `json:"lastDurableVersion,omitempty"`
 	Size               *int64                  `json:"size,omitempty"`
 	SHA256             string                  `json:"sha256,omitempty"`
@@ -65,6 +66,8 @@ type unstoredStateResponse struct {
 	Late               bool                    `json:"late"`
 	ReceivedAt         time.Time               `json:"receivedAt"`
 	ExpiresAt          *time.Time              `json:"expiresAt,omitempty"`
+	ExpiringSoon       bool                    `json:"expiringSoon,omitempty"`
+	ReconciledAt       *time.Time              `json:"reconciledAt,omitempty"`
 	Stored             *unstoredStoredResponse `json:"stored,omitempty"`
 }
 
@@ -392,17 +395,26 @@ func (h *Handler) fillUnstoredState(ctx context.Context, j *job.Job, out *jobRes
 		}
 	}
 
+	now := h.clock().UTC()
 	out.UnstoredState = make([]unstoredStateResponse, 0, len(recs))
 	for i := range recs {
 		rec := recs[i]
 		item := unstoredStateResponse{
 			Attempt: rec.Attempt, Invocation: rec.Invocation, Step: rec.Step, Result: rec.Result,
-			Reason: rec.Reason, LastDurableVersion: last, Size: rec.Size, SHA256: rec.SHA256,
-			Limit: job.MaxUnstoredStateBytes, Late: rec.Timing == job.UnstoredLate, ReceivedAt: rec.ReceivedAt,
+			Reason: rec.Reason, Scope: "whole-workspace", LastDurableVersion: last, Size: rec.Size,
+			SHA256: rec.SHA256, Limit: job.MaxUnstoredStateBytes, Late: rec.Timing == job.UnstoredLate,
+			ReceivedAt: rec.ReceivedAt, ExpiringSoon: false, ReconciledAt: nil, Stored: nil,
 		}
 		if !rec.ExpiresAt.IsZero() {
 			t := rec.ExpiresAt
 			item.ExpiresAt = &t
+			if !rec.Reconciled.IsZero() && t.Sub(now) <= job.UnstoredExpiryWarning {
+				item.ExpiringSoon = true
+			}
+		}
+		if !rec.Reconciled.IsZero() {
+			t := rec.Reconciled
+			item.ReconciledAt = &t
 		}
 		if rec.StoredVersionID != "" {
 			item.Stored = &unstoredStoredResponse{Version: rec.StoredVersionID, By: rec.StoredBy, At: rec.StoredAt}

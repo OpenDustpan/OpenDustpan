@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -26,6 +27,10 @@ var (
 	ErrUnstoredClosed = errors.New("the recovery window of the attempt is closed")
 	// ErrUnstoredTooLarge reports a recovery file over the state upload limit.
 	ErrUnstoredTooLarge = errors.New("recovery file is too large")
+	// ErrUnstoredNotReady reports a recovery file that may not be deleted yet:
+	// it is not reconciled, its retention period has not ended, or an open
+	// change hold protects it.
+	ErrUnstoredNotReady = errors.New("the recovery file is not ready for deletion")
 )
 
 // The results of the recovery file of a changing step.
@@ -45,6 +50,10 @@ const (
 	// UnstoredNotAccepted means the server did not accept the upload.
 	UnstoredNotAccepted = "not-accepted"
 )
+
+// MaxUnstoredStateBytes bounds one recovery file. It is the default limit of
+// one state upload (workspace.DefaultMaxStateBytes).
+const MaxUnstoredStateBytes = 32 << 20
 
 // UnstoredState is the fact that a launcher reports about the recovery file
 // errored.tfstate of one changing step.
@@ -153,6 +162,11 @@ func (j *Job) HasUnstoredStep(token int64, step string) bool {
 // items until a state retention policy exists.
 const UnstoredStateRetention = 400 * 24 * time.Hour
 
+// UnstoredExpiryWarning is how long before the end of the retention period
+// the job document warns that a reconciled recovery file becomes eligible for
+// deletion.
+const UnstoredExpiryWarning = 30 * 24 * time.Hour
+
 // UnstoredAttemptID returns the stable server-derived ID of one attempt of a
 // phase: the job, phase, durable operation and claim token. It reveals no
 // claim token.
@@ -232,4 +246,37 @@ type UnstoredStates interface {
 	UnstoredState(ctx context.Context, ns namespace.Name, job ID, attempt, invocation string) (UnstoredReceipt, error)
 	// JobUnstoredStates returns the receipts of one job, newest first.
 	JobUnstoredStates(ctx context.Context, ns namespace.Name, job ID) ([]UnstoredReceipt, error)
+}
+
+// UnstoredExpired is one recovery file whose retention period ended and whose
+// deletion the sweep may try. Fence is the namespace fence that the list read.
+type UnstoredExpired struct {
+	Namespace namespace.Name
+	Fence     namespace.Fence
+	Receipt   UnstoredReceipt
+}
+
+// UnstoredRetention lists and deletes the recovery files whose retention period
+// ended. The sweep reads the list after reconciliation, and the delete checks
+// the same conditions again in its transaction.
+type UnstoredRetention interface {
+	// ListExpiredUnstoredStates returns at most limit recovery files whose
+	// retention period ended at now or before, that are reconciled and that
+	// no open change hold protects. The order is the end of the retention
+	// period, then namespace, job, attempt and invocation.
+	ListExpiredUnstoredStates(ctx context.Context, now time.Time, limit int) ([]UnstoredExpired, error)
+	// PurgeExpiredUnstoredState deletes one expired, reconciled recovery file
+	// and marks its item key shredded, in one transaction with the fence. An
+	// open change hold, an unreconciled receipt or a retention period that
+	// has not ended gives ErrUnstoredNotReady and changes nothing.
+	PurgeExpiredUnstoredState(ctx context.Context, fence namespace.Fence, item UnstoredExpired) (UnstoredReceipt, error)
+}
+
+// UnstoredSizeText returns the size of a receipt for an audit reason.
+func UnstoredSizeText(size *int64) string {
+	if size == nil {
+		return ""
+	}
+
+	return strconv.FormatInt(*size, 10)
 }

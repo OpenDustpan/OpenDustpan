@@ -1,3 +1,4 @@
+//nolint:exhaustruct_v5 // Optional fields keep their zero values.
 package run
 
 import (
@@ -25,6 +26,9 @@ import (
 type stepResult struct {
 	exitCode int
 	reason   string
+	// unstored is the recovery file fact of a changing step, or nil when the
+	// step left no new file.
+	unstored *protocol.UnstoredState
 }
 
 // pumpWait is the longest wait for the end of the output of a step after
@@ -85,7 +89,7 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 	switch st.State {
 	case stepDone:
 		if st.Reported {
-			return stepResult{exitCode: st.ExitCode, reason: st.Reason}
+			return stepResult{exitCode: st.ExitCode, reason: st.Reason, unstored: st.UnstoredState}
 		}
 
 		return r.reportStored(ctx, step, st)
@@ -246,23 +250,24 @@ func (r *phaseRun) freshStepWith(
 // before its process exists.
 func newStartingState(name string, started time.Time) StepState {
 	return StepState{
-		Name:         name,
-		State:        stepStarting,
-		ExitCode:     -1,
-		Reason:       "",
-		StartedAt:    started.UTC().Format(time.RFC3339Nano),
-		FinishedAt:   "",
-		NextLogSeq:   0,
-		LogChunks:    0,
-		LogSHA256:    "",
-		LogNotStore:  false,
-		Pid:          0,
-		PidStart:     "",
-		BootID:       "",
-		Sid:          0,
-		Reported:     false,
-		CleanupMode:  "",
-		SweepFailure: "",
+		Name:          name,
+		State:         stepStarting,
+		ExitCode:      -1,
+		Reason:        "",
+		StartedAt:     started.UTC().Format(time.RFC3339Nano),
+		FinishedAt:    "",
+		NextLogSeq:    0,
+		LogChunks:     0,
+		LogSHA256:     "",
+		LogNotStore:   false,
+		Pid:           0,
+		PidStart:      "",
+		BootID:        "",
+		Sid:           0,
+		Reported:      false,
+		CleanupMode:   "",
+		SweepFailure:  "",
+		UnstoredState: nil,
 	}
 }
 
@@ -300,6 +305,7 @@ func (r *phaseRun) finishStep(ctx context.Context, step *protocol.Step, end *ste
 	st.LogNotStore = end.logErr != nil
 	st.CleanupMode = r.sweep.mode
 	st.SweepFailure = r.takeSweepFailure()
+	st.UnstoredState = res.unstored
 
 	// The report must name the state that the launcher keeps: a state that it
 	// cannot store would make a restart report another code, so the step
@@ -307,7 +313,7 @@ func (r *phaseRun) finishStep(ctx context.Context, step *protocol.Step, end *ste
 	if err := r.store.Store(step.Name, st); err != nil {
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, errStepState.Error()))
 
-		return stepResult{exitCode: res.exitCode, reason: errStepState.Error()}
+		return stepResult{exitCode: res.exitCode, reason: errStepState.Error(), unstored: res.unstored}
 	}
 
 	if r.isLost() {
@@ -347,7 +353,7 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 		st.Reason = errLogNotStored.Error()
 	}
 
-	return stepResult{exitCode: st.ExitCode, reason: st.Reason}
+	return stepResult{exitCode: st.ExitCode, reason: st.Reason, unstored: st.UnstoredState}
 }
 
 // parseTime reads a stored time; a missing or bad time is the zero time.
@@ -1001,9 +1007,22 @@ func (r *phaseRun) isStopped() bool {
 	}
 }
 
-// execStep starts the process of the step and waits for its end, its
-// timeout, a cancel, a lost claim or a stop. The output goes to log.
+// execStep runs one step and, for a changing step, watches and uploads its
+// recovery file errored.tfstate. The baseline comes before any process of the
+// step starts and the upload runs after all of them ended.
 func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
+	watch := r.beginRecovery(step)
+	res := r.execStepProcess(ctx, step, log)
+	if watch != nil {
+		res.unstored = r.finishRecovery(ctx, step, log, watch)
+	}
+
+	return res
+}
+
+// execStepProcess starts the process of the step and waits for its end, its
+// timeout, a cancel, a lost claim or a stop. The output goes to log.
+func (r *phaseRun) execStepProcess(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
 	// On Linux, a failed subreaper call refuses the step: there is no
 	// fallback mode.
 	if r.sweepInitErr != nil {

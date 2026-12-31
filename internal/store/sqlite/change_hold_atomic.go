@@ -195,6 +195,9 @@ func (t *workspaceClaimTx) commitPreparedHolds(
 			return err
 		}
 	}
+	if err := markRecoveryFilesReconciled(ctx, t.q, p.entry.Namespace.String(), p.ends, p.entry.At); err != nil {
+		return err
+	}
 	if err := publish(); err != nil {
 		return err
 	}
