@@ -10,7 +10,7 @@ import (
 )
 
 // addStoredBlobRefs adds the blob references of the rows of job plans, of job
-// log chunks and of registry releases to c. table maps a table name to the
+// log chunks, of file sets and of registry releases to c. table maps a table name to the
 // name that the query uses: the quoted name for the live tables, and the name
 // in the staging schema for a staged backup. A row without the size and the
 // MD5 of the stored bytes goes to the list of blobs that the backup does not
@@ -21,6 +21,10 @@ func addStoredBlobRefs(ctx context.Context, q pgQuerier, table func(string) stri
 	}
 
 	if err := addChunkBlobRefs(ctx, q, table, c); err != nil {
+		return err
+	}
+
+	if err := addFileSetBlobRefs(ctx, q, table, c); err != nil {
 		return err
 	}
 

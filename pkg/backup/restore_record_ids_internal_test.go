@@ -241,6 +241,10 @@ func TestOpenItemKeyWithoutACopy(t *testing.T) {
 			readErr: nil, want: 2, wantErr: func(err error) bool { return err == nil },
 		},
 		{
+			name: "one is the key of a file set", records: withKind(secret.ItemKindFileSet), damaged: damaged,
+			readErr: nil, want: 0, wantErr: isCorrupt,
+		},
+		{
 			name: "one has another kind", records: withKind("checkpoint"), damaged: damaged,
 			readErr: nil, want: 0, wantErr: isCorrupt,
 		},
