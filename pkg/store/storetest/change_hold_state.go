@@ -24,9 +24,9 @@ func WriteHoldState(t *testing.T, h jobtest.RecorderHarness, pc job.PhaseClaim, 
 		return
 	}
 
-	s, ok := h.Namespaces.(WorkspaceStore)
+	s, ok := h.Namespaces.(ClaimFinalizeStore)
 	if !ok {
-		t.Fatal("the store has no workspace port")
+		t.Fatal("the store needs the workspace and claim ports")
 	}
 	ns, err := s.GetNamespace(t.Context(), pc.Fence.Namespace)
 	if err != nil {
@@ -52,8 +52,25 @@ func WriteHoldState(t *testing.T, h jobtest.RecorderHarness, pc job.PhaseClaim, 
 		return
 	}
 
-	if finErr := finalizeRecorded(t, s, pc.Fence, finalizedVersion(pending, now(), "v1")); finErr != nil {
+	commit := holdSnapshotClaim(t, s, w.ID, pc.Job)
+	if finErr := finalizeForClaim(t, s, pc.Fence, finalizedVersion(pending, now(), "v1"), commit); finErr != nil {
 		t.Fatal(finErr)
+	}
+}
+
+func holdSnapshotClaim(t *testing.T, s ClaimFinalizeStore, ws workspace.ID, id job.ID) workspace.ClaimFinalize {
+	t.Helper()
+	// The job already holds the workspace. A plain finalize must fail even
+	// when the pending version names that job and its durable attempt.
+	claims, err := s.ListClaims(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claims) != 1 || claims[0].JobID != string(id) || claims[0].StrictCase != workspace.StrictWholeWorkspace {
+		t.Fatalf("want the whole-workspace claim of job %s, got %+v", id, claims)
+	}
+	return workspace.ClaimFinalize{
+		Expect: claims[0].Base, ClaimID: claims[0].ID, Now: now(), Addresses: nil, AllAddresses: true,
 	}
 }
 
