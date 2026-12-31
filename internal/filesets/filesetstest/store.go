@@ -391,6 +391,7 @@ func storeHostileRedact(t *testing.T, w *world) {
 
 		_, err := w.RedactItem(t.Context(), r, nil, redactEntry(rec), w.acme.Fence())
 		wantErr(t, name, err, test.want)
+		wantPrivate(t, err, r.Item.Item)
 	}
 
 	if got, err := w.Get(t.Context(), rec.Ref); err != nil || !got.RedactedAt.IsZero() {
@@ -413,11 +414,17 @@ func storeRedacted(t *testing.T, w *world) {
 		t.Errorf("read after the redaction = %+v, %v, want the time %s", got, err, redactedAt())
 	}
 
+	_, err = w.RedactItem(t.Context(), w.redaction(t, rec), nil, redactEntry(rec), w.acme.Fence())
+	wantErr(t, "repeat redaction", err, history.ErrRedacted)
+	wantPrivate(t, err, rec.Ref.Item().Item)
+
 	_, err = w.Commit(t.Context(), rec.Ref, storedAs("tar-b"), w.acme.Fence())
 	wantErr(t, "commit", err, history.ErrRedacted)
+	wantPrivate(t, err, rec.Ref.Item().Item)
 
 	got, err = w.Reserve(t.Context(), w.reserve(t), w.acme.Fence())
 	wantErr(t, "reserve", err, history.ErrRedacted)
+	wantPrivate(t, err, rec.Ref.Item().Item)
 
 	if got.Ref != rec.Ref || got.RedactedAt.IsZero() {
 		t.Errorf("reserve of a redacted file set answers %+v, want its record", got)

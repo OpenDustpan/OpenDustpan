@@ -217,6 +217,8 @@ func (s storeSessions) signIn() *apiserver.SignIn {
 		Service:             s.service,
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),
+		StateSealer:         testStateSealer(),
+		OnExchangeLimit:     nil,
 		ChallengeSealer:     nil,
 		Switch:              nil,
 		DevCode:             nil,
@@ -231,8 +233,9 @@ func (s storeSessions) signIn() *apiserver.SignIn {
 		PasswordLimiter:     nil,
 		Passkeys:            nil,
 		PasskeySignIn:       nil,
-		PasskeyBeginLimiter: nil,
-		PasskeyLimiter:      nil,
+		PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
+		PasskeyLimiter: nil,
+		SecondFactor:   nil, MFA: nil,
 	}
 }
 

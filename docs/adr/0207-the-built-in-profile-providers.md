@@ -4,6 +4,7 @@ Status: accepted · 2026-10-18 · part of ADR 200
 
 Changed by:
 
+- ADR 465 changes decision 1: one more adapter, `login/opendustpan`.
 - ADR 273 changes decision 7: the attachment authority needs
   unit:read-outputs.
 - ADR 286 changes: the words catalog and promotion become self-service and

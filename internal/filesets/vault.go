@@ -210,7 +210,7 @@ func (v *Vault) Redact(
 
 	stored, err := v.cfg.Store.RedactItem(ctx, r, targets, e, f)
 	if err != nil {
-		return stored, fmt.Errorf("redact file set %s: %w", ref.Digest, err)
+		return stored, fmt.Errorf("redact file set: %w", err)
 	}
 
 	return stored, nil
@@ -276,6 +276,7 @@ func (v *Vault) namespaceOf(ctx context.Context, ref Ref, f namespace.Fence) (na
 type tarAt struct {
 	view *blob.Scoped
 	key  blob.Key
+	hash string
 }
 
 func (v *Vault) at(ns namespace.ID, ref Ref, attempt string) (tarAt, error) {
@@ -294,13 +295,13 @@ func (v *Vault) at(ns namespace.ID, ref Ref, attempt string) (tarAt, error) {
 		return tarAt{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
-	return tarAt{view: view, key: key}, nil
+	return tarAt{view: view, key: key, hash: ref.Item().Item}, nil
 }
 
 // refuse records an out-of-scope refusal of the view, and returns err without
 // the blob key in its text.
 func (v *Vault) refuse(ctx context.Context, ns namespace.ID, op string, at tarAt, err error) error {
-	err = hideKey(err, at.key)
+	err = hideDigest(err, at.hash)
 	if !errors.Is(err, blob.ErrOutOfScope) {
 		return err
 	}
@@ -312,25 +313,24 @@ func (v *Vault) refuse(ctx context.Context, ns namespace.ID, op string, at tarAt
 
 // keyless is an error whose text does not hold a blob key.
 type keyless struct {
-	err  error
-	text string
+	err error
 }
 
-func (e *keyless) Error() string { return e.text }
+func (e *keyless) Error() string { return "file set storage error" }
 
 func (e *keyless) Unwrap() error { return e.err }
 
-// Redacted marks the error as a redaction, so the log of a 500 names the error
-// that it wraps.
+// Redacted marks the error as a redaction, so the log of a 500 can name the
+// type of the wrapped error without printing its text.
 func (e *keyless) Redacted() {}
 
-// hideKey replaces key in the text of err. A blob store can put the key there.
-func hideKey(err error, key blob.Key) error {
-	if err == nil || !strings.Contains(err.Error(), key.String()) {
+// hideDigest checks the hex part, shared by the digest, the item ID and the
+// blob key. Keep the error class without printing any part of the key.
+func hideDigest(err error, hash string) error {
+	if err == nil || !strings.Contains(err.Error(), hash) {
 		return err
 	}
-
-	return &keyless{err: err, text: strings.ReplaceAll(err.Error(), key.String(), "<key>")}
+	return &keyless{err: err}
 }
 
 // writeTar seals and stores the tar file of the reserved record rec, and
@@ -447,10 +447,10 @@ func (v *Vault) openTar(ctx context.Context, ns namespace.ID, rec *Record) (io.R
 
 	plain, err := v.cfg.Items.OpenContent(ctx, item, tarBinding(at.key), sealed)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("open file set: %w", err), sealed.Close())
+		return nil, hideDigest(errors.Join(fmt.Errorf("open file set: %w", err), sealed.Close()), at.hash)
 	}
 
-	return &tarReader{ReadCloser: plain, sealed: sealed}, nil
+	return &tarReader{plain: plain, sealed: sealed, hash: at.hash}, nil
 }
 
 func (v *Vault) sealManifest(ctx context.Context, ref Ref, manifest []byte) ([]byte, error) {
@@ -534,12 +534,18 @@ func (c *counter) Write(p []byte) (int, error) {
 
 // tarReader closes the opened stream and the blob below it.
 type tarReader struct {
-	io.ReadCloser
-
+	plain  io.ReadCloser
 	sealed io.Closer
+	hash   string
+}
+
+// Read also hides a key in an error that arrives after Get succeeded.
+func (r *tarReader) Read(p []byte) (int, error) {
+	n, err := r.plain.Read(p)
+	return n, hideDigest(err, r.hash)
 }
 
 // Close clears the key of the stream and closes the blob.
 func (r *tarReader) Close() error {
-	return errors.Join(r.ReadCloser.Close(), r.sealed.Close())
+	return hideDigest(errors.Join(r.plain.Close(), r.sealed.Close()), r.hash)
 }

@@ -722,6 +722,11 @@ func (t *jobTx) AppendAudit(ctx context.Context, entries []audit.Entry) error {
 	return nil
 }
 
+// FinishCompletion implements jobstore.Tx.
+func (t *jobTx) FinishCompletion(ctx context.Context, result any) error {
+	return finishCompletion(ctx, t.q, result)
+}
+
 // InsertPlan implements jobstore.Tx.
 func (t *jobTx) InsertPlan(ctx context.Context, ns namespace.Name, r jobstore.PlanRow) error {
 	err := t.q.InsertJobPlan(ctx, db.InsertJobPlanParams{

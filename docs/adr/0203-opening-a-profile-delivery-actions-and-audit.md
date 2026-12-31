@@ -4,6 +4,9 @@ Status: accepted · 2026-10-18 · part of ADR 200 · decision 12 amended by ADR 
 
 Changed by:
 
+- ADR 465 changes decision 2: an open that must leave out `login/opendustpan` still gives the other values.
+- ADR 465 changes decision 4: the check of the attachment authority for `login/opendustpan`.
+- ADR 465 changes decision 5: a change that brings in `login/opendustpan` needs the act-as right.
 - ADR 210 changes decision 12: a keyed hash in the replay record, refusal of
   an unsupported key.
 - ADR 222 changes decision 5: the open rule becomes a gate.
@@ -17,6 +20,7 @@ Changed by:
 - ADR 392 changes decision 3: the cap of 100 sessions that did not end, for a principal and for a job, no longer applies. A rate limit on opens for each principal replaces it.
 - ADR 413 extends decision 6: the server exports a static secret only to an open with the access of the secret.
 - ADR 451 changes decision 4: an open through a job session is a job open, as an open with a job token is.
+- ADR 484 changes decision 4: a profile open through a proxy session is a job open.
 .
 ## Context
 

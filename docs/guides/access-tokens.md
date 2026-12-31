@@ -31,6 +31,9 @@ sets.
 A token of one kind cannot be used on a route for the other kind. The answer is
 `400` with the code `token.wrong-kind`.
 
+For [job approvals](approval-rules.md#let-a-machine-approve), the server treats both kinds of token as a machine.
+A requirement must name the principal by its ID in `machineIds`.
+
 ## Make a personal token
 
 A person makes a personal token for itself. With the installation setting
@@ -38,8 +41,7 @@ A person makes a personal token for itself. With the installation setting
 cannot make another token. The answer is `403` with the code
 `mfa.fresh-step-required`. The setting is off by default. With it off, the
 server asks for no fresh sign-in, and an access token that holds the grant may
-approve a `destroy` and make a setting weaker (see "The setting freshAuthEnabled"
-in [approval rules](approval-rules.md)).
+make a setting weaker.
 
 A break-glass account cannot make a token. The answer is `403` with the code
 `break-glass.no-access-token`: see

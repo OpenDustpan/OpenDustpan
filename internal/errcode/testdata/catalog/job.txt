@@ -15,6 +15,7 @@ job.no-resource-claim
 job.no-source
 job.not-awaiting-approval
 job.not-found
+job.person-needed
 job.plan-changed
 job.plan-not-available
 job.plan-redacted

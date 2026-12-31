@@ -86,6 +86,7 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 					Skipped:    false,
 					BrokenBy:   "",
 					Message:    "",
+					Note:       "",
 				},
 				{
 					Final:      false,
@@ -100,6 +101,7 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 					Skipped:    false,
 					BrokenBy:   "audit-7",
 					Message:    "cost goes up by 150",
+					Note:       "The gate did not check the plan.",
 				},
 			},
 			Cause:  "",
@@ -114,7 +116,7 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 					GroupIDs:   nil,
 					Users:      nil,
 					UnitOwners: true,
-					UserIDs:    nil,
+					UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 				},
 				Count:            2,
 				AuthorMayApprove: false,
@@ -179,6 +181,7 @@ func accessRecord(t *testing.T, ns namespace.Name, subject string, limit gate.Po
 			Skipped:    false,
 			BrokenBy:   "",
 			Message:    "",
+			Note:       "",
 		},
 	}
 	r.Requirements = nil

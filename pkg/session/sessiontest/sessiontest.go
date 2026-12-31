@@ -20,9 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -53,6 +55,8 @@ func Run(t *testing.T, newStore Factory) {
 		name string
 	}{
 		{name: "session round trip", test: testRoundTrip},
+		{name: "restore during the provider exchange", test: testRestoreDuringExchange},
+		{name: "a lost key rolls back the session", test: testLostSessionKey},
 		{name: "a session carries the session generation of its principal", test: testGenerationRules},
 		{name: "a session keeps the reason of its sign-in", test: testSignInReason},
 		{name: "a session that fails validation is ErrInvalid", test: testInvalidSession},
@@ -86,15 +90,8 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a touch leaves an idle or expired session as it is", test: testTouchKeepsInactiveSession},
 		{name: "the lookup answers the activity and the break-glass flag of the owner", test: testOwnerActivity},
 		{name: "the lookup answers the policies of the moment", test: testLookupAnswersPolicies},
-		{name: "a sign-in request works once", test: testRequestOnce},
-		{name: "a sign-in request keeps its max_age", test: testRequestMaxAge},
 		{name: "the fresh-authentication window keeps the default until it is set", test: testPolicyFreshAuth},
 		{name: "a provider ID keeps the issuer of its first binding", test: testBindProvider},
-		{name: "an expired sign-in request is gone", test: testRequestExpired},
-		{name: "a sign-in request that fails validation is ErrInvalid", test: testInvalidRequest},
-		{name: "a duplicate state digest is ErrAlreadyExists", test: testDuplicateRequest},
-		{name: "prune deletes the expired sign-in requests only", test: testPruneRequests},
-		{name: "concurrent takes of one sign-in request: one wins", test: testConcurrentTakes},
 		{name: "the session policy starts at the defaults and keeps a change", test: testPolicy},
 		{name: "concurrent session policy updates: each sees the one before", test: testConcurrentPolicyUpdates},
 	}
@@ -247,6 +244,49 @@ func equalSession(t *testing.T, got, want session.Session) {
 	if !same {
 		t.Fatalf("session = %+v, want %+v", got, want)
 	}
+}
+
+// testLostSessionKey has no pending record for the completion. Finishing
+// the request must roll back even a successfully inserted session.
+func testLostSessionKey(t *testing.T, s Store) {
+	t.Helper()
+
+	const noContent = 204
+
+	mustPerson(t, s, "prn-1")
+	ss := newSession("ses-1", "prn-1", at(1))
+	ref := idempotency.Ref{Principal: ss.PrincipalID, Method: "POST", Path: "/sign-in", Key: "attempt"}
+	c := idempotency.NewCompletion(ref, "lost", func(result any) (idempotency.Answer, error) {
+		if result != ss.ID {
+			t.Errorf("completion received %T instead of the session ID", result)
+		}
+
+		return idempotency.Answer{Status: noContent, Headers: nil, Body: nil}, nil
+	})
+
+	ctx := idempotency.WithCompletion(t.Context(), c)
+	_, err := s.CreateSession(ctx, ss, digest(1), entry(ss.ID, ss.CreatedAt))
+	if !errors.Is(err, idempotency.ErrLost) || c.Stored() {
+		t.Fatalf("CreateSession with a lost key: %v, stored %t", err, c.Stored())
+	}
+
+	wantNoSession(t, s, "lost key", ss.ID)
+	mustSession(t, s, ss, digest(1))
+}
+
+// testRestoreDuringExchange models a callback that opened before the swap.
+// Its authenticated version is absent when the session write takes the lock.
+func testRestoreDuringExchange(t *testing.T, s Store) {
+	t.Helper()
+	mustPerson(t, s, "prn-1")
+	ss := newSession("ses-1", "prn-1", at(1))
+	ctx := signinpath.WithRequestKey(t.Context(), session.KeyIDPrefix+"abcdefghijklmnopqrst")
+	_, err := s.CreateSession(ctx, ss, digest(1), entry(ss.ID, ss.CreatedAt))
+	if !errors.Is(err, session.ErrRequestBinding) {
+		t.Fatalf("session from an old request: %v, want a binding refusal", err)
+	}
+	wantNoSession(t, s, "removed version", ss.ID)
+	mustSession(t, s, ss, digest(1))
 }
 
 func testRoundTrip(t *testing.T, s Store) {
@@ -916,90 +956,6 @@ func mustOldToken(t *testing.T, s Store, principalID string, created time.Time) 
 	return d
 }
 
-// newRequest returns a sign-in request made at created, that expires after
-// session.RequestLifetime.
-func newRequest(created time.Time) session.Request {
-	return session.Request{
-		CreatedAt:  created,
-		ExpiresAt:  created.Add(session.RequestLifetime),
-		Provider:   "corp-idp",
-		Nonce:      "n-0S6_WzA2Mj-rG7k3QpL",
-		Verifier:   "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-		ReturnPath: "/tokens?new=1",
-		MaxAge:     0,
-		HasMaxAge:  false,
-	}
-}
-
-func equalRequest(t *testing.T, got, want session.Request) {
-	t.Helper()
-
-	same := got.CreatedAt.Equal(want.CreatedAt) && got.ExpiresAt.Equal(want.ExpiresAt) &&
-		got.Provider == want.Provider && got.Nonce == want.Nonce && got.Verifier == want.Verifier &&
-		got.ReturnPath == want.ReturnPath && got.MaxAge == want.MaxAge && got.HasMaxAge == want.HasMaxAge
-	if !same {
-		t.Fatalf("request = %+v, want %+v", got, want)
-	}
-}
-
-func testRequestOnce(t *testing.T, s Store) {
-	t.Helper()
-
-	ctx := t.Context()
-	r := newRequest(at(5))
-
-	if err := s.CreateRequest(ctx, r, digest(1)); err != nil {
-		t.Fatalf("create request: %v", err)
-	}
-
-	got, err := s.TakeRequest(ctx, digest(1), at(6))
-	if err != nil {
-		t.Fatalf("take: %v", err)
-	}
-
-	equalRequest(t, got, r)
-
-	_, err = s.TakeRequest(ctx, digest(1), at(6))
-	wantErr(t, "second take", err, session.ErrNotFound)
-
-	_, err = s.TakeRequest(ctx, digest(2), at(6))
-	wantErr(t, "take of an unknown state", err, session.ErrNotFound)
-}
-
-func testRequestMaxAge(t *testing.T, s Store) {
-	t.Helper()
-
-	ctx := t.Context()
-
-	for i, c := range []struct {
-		maxAge time.Duration
-		has    bool
-	}{
-		{maxAge: 0, has: true},
-		{maxAge: 5 * time.Minute, has: true},
-		{maxAge: 0, has: false},
-	} {
-		r := newRequest(at(5))
-		r.MaxAge, r.HasMaxAge = c.maxAge, c.has
-
-		if err := s.CreateRequest(ctx, r, digest(10+i)); err != nil {
-			t.Fatalf("create request with max_age %s (%t): %v", c.maxAge, c.has, err)
-		}
-
-		got, err := s.TakeRequest(ctx, digest(10+i), at(6))
-		if err != nil {
-			t.Fatalf("take: %v", err)
-		}
-
-		equalRequest(t, got, r)
-	}
-
-	r := newRequest(at(5))
-	r.MaxAge = time.Minute
-
-	wantErr(t, "a max_age that the request did not send", s.CreateRequest(ctx, r, digest(20)), session.ErrInvalid)
-}
-
 func testPolicyFreshAuth(t *testing.T, s Store) {
 	t.Helper()
 
@@ -1075,131 +1031,6 @@ func testBindProvider(t *testing.T, s Store) {
 
 	if got := bind("partner", "https://other.example", at(7)); got != "https://other.example" {
 		t.Fatalf("binding of another provider ID = %q, want its own issuer", got)
-	}
-}
-
-func testRequestExpired(t *testing.T, s Store) {
-	t.Helper()
-
-	ctx := t.Context()
-	r := newRequest(at(5))
-
-	if err := s.CreateRequest(ctx, r, digest(1)); err != nil {
-		t.Fatalf("create request: %v", err)
-	}
-
-	_, err := s.TakeRequest(ctx, digest(1), r.ExpiresAt)
-	wantErr(t, "take at the expiry", err, session.ErrNotFound)
-
-	_, err = s.TakeRequest(ctx, digest(1), at(6))
-	wantErr(t, "take after a take of the expired request", err, session.ErrNotFound)
-}
-
-func testInvalidRequest(t *testing.T, s Store) {
-	t.Helper()
-
-	cases := map[string]func(r *session.Request){
-		"a provider that is not an identifier": func(r *session.Request) { r.Provider = "" },
-		"a short nonce":                        func(r *session.Request) { r.Nonce = "abc" },
-		"a nonce and no verifier":              func(r *session.Request) { r.Verifier = "" },
-		"a verifier and no nonce":              func(r *session.Request) { r.Nonce = "" },
-		"no proof and a hostile return path": func(r *session.Request) {
-			r.Nonce, r.Verifier, r.ReturnPath = "", "", "//evil.example/"
-		},
-		"a short verifier":               func(r *session.Request) { r.Verifier = "short" },
-		"a verifier with a space":        func(r *session.Request) { r.Verifier = strings.Repeat("a", 42) + " " },
-		"a return path to another host":  func(r *session.Request) { r.ReturnPath = "//evil.example/" },
-		"an absolute return URL":         func(r *session.Request) { r.ReturnPath = "https://evil.example/" },
-		"a return path with a backslash": func(r *session.Request) { r.ReturnPath = "/\\evil.example" },
-		"an expiry at the creation":      func(r *session.Request) { r.ExpiresAt = r.CreatedAt },
-	}
-
-	for name, change := range cases {
-		r := newRequest(at(5))
-		change(&r)
-
-		wantErr(t, "create with "+name, s.CreateRequest(t.Context(), r, digest(1)), session.ErrInvalid)
-	}
-
-	_, err := s.TakeRequest(t.Context(), digest(1), at(6))
-	wantErr(t, "take after refused creates", err, session.ErrNotFound)
-}
-
-func testDuplicateRequest(t *testing.T, s Store) {
-	t.Helper()
-
-	ctx := t.Context()
-
-	if err := s.CreateRequest(ctx, newRequest(at(5)), digest(1)); err != nil {
-		t.Fatalf("create request: %v", err)
-	}
-
-	wantErr(t, "duplicate state digest", s.CreateRequest(ctx, newRequest(at(6)), digest(1)), session.ErrAlreadyExists)
-}
-
-func testPruneRequests(t *testing.T, s Store) {
-	t.Helper()
-
-	ctx := t.Context()
-
-	for i, created := range []time.Time{at(0), at(1), at(20)} {
-		if err := s.CreateRequest(ctx, newRequest(created), digest(i)); err != nil {
-			t.Fatalf("create request %d: %v", i, err)
-		}
-	}
-
-	// At minute 11, the requests of minutes 0 and 1 expired.
-	n, err := s.PruneRequests(ctx, at(11))
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-
-	if n != 2 {
-		t.Fatalf("prune deleted %d requests, want 2", n)
-	}
-
-	if _, err := s.TakeRequest(ctx, digest(2), at(21)); err != nil {
-		t.Fatalf("take of the request that did not expire: %v", err)
-	}
-}
-
-func testConcurrentTakes(t *testing.T, s Store) {
-	t.Helper()
-
-	ctx := t.Context()
-
-	if err := s.CreateRequest(ctx, newRequest(at(5)), digest(1)); err != nil {
-		t.Fatalf("create request: %v", err)
-	}
-
-	const takers = 4
-
-	errs := make([]error, takers)
-
-	var wg sync.WaitGroup
-
-	for i := range takers {
-		wg.Go(func() {
-			_, errs[i] = s.TakeRequest(ctx, digest(1), at(6))
-		})
-	}
-
-	wg.Wait()
-
-	won := 0
-
-	for i, err := range errs {
-		switch {
-		case err == nil:
-			won++
-		case errors.Is(err, session.ErrNotFound):
-		default:
-			t.Fatalf("take %d: %v", i, err)
-		}
-	}
-
-	if won != 1 {
-		t.Fatalf("%d takes won, want exactly 1", won)
 	}
 }
 

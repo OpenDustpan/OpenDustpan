@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -194,7 +195,6 @@ func TestPlanGatesRefuseHostileJobs(t *testing.T) {
 		"deleted starter":          func(j *job.Job) { j.StartedByID = "prn-gone" },
 		"same subject, other ID":   func(j *job.Job) { j.StartedByID = "" },
 		"unknown source":           func(j *job.Job) { j.Source = "root" },
-		"trigger":                  func(j *job.Job) { j.Source = job.SourceTrigger },
 		"apply with no plan phase": func(j *job.Job) { j.Phases[0].Kind = job.PhaseApply },
 		"operation with no apply":  func(j *job.Job) { j.Spec.Operation = job.OperationPlan },
 		"unknown operation":        func(j *job.Job) { j.Spec.Operation = "wipe" },
@@ -316,6 +316,23 @@ func TestPlanGatesDisabledStarter(t *testing.T) {
 	}
 }
 
+// TestJobsAPIReadsTheDecisionRecords proves that the jobs API of a server that
+// keeps gates gets the reader of the decision records.
+func TestJobsAPIReadsTheDecisionRecords(t *testing.T) {
+	t.Parallel()
+
+	env := artifactWiring(t)
+
+	var config jobsapi.Config
+	if err := addOptionalPorts(&config, env.svc, env.cfg); err != nil {
+		t.Fatalf("addOptionalPorts: %v", err)
+	}
+
+	if config.Decisions == nil {
+		t.Fatal("the jobs API names no gate of a plan decision")
+	}
+}
+
 // TestPlanGatesFactsOfTheJob proves that each source and each operation of a job
 // reaches the gates as its own value. A wrong value lets a gate on it pass.
 func TestPlanGatesFactsOfTheJob(t *testing.T) {
@@ -323,7 +340,7 @@ func TestPlanGatesFactsOfTheJob(t *testing.T) {
 
 	for source, want := range map[job.SourceKind]gate.SourceKind{
 		job.SourceAPI: "api", job.SourceAgent: "agent", job.SourceForge: "forge",
-		job.SourceSelfService: "self-service", job.SourceSchedule: "schedule",
+		job.SourceSelfService: "self-service", job.SourceSchedule: "schedule", job.SourceTrigger: "trigger",
 	} {
 		j := plannedJob(t)
 		j.Source = source

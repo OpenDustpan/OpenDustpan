@@ -400,10 +400,12 @@ type devStripCase struct {
 
 // approverWant is the want approvers of a gate object after the strip.
 type approverWant struct {
-	userIDs []string
-	users   []string
-	groups  []string
-	owners  bool
+	userIDs    []string
+	machines   []string
+	users      []string
+	groups     []string
+	owners     bool
+	humansOnly bool
 }
 
 const (
@@ -511,18 +513,15 @@ func devStripBaseCases() []devStripCase {
 			},
 		},
 		{
-			name: "a provider with the reserved ID, its issuer record and its sign-in requests",
+			name: "a provider with the reserved ID and its issuer record",
 			add: func(t *testing.T, e *devExport) *devExport {
 				t.Helper()
 
 				out := e.with(t, "sign_in_providers", DevProviderRow("dev"), DevProviderRow("google"))
-				out = out.with(t, "oidc_providers", DevIssuerRow("dev"), DevIssuerRow("DEV"), DevIssuerRow("google"))
 
-				return out.with(t, "sign_in_requests",
-					DevSignInRequestRow("req-1", "dev"), DevSignInRequestRow("req-2", "Dev"),
-					DevSignInRequestRow("req-3", "google"))
+				return out.with(t, "oidc_providers", DevIssuerRow("dev"), DevIssuerRow("DEV"), DevIssuerRow("google"))
 			},
-			classes: map[backup.DevRemovalClass]int64{backup.RemovedProviders: 3, backup.RemovedSignInRequests: 2},
+			classes: map[backup.DevRemovalClass]int64{backup.RemovedProviders: 3},
 		},
 		{
 			name: "a session of the reserved provider for a person who is not a dev person",
@@ -899,24 +898,37 @@ func RunDevStripUserIDsLockstep(t *testing.T, newStore DevDataFactory) {
 	})
 
 	for _, tc := range []struct {
-		name, body string
-		users, ids []string
-		replaced   bool
+		name, body           string
+		users, ids, machines []string
+		replaced, humansOnly bool
 	}{
 		{
 			name:  "nil IDs",
 			body:  `{"approvers":{"users":["alice","dev:admin"],"userIds":null},"count":1}`,
-			users: []string{"alice"}, ids: nil, replaced: false,
+			users: []string{"alice"}, ids: nil, machines: nil, replaced: false, humansOnly: false,
 		},
 		{
 			name:  "dev subject at index 1 removes ID at index 1",
 			body:  `{"approvers":{"users":["alice","dev:admin","bob"],"userIds":["a","d","b"]},"count":1}`,
-			users: []string{"alice", "bob"}, ids: []string{"a", "b"}, replaced: false,
+			users: []string{"alice", "bob"}, ids: []string{"a", "b"}, machines: nil, replaced: false, humansOnly: false,
 		},
 		{
 			name:  "no ID for the placeholder",
 			body:  `{"approvers":{"users":["dev:admin"],"userIds":["d"]},"count":1}`,
-			users: []string{"!no-approver"}, ids: nil, replaced: true,
+			users: []string{"!no-approver"}, ids: nil, machines: nil, replaced: true, humansOnly: false,
+		},
+		{
+			name: "a machine stays the only approver",
+			body: `{"approvers":{"users":["dev:admin"],"userIds":["d"],` +
+				`"machineIds":["prn-bot"]},"count":1}`,
+			users: []string{}, ids: []string{}, machines: []string{"prn-bot"}, replaced: false, humansOnly: false,
+		},
+		{
+			name: "a human approval stays required after the dev user is removed",
+			body: `{"approvers":{"users":["dev:admin","alice"],"userIds":["d","a"],` +
+				`"machineIds":["prn-bot"],"humansOnly":true},"count":1}`,
+			users: []string{"alice"}, ids: []string{"a"}, machines: []string{"prn-bot"},
+			replaced: false, humansOnly: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -937,7 +949,10 @@ func RunDevStripUserIDsLockstep(t *testing.T, newStore DevDataFactory) {
 					{Kind: kindRule, Scope: "installation", ID: "rule-a", Replaced: tc.replaced},
 				},
 				bodies: map[string]approverWant{
-					"rule-a": {users: tc.users, userIDs: tc.ids, groups: nil, owners: false},
+					"rule-a": {
+						users: tc.users, userIDs: tc.ids, machines: tc.machines,
+						groups: nil, owners: false, humansOnly: tc.humansOnly,
+					},
 				},
 			})
 		})
@@ -1105,7 +1120,9 @@ func assertAgentRowsGone(t *testing.T, dst DevDataStore, agentID string) {
 
 // approversOf is the approvers member of a stored body.
 type approversOf struct {
+	HumansOnly bool     `json:"humansOnly"`
 	UserIDs    []string `json:"userIds"`
+	MachineIDs []string `json:"machineIds"`
 	Groups     []string `json:"groups"`
 	Users      []string `json:"users"`
 	UnitOwners bool     `json:"unitOwners"`
@@ -1148,9 +1165,9 @@ func checkAfterBodies(t *testing.T, tc devStripCase, rows []map[string]any) {
 
 		if !reflect.DeepEqual(doc.Approvers.UserIDs, want.userIDs) ||
 			!slices.Equal(doc.Approvers.Users, want.users) || !slices.Equal(doc.Approvers.Groups, want.groups) ||
+			!slices.Equal(doc.Approvers.MachineIDs, want.machines) || doc.Approvers.HumansOnly != want.humansOnly ||
 			doc.Approvers.UnitOwners != want.owners || doc.Count != 1 {
-			t.Fatalf("%s: body of %q = %s, want users %v IDs %v groups %v owners %v",
-				tc.name, id, body, want.users, want.userIDs, want.groups, want.owners)
+			t.Fatalf("%s: body of %q = %s, want approvers %+v and count 1", tc.name, id, body, want)
 		}
 	}
 }
@@ -1374,11 +1391,6 @@ func devSwapCases() []struct {
 
 			return e.with(t, "sign_in_providers", DevProviderRow("dev"))
 		}},
-		{name: "a sign-in request of the reserved provider", add: func(t *testing.T, e *devExport) *devExport {
-			t.Helper()
-
-			return e.with(t, "sign_in_requests", DevSignInRequestRow("req-1", "dev"))
-		}},
 		{name: "a grant whose text subject names a dev principal", add: func(t *testing.T, e *devExport) *devExport {
 			t.Helper()
 
@@ -1429,6 +1441,10 @@ func hostileApproverBodies() map[string]string {
 		"the Kelvin sign in a key":           `{"approvers":{"users":["alice"],"\u212aey":1,"unitOwners":false,"unitOwner\u017f":true},"count":1}`,
 		"user IDs twice":                     `{"approvers":{"users":["alice"],"userIds":["a"],"userIds":["b"]}}`,
 		"user IDs in another case":           `{"approvers":{"users":["alice"],"userIDs":["a"]}}`,
+		"a machine list in another case":     `{"approvers":{"users":["alice"],"machineIDs":["prn-bot"]}}`,
+		"humans only in another case":        `{"approvers":{"users":["dev:admin"],"HumansOnly":true}}`,
+		"humans only twice":                  `{"approvers":{"users":["dev:admin"],"humansOnly":true,"humansOnly":false}}`,
+		"invalid machine IDs":                `{"approvers":{"users":["dev:admin"],"machineIds":true}}`,
 		"invalid user IDs":                   `{"approvers":{"users":["alice"],"userIds":true}}`,
 		"users twice":                        `{"approvers":{"users":["alice"],"users":["dev:admin"]},"count":1}`,
 		"users twice in other cases":         `{"approvers":{"users":["alice"],"USERS":["dev:admin"]},"count":1}`,

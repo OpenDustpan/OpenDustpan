@@ -34,6 +34,7 @@ func TestNewSignInStateNeedsTheRebind(t *testing.T) {
 
 	cfg := new(SignIn)
 	cfg.Sessions, cfg.Service, cfg.Sealer = sessions, new(signinsvc.Service), new(countingSealer)
+	cfg.StateSealer = new(stubStateSealer)
 	cfg.Admin = new(session.ProviderAdmin)
 
 	_, err = newSignInState(cfg, installation.KindProduction)

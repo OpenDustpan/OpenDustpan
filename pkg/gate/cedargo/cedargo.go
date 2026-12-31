@@ -169,7 +169,7 @@ func (e *Engine) Evaluate(ctx context.Context, set gate.PolicySet, requests []ga
 			return nil, fmt.Errorf("evaluate policies: %w", err)
 		}
 
-		answer, err := cs.answer(&requests[i])
+		answer, err := cs.answer(ctx, &requests[i])
 		if err != nil {
 			return nil, err
 		}
@@ -183,15 +183,17 @@ func (e *Engine) Evaluate(ctx context.Context, set gate.PolicySet, requests []ga
 // compiledSet is the Cedar policy set of a gate.PolicySet.
 type compiledSet struct {
 	stateIndependent []gate.PolicyID
-	policies         *cedar.PolicySet
-	byID             map[cedar.PolicyID]gate.PolicyID
+	// unknowable holds each gate that reads facts which the server may not know.
+	unknowable map[gate.PolicyID]*compiled
+	policies   *cedar.PolicySet
+	byID       map[cedar.PolicyID]gate.PolicyID
 	// refused holds the policies that the engine refuses. They are a
 	// diagnostic of each answer.
 	refused []gate.Diagnostic
 }
 
 // answer evaluates r against the set.
-func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
+func (cs *compiledSet) answer(ctx context.Context, r *gate.Request) (gate.Answer, error) {
 	creq, entities, err := toCedar(r)
 	if err != nil {
 		return gate.Answer{}, err
@@ -201,7 +203,7 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 
 	answer := gate.Answer{
 		RequestID: r.ID, Matched: nil, Diagnostics: slices.Clone(cs.refused),
-		StateIndependent: slices.Clone(cs.stateIndependent),
+		StateIndependent: slices.Clone(cs.stateIndependent), Unchecked: nil,
 	}
 
 	for _, reason := range diag.Reasons {
@@ -217,6 +219,10 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 		)
 	}
 
+	if answer.Unchecked, err = cs.uncheckedOf(ctx, &answer, &creq, entities); err != nil {
+		return gate.Answer{}, err
+	}
+
 	sortAnswer(&answer)
 
 	return answer, nil
@@ -228,6 +234,7 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 func (e *Engine) compileSet(ts *typedSchema, set gate.PolicySet) (*compiledSet, error) {
 	cs := &compiledSet{
 		stateIndependent: nil,
+		unknowable:       map[gate.PolicyID]*compiled{},
 		policies:         cedar.NewPolicySet(),
 		byID:             make(map[cedar.PolicyID]gate.PolicyID, len(set.Policies)),
 		refused:          nil,
@@ -256,6 +263,11 @@ func (e *Engine) compileSet(ts *typedSchema, set gate.PolicySet) (*compiledSet, 
 		if c.stateIndependent {
 			cs.stateIndependent = append(cs.stateIndependent, p.ID)
 		}
+
+		if len(c.unknowable) > 0 {
+			cs.unknowable[p.ID] = c
+		}
+
 		cs.policies.Add(id, c.policy)
 	}
 

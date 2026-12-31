@@ -34,7 +34,9 @@ func tokenFreshGuardOf(cfg *settings) (freshstep.Guard, error) {
 		return freshstep.Guard{}, err
 	}
 
-	return freshstep.NewGuard(freshPolicyOf(cfg), tokenFreshCheck(policies, cfg.now, cfg.logger))
+	return freshstep.NewGuard(freshPolicyOf(cfg), tokenFreshCheck(
+		policies, func() *sessionauth.Checker { return cfg.sessionCookies }, cfg.now, cfg.logger,
+	))
 }
 
 // gateFreshGuardOf returns the fresh step guard of the gate configuration
@@ -45,7 +47,11 @@ func gateFreshGuardOf(cfg *settings) (freshstep.Guard, error) {
 		return freshstep.Guard{}, err
 	}
 
-	return freshstep.NewGuard(freshPolicyOf(cfg), gateFreshCheck(tokenFreshCheck(policies, cfg.now, cfg.logger)))
+	// Keep the age check independent of the request's step rule. gateFreshCheck
+	// requires that rule as a separate check even for a recent sign-in.
+	recent := tokenFreshCheck(policies, func() *sessionauth.Checker { return nil }, cfg.now, cfg.logger)
+
+	return freshstep.NewGuard(freshPolicyOf(cfg), gateFreshCheck(recent))
 }
 
 // gateFreshCheck returns the check of a fresh step for a change of the gate

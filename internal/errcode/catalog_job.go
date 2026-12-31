@@ -72,6 +72,8 @@ const (
 	JobSourceUnavailable = "job.source-unavailable"
 	// JobUnsupported means that the server cannot run this kind of job.
 	JobUnsupported = "job.unsupported"
+	// JobPersonNeeded means that only a person can make the request.
+	JobPersonNeeded = "job.person-needed"
 	// JobWrongState means that the state of the job does not allow the request.
 	JobWrongState = "job.wrong-state"
 )
@@ -111,6 +113,7 @@ func jobSpecs() []Spec {
 		{JobSourceLimit, "too many starts asked the Git host and made no job"},
 		{JobSourceUnavailable, "the server could not get the commit of the ref or start the fetch of the code"},
 		{JobUnsupported, "the server cannot run this kind of job"},
+		{JobPersonNeeded, "only a person can make the request"},
 		{JobWrongState, "the state of the job does not allow the request"},
 	}
 

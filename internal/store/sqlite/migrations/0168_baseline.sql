@@ -584,16 +584,6 @@ CREATE TABLE sessions (
     user_agent      TEXT    NOT NULL DEFAULT ''
 , generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0)) STRICT;
 
-CREATE TABLE sign_in_requests (
-    digest        TEXT    NOT NULL PRIMARY KEY,
-    provider      TEXT    NOT NULL,
-    nonce         TEXT    NOT NULL,
-    verifier      TEXT    NOT NULL,
-    return_path   TEXT    NOT NULL,
-    created_at_ms INTEGER NOT NULL,
-    expires_at_ms INTEGER NOT NULL
-, max_age_ms INTEGER) STRICT;
-
 CREATE TABLE session_policy (
     id            INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
     idle_ms       INTEGER NOT NULL,
@@ -706,6 +696,7 @@ CREATE TABLE durable_operations (
         CHECK (state IN ('pending', 'running', 'succeeded', 'failed', 'canceled')),
     attempt             INTEGER NOT NULL,
     expiries            INTEGER NOT NULL DEFAULT 0,
+    living_expiries     INTEGER NOT NULL DEFAULT 0,
     deadline_releases   INTEGER NOT NULL DEFAULT 0,
     failures            INTEGER NOT NULL DEFAULT 0,
     last_error          TEXT    NOT NULL,
@@ -724,6 +715,16 @@ CREATE TABLE durable_operations (
     avoid_owners        TEXT    NOT NULL DEFAULT '[]'
         CHECK (json_valid(avoid_owners) AND json_type(avoid_owners) = 'array'),
     avoid_until_ms      INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+-- The expired claims that durable_operations.expiries counts, so that a later
+-- heartbeat of the owner can take one back.
+CREATE TABLE durable_expiries (
+    operation_id  TEXT    NOT NULL REFERENCES durable_operations (id) ON DELETE CASCADE,
+    claim_token   INTEGER NOT NULL,
+    owner         TEXT    NOT NULL,
+    expired_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (operation_id, claim_token)
 ) STRICT;
 
 CREATE TABLE durable_steps (
@@ -2621,8 +2622,6 @@ CREATE INDEX session_keys_open ON session_keys (created_at_ms DESC, id DESC) WHE
 CREATE UNIQUE INDEX sessions_digest ON sessions (digest);
 
 CREATE INDEX sessions_principal ON sessions (principal_id, created_at_ms DESC, id DESC);
-
-CREATE INDEX sign_in_requests_expiry ON sign_in_requests (expires_at_ms);
 
 CREATE INDEX blob_purges_age ON blob_purges (purged_at_ms, tool, unit_id);
 

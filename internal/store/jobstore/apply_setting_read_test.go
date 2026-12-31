@@ -38,7 +38,7 @@ func TestApplyReadsTheSettingOnlyForAnApproval(t *testing.T) {
 	approval := func(verdict job.Verdict) *job.Approval {
 		return &job.Approval{
 			Gate: "", For: nil, Subject: "ada", Agent: "", Verdict: verdict, Comment: "", Plan: nil,
-			At: now, Auth: job.ConfirmAuthMFA, AuthAt: now,
+			At: now, Auth: job.ConfirmAuthMFA, AuthAt: now, Credential: identity.CredentialSession, MachineID: "",
 		}
 	}
 

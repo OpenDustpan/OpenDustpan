@@ -74,7 +74,7 @@ func changedAuto(stored, next []OwnershipEntry) []int {
 // Another list of paths or of approvers is weaker in each direction. A glob that
 // covers fewer files drops the requirement for some changes, and the server does
 // not compute whether one list of globs covers another one. A new approver lets
-// one more person approve, and a removed approver no longer has a say.
+// one more person or machine approve, and a removed approver no longer has a say.
 func weakerOwnership(stored, next OwnershipRule) bool {
 	return enforced(stored) && !enforced(next) ||
 		next.Count < stored.Count ||
@@ -101,7 +101,8 @@ func sameApprovers(a, b Approvers) bool {
 	}
 
 	return identified(a) && identified(b) && a.UnitOwners == b.UnitOwners &&
-		sameSet(a.GroupIDs, b.GroupIDs) && sameSet(a.UserIDs, b.UserIDs)
+		sameSet(a.GroupIDs, b.GroupIDs) && sameSet(a.UserIDs, b.UserIDs) &&
+		sameSet(a.MachineIDs, b.MachineIDs) && a.HumansOnly == b.HumansOnly
 }
 
 // sameSet reports whether a and b hold the same values, in any order.

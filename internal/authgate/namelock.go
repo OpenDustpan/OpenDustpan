@@ -124,6 +124,15 @@ type NameLock struct {
 	Level       int
 }
 
+// PasswordCount names one failure count of a password sign-in.
+type PasswordCount struct {
+	// Name is the keyed digest of the name that the count counts, never the
+	// name.
+	Name string
+	// Source is the source prefix of the attempt.
+	Source string
+}
+
 // NameFailure is one failure that AddNameFailure adds: the count that it
 // names, the rule that applies to the count, and the records that the add
 // writes.

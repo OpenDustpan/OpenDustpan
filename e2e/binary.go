@@ -1062,13 +1062,18 @@ func waitForBackend(ctx context.Context, tb testing.TB, backendURL string, logs 
 	tb.Fatalf("server binary did not start in time\n%s", logs.String())
 }
 
-// binarySignInSetup starts the test provider of a binary env with the
-// console sign-in, and sets the sign-in of cfg. It returns nil, and leaves
-// cfg as it is, for an env with no sign-in.
-func binarySignInSetup(tb testing.TB, in envInput, proxy *recordingProxy, cfg *backendConfig) *signInSetup {
+// configureBinaryProxy sets the public URL and starts the test provider for
+// console sign-in. A passkey uses localhost in state links, so the proxy that
+// serves those links needs a certificate for that name.
+func configureBinaryProxy(tb testing.TB, in envInput, proxy *recordingProxy, cfg *backendConfig) *signInSetup {
 	tb.Helper()
 
 	if !in.signIn {
+		cfg.publicURL = binaryPublicURL(in, proxy)
+		if in.passkeys {
+			proxy.server.TLS = testServerTLS(tb, in, tls.NoClientCert)
+		}
+
 		return nil
 	}
 
@@ -1316,8 +1321,7 @@ func newBinaryEnv(ctx context.Context, in envInput) *Env {
 	cfg := binaryBackendConfig(in, bin, dbURL, setup, writeBackendCert(tb, in.dir))
 
 	reserved := reserveRecordingProxy(tb, in.rec, in.journalRefuser, in.journalCap)
-	signIn := binarySignInSetup(tb, in, reserved, &cfg)
-	cfg.publicURL = binaryPublicURL(in, reserved)
+	signIn := configureBinaryProxy(tb, in, reserved, &cfg)
 
 	handle, backendURL := startBinaryBackend(ctx, tb, cfg)
 
@@ -1391,19 +1395,34 @@ func newHABinaryEnv(ctx context.Context, in envInput, n int) *Env {
 		tb.Fatalf("E2E_INSTANCES above 1 needs PostgreSQL: SQLite holds one instance only")
 	}
 
+	dbProxy, _ := startDBProxy(ctx, tb, newPostgresSchema(ctx, tb, PostgresURL()))
+
+	return startHAWithProxies(ctx, in, n, dbProxy, nil)
+}
+
+// startHAWithProxies uses the common database proxy for every instance except
+// instance zero when first is set.
+func startHAWithProxies(ctx context.Context, in envInput, n int, dbProxy, first *DBProxy) *Env {
+	tb := in.tb
+	tb.Helper()
+
 	bin := serverBinary(ctx, tb, in.dir)
-	dbURL, dbProxy := binaryDatabase(ctx, tb, in.store, in.dir)
+	dbURL := dbProxy.URL()
 	setup := newBlobSetup(ctx, tb, in.dir)
 	cfg := binaryBackendConfig(in, bin, dbURL, setup, writeBackendCert(tb, in.dir))
 
 	cluster := registerHACluster(tb, cfg, n)
+	if first != nil {
+		cluster.instances[0].dbURL = first.URL()
+	}
+
 	proxy := reserveHAProxy(tb, in.rec, in.journalRefuser, in.journalCap, cluster)
 	reserved := &recordingProxy{server: proxy, target: &url.URL{}}
-	signIn := binarySignInSetup(tb, in, reserved, &cfg)
+	signIn := configureBinaryProxy(tb, in, reserved, &cfg)
 
 	// Every instance serves the public URL of the proxy, as the instances
 	// behind one load balancer do.
-	if signIn == nil {
+	if signIn == nil && cfg.publicURL == "" {
 		cfg.publicURL = reserved.publicURL()
 	}
 

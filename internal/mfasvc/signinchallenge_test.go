@@ -82,7 +82,16 @@ func (f *fixture) recording(t *testing.T, rp mfa.RelyingParty, refuse error) (*m
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: rec, Used: rec, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil,
+		Store:       rec,
+		Used:        rec,
+		Principals:  f.store,
+		Lanes:       nil,
+		RP:          rp,
+		Audit:       f.store,
+		Now:         f.clock.now,
+		Log:         nil,
+		Authorizer:  nil,
+		Reach:       nil,
 		FreshWindow: testFreshWindow,
 	})
 	if err != nil {
@@ -112,7 +121,7 @@ func TestSignInStartStoresNothing(t *testing.T) {
 	seen := map[[signinchallenge.Size]byte]bool{}
 
 	for range 50 {
-		start, err := svc.BeginSignIn(t.Context(), anonymous())
+		start, err := svc.BeginSignIn()
 		if err != nil {
 			t.Fatalf("begin: %v", err)
 		}
@@ -148,7 +157,7 @@ func TestSignInNeedsTheChallengeOfItsStart(t *testing.T) {
 	f.begin(t, signIn())
 	response := f.assertion(t, signIn(), cred, same)
 
-	_, err := svc.FinishSignIn(t.Context(), anonymous(), f.started[0], response)
+	_, err := svc.FinishSignIn(t.Context(), anonymous(), endOf(f.started[0], response))
 	f.wantRefusal(t, "response of another start", err, mfa.ErrNotFound, mfasvc.ActionCeremonyRefused)
 
 	if n := rp.assertions.Load(); n != 0 || len(rec.uses) != 0 {
@@ -191,7 +200,7 @@ func TestSignInIsVerifiedWithTheChallengeOfTheCookie(t *testing.T) {
 	start := f.started[0]
 	svc, rec := f.recording(t, lyingRP{RelyingParty: counting(t, false), head: start.Challenge[:]}, nil)
 
-	_, err := svc.FinishSignIn(t.Context(), anonymous(), start, response)
+	_, err := svc.FinishSignIn(t.Context(), anonymous(), endOf(start, response))
 	f.wantRefusal(t, "response of another start", err, mfa.ErrVerification, mfasvc.ActionCeremonyRefused)
 
 	if len(rec.uses) != 0 {
@@ -237,7 +246,7 @@ func TestSignInRefusesAStartThatNoServerMakes(t *testing.T) {
 			start := f.started[0]
 			tc.change(&start)
 
-			_, err := svc.FinishSignIn(t.Context(), anonymous(), start, response)
+			_, err := svc.FinishSignIn(t.Context(), anonymous(), endOf(start, response))
 			f.wantRefusal(t, tc.name, err, tc.want, mfasvc.ActionCeremonyRefused)
 
 			if len(rec.uses) != 0 {
@@ -333,7 +342,7 @@ func TestSignInResponseWorksOnce(t *testing.T) {
 
 	for i := range tries {
 		wg.Go(func() {
-			_, errs[i] = services[i%len(services)].FinishSignIn(t.Context(), anonymous(), start, response)
+			_, errs[i] = services[i%len(services)].FinishSignIn(t.Context(), anonymous(), endOf(start, response))
 		})
 	}
 
@@ -383,7 +392,10 @@ func TestSignInFailsWhenTheReplayRecordCannotBeWritten(t *testing.T) {
 	response := f.assertion(t, signIn(), cred, same)
 
 	_, err := f.finishOn(t, svc, signIn(), response)
-	f.wantRefusal(t, "sign-in with no replay store", err, mfa.ErrUnavailable, mfasvc.ActionCeremonyRefused)
+	if !errors.Is(err, mfa.ErrUnavailable) || !errors.Is(err, mfasvc.ErrNotRecorded) {
+		t.Fatalf("sign-in with no replay store: err = %v, want ErrUnavailable with ErrNotRecorded", err)
+	}
+
 	f.notUsed(t, key.CredentialID)
 }
 

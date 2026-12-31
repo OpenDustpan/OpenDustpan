@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/cedargo"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -395,6 +397,9 @@ type gateBody struct {
 	AcceptHeldLocks bool             `json:"acceptHeldLocks,omitempty"`
 	CheckedWith     *checkedWithBody `json:"checkedWith,omitempty"`
 	Version         int64            `json:"version,omitempty"`
+	// Warnings is a field of the answer of a save only: each entry names facts
+	// without which the gate cannot match.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // gateListBody is the answer of the list route of the gates.
@@ -429,6 +434,7 @@ func gateOf(g gate.Gate) gateBody {
 		ID: string(g.ID), DecisionPoint: string(g.DecisionPoint), Condition: g.Condition, Unless: g.Unless,
 		Outcome: string(g.Outcome), Message: g.Message, Mode: string(g.Mode), OnError: string(g.OnError),
 		Final: g.Final, Reason: "", AcceptHeldLocks: false, CheckedWith: checked, Version: g.Version,
+		Warnings: nil,
 	}
 }
 
@@ -573,22 +579,32 @@ func (h *Handler) gateObjectKey(r *http.Request, obj identity.Object) (gate.Scop
 func (h *Handler) writeGate(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
+	// The answer is made in the transaction of the write, so putGate fills the
+	// warnings before that.
+	var warnings []string
+
 	serveGateSet(h, w, r, p, gateSet[gate.Gate]{
 		put: func(w http.ResponseWriter, r *http.Request) (gate.Gate, error) {
-			return h.putGate(w, r, p, obj)
+			return h.putGate(w, r, gateCall{principal: p, object: obj, warnings: &warnings})
 		},
-		answer: gateAnswer,
+		answer: func(stored gate.Gate) (idempotency.Answer, error) { return gateAnswer(stored, warnings) },
 		refuse: h.refuseGate,
 	})
 }
 
+// gateCall is one request to save a gate.
+type gateCall struct {
+	principal identity.Principal
+	object    identity.Object
+	// warnings gets the warnings of the answer before the write starts.
+	warnings *[]string
+}
+
 // putGate reads, checks and stores the gate of the request r.
-func (h *Handler) putGate(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
-) (gate.Gate, error) {
+func (h *Handler) putGate(w http.ResponseWriter, r *http.Request, c gateCall) (gate.Gate, error) {
 	ctx := r.Context()
 
-	scope, id, err := h.gateObjectKey(r, obj)
+	scope, id, err := h.gateObjectKey(r, c.object)
 	if err != nil {
 		return gate.Gate{}, err
 	}
@@ -598,7 +614,7 @@ func (h *Handler) putGate(
 		return gate.Gate{}, decodeErr
 	}
 
-	if in.ID != "" {
+	if in.ID != "" || in.Warnings != nil {
 		return gate.Gate{}, errInvalidBody
 	}
 
@@ -625,8 +641,10 @@ func (h *Handler) putGate(
 		return gate.Gate{}, &heldLocksError{locks: held}
 	}
 
-	entry := gateEntry(r, p, obj)
+	entry := gateEntry(r, c.principal, c.object)
 	entry.Changes = gate.HeldLockChanges(g.ID, heldLockLines(held))
+
+	*c.warnings = h.gateWarnings(ctx, g)
 
 	stored, err := h.gates.PutGate(ctx, g, want.prev, in.Reason, entry)
 	if err != nil {
@@ -634,6 +652,23 @@ func (h *Handler) putGate(
 	}
 
 	return stored, nil
+}
+
+// gateWarnings returns the warnings of the answer of a save of g. The save checks g
+// again and refuses a gate that is not valid, so that is no fault here. After another
+// error the save can still store the gate, and the answer says what the author misses.
+func (h *Handler) gateWarnings(ctx context.Context, g gate.Gate) []string {
+	warnings, err := h.gates.GateWarnings(ctx, g)
+	if err == nil {
+		return warnings
+	}
+
+	if !errors.Is(err, gate.ErrInvalid) && !errors.Is(err, gate.ErrLimit) {
+		h.logger.WarnContext(ctx, "the check of a gate for facts that it needs failed",
+			slog.String("gate", string(g.ID)), slog.String("error", err.Error()))
+	}
+
+	return []string{"The server stored the gate, but it could not find out which facts the gate needs to match."}
 }
 
 // gateFrom builds the gate of a request body. The values are not checked
