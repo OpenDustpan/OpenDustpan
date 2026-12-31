@@ -1237,7 +1237,7 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Scopes:   []gate.Scope{fx.acme},
 			Policies: []gate.PolicyID{pid(fx.acme, "unless"), pid(fx.acme, "limit")},
 			Want:     nil,
-			Checks:   "Check refuses a gate whose unless uses context as a whole value, and an access limit that does so.",
+			Checks:   "Check refuses a gate whose unless and an access limit that use context as a whole value, also in a negation or a short-circuit branch.",
 		},
 		{
 			Name:     "check-refuses-second-policy",
@@ -1285,7 +1285,7 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Scopes:   []gate.Scope{fx.acme},
 			Policies: []gate.PolicyID{pid(fx.acme, "no-flag")},
 			Want:     nil,
-			Checks:   "A condition that reads a field of cost, change or paths and not the flag of that group gives a diagnostic.",
+			Checks:   "A condition that reads a field of cost, change or paths without the flag of that group on the evaluated branch gives a diagnostic.",
 		},
 		{
 			Name:     "check-refuses-type-error",

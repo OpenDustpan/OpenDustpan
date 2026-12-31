@@ -366,13 +366,22 @@ with the `context.` prefix:
 | `context.state.removed` | The instance addresses in the current state and not in the new state, sorted. An address has the index key of its instance, for example `aws_instance.web[1]` or `aws_instance.web["a"]`, so the removal of `web[1]` to `web[9]` shows when `web[0]` stays. An empty list when `context.state.available` is `false`. A resource block with no instance (`count = 0`) has no address. |
 
 A gate that reads `context.state.resources` or `context.state.removed` must
-also read `context.state.available`. When the flag is `false`, the two facts
-hold the zero value, and a condition such as `context.state.removed.contains("x")`
-never matches. The condition does not fail and the server does not warn.
+also read `context.state.available` on the branch that evaluates the read. When
+the flag is `false`, the two facts hold the zero value. The save checks
+negation, `if` and the short-circuit branches of `&&` and `||`: a flag in
+another branch or in another clause does not count. An unavailable value cannot
+make a negative membership condition pass, so
+`!context.state.removed.contains("x")` is refused.
+`context.state.available && !context.state.removed.contains("x")` matches only
+known state, and
+`!context.state.available || !context.state.removed.contains("x")` matches
+unknown state explicitly. The condition does not fail and the server does not
+warn.
 
 Name one fact or group after `context`. The server refuses a gate and an access
-limit that use `context` as a whole value, for example `context == context`, with
-the code `gate.invalid`.
+limit that use `context` as a whole value, for example `context == context`, also
+inside a negation or a short-circuit branch, with the code `gate.invalid`. The
+rule holds for each fact group and for each gate, including `state.write`.
 
 ### Which write fills which fact
 

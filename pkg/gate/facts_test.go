@@ -218,15 +218,15 @@ func TestPathSetTruncation(t *testing.T) {
 
 	computed := gate.PolicyID{Scope: unitScope(t), ID: "network"}
 	missing := gate.PolicyID{Scope: unitScope(t), ID: "missing"}
-	const trimmed = `context.document.truncated.contains("paths.changed") && context.paths.changed.isEmpty() && `
+	const trimmed = `context.document.truncated.contains("paths.changed") && `
 
 	policies := gate.PolicySet{
 		Schema: gate.Schema{Version: f.Schema, PathSets: []gate.ID{"network"}},
 		Policies: []gate.Policy{
 			{
 				ID: computed, Version: 1, Kind: gate.PolicyGate, Point: gate.PointChangePlanned,
-				Condition: trimmed + `context.paths.available && context.paths.touches["network"] &&` +
-					` context.paths.only["network"]`,
+				Condition: trimmed + `context.paths.available && context.paths.changed.isEmpty() &&` +
+					` context.paths.touches["network"] && context.paths.only["network"]`,
 				Unless: "", Text: "",
 			},
 			{

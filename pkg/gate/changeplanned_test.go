@@ -581,8 +581,10 @@ func TestChangePlannedWithoutTheInputKeys(t *testing.T) {
 				t.Fatalf("warnings = %q, want %d that hide the cause", d.Warnings, tc.warnings)
 			}
 
-			if f := e.onlyRecord(t).Units[0].Facts.Change; f.Available || len(f.InputKeys) != 0 {
-				t.Fatalf("change = %+v, want not available and no partial value", f)
+			f0 := e.onlyRecord(t).Units[0].Facts
+			if f0.Change.Available || len(f0.Change.InputKeys) != 0 ||
+				f0.Paths.Available || len(f0.Paths.Changed) != 0 {
+				t.Fatalf("facts = %+v, want change and paths not available with no partial value", f0)
 			}
 		})
 	}
@@ -688,6 +690,57 @@ func TestChangePlannedGateOnUnknownInputKeys(t *testing.T) {
 
 			e := newPlannedEnv(t, nil, tc.producers...)
 			e.putPlannedGate(t, newSWGate(atUnit, "cidr", cidr, gate.OutcomeDeny, ""))
+
+			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+
+			if _, refused := errors.AsType[*gate.RefusalError](err); refused != tc.denied || (err != nil) != tc.denied {
+				t.Fatalf("Evaluate() = %v, want denied %t", err, tc.denied)
+			}
+		})
+	}
+}
+
+// TestChangePlannedNegativeMembershipNeedsTheGuard proves that an unavailable
+// value cannot make a negative membership condition pass. A gate that requires
+// the flag on the evaluated branch does not match unknown keys when it checks
+// absence, and a gate that matches unknown keys does so only when it names
+// !change.available itself.
+func TestChangePlannedNegativeMembershipNeedsTheGuard(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		condition string
+		producers []gate.Producer
+		denied    bool
+	}{
+		"guarded absence, unknown keys": {
+			condition: `context.change.available && !context.change.inputKeys.contains("cidr")`,
+			producers: nil, denied: false,
+		},
+		"guarded absence, another key": {
+			condition: `context.change.available && !context.change.inputKeys.contains("cidr")`,
+			producers: []gate.Producer{changeProducer("region")}, denied: true,
+		},
+		"guarded absence, the key": {
+			condition: `context.change.available && !context.change.inputKeys.contains("cidr")`,
+			producers: []gate.Producer{changeProducer("cidr")}, denied: false,
+		},
+		"fail-closed absence, unknown keys": {
+			condition: `!context.change.available || !context.change.inputKeys.contains("cidr")`,
+			producers: nil, denied: true,
+		},
+		"fail-closed absence, the key": {
+			condition: `!context.change.available || !context.change.inputKeys.contains("cidr")`,
+			producers: []gate.Producer{changeProducer("cidr")}, denied: false,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnv(t, nil, tc.producers...)
+			e.putPlannedGate(t, newSWGate(atUnit, "absence", tc.condition, gate.OutcomeDeny, ""))
 
 			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
 

@@ -18,10 +18,15 @@ Changed by:
 - ADR 353 changes decision 10: a check can run as a check step.
 - ADR 353 extends decision 13: the paths come from two trees that the server read.
 - ADR 354 extends decisions 3 and 4: new facts, and approver exclusions name the subject.
-- ADR 456 extends decision 3: the flag rule holds for the input keys and the changed paths.
-- ADR 456 changes decision 2: the move of `change.paths` gives a new minor version, because no tag shipped 1.0.
-- ADR 456 changes decision 4: `change` has a flag, and `paths` holds the changed paths.
-- ADR 456 changes decisions 13 and 14: `paths.changed` replaces `change.paths`.
+- ADR 456 changes decision 2: one time before the first release, the move of
+  `change.paths` to `paths.changed` gives the minor version 1.1, because no tag
+  shipped 1.0.
+- ADR 456 changes decision 3: the flag rule holds for the input keys and the
+  changed paths, requires the flag on the evaluated branch, and the save
+  refuses the whole context in each gate and each access limit.
+- ADR 456 changes decision 4: `change` has a flag, and `paths` holds the changed
+  paths.
+- ADR 456 changes decision 13: `paths.changed` replaces `change.paths`.
 
 ## Context
 

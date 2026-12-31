@@ -52,6 +52,11 @@ func wholeContexts() map[string]string {
 		"value of a tag":      `resource.getTag(context) == "a"`,
 		"comment before":      "/* context.plan */ context == context",
 		"space after":         "context . plan.available && context == context",
+		"change alias":        `{"a": context}.a.change.inputKeys.contains("cidr")`,
+		"paths alias":         `{"a": context}.a.paths.changed.contains("main.tf")`,
+		"negated alias":       `!({"a": context}.a.change.inputKeys.contains("cidr"))`,
+		"short-circuit or":    `true || ({"a": context}.a.paths.changed.contains("main.tf"))`,
+		"short-circuit and":   `false && ({"a": context}.a.plan.destroy == 0)`,
 	}
 }
 
@@ -167,6 +172,70 @@ func TestEvaluateRefusesAStoredWholeContext(t *testing.T) {
 	names := func(d gate.Diagnostic) bool { return d.Policy == p.ID }
 	if len(answers[0].Matched) != 0 || !slices.ContainsFunc(answers[0].Diagnostics, names) {
 		t.Fatalf("answer = %+v, want a diagnostic of the gate and no match", answers[0])
+	}
+}
+
+// TestCheckRefusesAnotherNameForAGroup proves that a group cannot be hidden
+// behind a record or an if before a field read. The whole group read must have
+// the availability guard on its evaluated branch.
+func TestCheckRefusesAnotherNameForAGroup(t *testing.T) {
+	t.Parallel()
+
+	for name, clause := range map[string]string{
+		"record":      `{"c": context.change}.c.inputKeys.contains("cidr")`,
+		"if":          `(if true then context.change else context.change).inputKeys.contains("cidr")`,
+		"in a branch": `context.source.protected && (if true then context.change else context.change).inputKeys.contains("cidr")`,
+		"paths":       `{"p": context.paths}.p.changed.contains("main.tf")`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			diags, err := newEngine(t).Check(t.Context(), plannedWithPaths(),
+				[]gate.Policy{plannedGate(clause, "")})
+			if err != nil || len(diags) != 1 || !strings.Contains(diags[0].Message, "on the branch that evaluates it") {
+				t.Errorf("Check(%s) = %v, %v, want the guard rule", name, diags, err)
+			}
+		})
+	}
+}
+
+// TestEvaluateRefusesAStoredUnguardedRead proves that Evaluate does not rely
+// on the check at save for a read with a flag in another branch, or one with
+// no flag at all. A stored gate of this form is a diagnostic and not a match.
+func TestEvaluateRefusesAStoredUnguardedRead(t *testing.T) {
+	t.Parallel()
+
+	for name, clause := range map[string]string{
+		"flag in the other branch": `context.change.available || !context.change.inputKeys.contains("cidr")`,
+		"negative membership":      `!context.change.inputKeys.contains("cidr")`,
+		"group alias":              `{"c": context.change}.c.inputKeys.contains("cidr")`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var facts gate.Facts
+
+			facts.Schema = plannedWithPaths().Version
+
+			p := plannedGate(clause, "")
+			r := gate.Request{
+				ID: "r", Principal: "ada", Groups: nil, Action: string(gate.PointChangePlanned),
+				Resource: identity.NamespaceObject("acme"), Facts: &facts, Access: nil,
+			}
+
+			answers, err := newEngine(t).Evaluate(
+				t.Context(), gate.PolicySet{Schema: plannedWithPaths(), Policies: []gate.Policy{p}},
+				[]gate.Request{r},
+			)
+			if err != nil || len(answers) != 1 {
+				t.Fatalf("Evaluate = %v, %v, want one answer", answers, err)
+			}
+
+			names := func(d gate.Diagnostic) bool { return d.Policy == p.ID }
+			if len(answers[0].Matched) != 0 || !slices.ContainsFunc(answers[0].Diagnostics, names) {
+				t.Fatalf("answer = %+v, want a diagnostic of the gate and no match", answers[0])
+			}
+		})
 	}
 }
 

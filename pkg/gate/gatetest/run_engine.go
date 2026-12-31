@@ -690,8 +690,21 @@ func runCheckAcceptsValid(t *testing.T, e gate.Engine) {
 	planned := plannedSchema()
 	access := accessSchema()
 
-	if d := check(t, e, planned, gatePolicy(pid(fx.acme, "cost-cap"), pointPlanned, costCap, "")); len(d) != 0 {
-		t.Fatalf("Check of a valid gate = %v, want no diagnostic", d)
+	for _, condition := range []string{
+		costCap,
+		`context.change.available && context.change.inputKeys.contains("cidr")`,
+		`!context.change.available || context.change.inputKeys.contains("cidr")`,
+		`context["change"]["available"] && context["change"]["inputKeys"].contains("cidr")`,
+		`context.change.available && !context.change.inputKeys.contains("cidr")`,
+		`!context.change.available || !context.change.inputKeys.contains("cidr")`,
+		`if context.change.available then context.change.inputKeys.contains("cidr") else false`,
+		`if !context.change.available then false else context.change.inputKeys.contains("cidr")`,
+		`context.paths.available && context.paths.changed.contains("main.tf")`,
+		`!context.paths.available || context.paths.changed.contains("main.tf")`,
+	} {
+		if d := check(t, e, planned, gatePolicy(pid(fx.acme, "valid"), pointPlanned, condition, "")); len(d) != 0 {
+			t.Fatalf("Check of valid gate %q = %v, want no diagnostic", condition, d)
+		}
 	}
 
 	if d := check(t, e, access, limitPolicy(pid(fx.acme, "no-agent-destroy"), forbidAgent)); len(d) != 0 {
@@ -760,10 +773,26 @@ func runCheckRefusesWholeContext(t *testing.T, e gate.Engine) {
 		"(if true then context else context).cost.deltaMonthly == 0",
 		`{"all": context}.all.cost.deltaMonthly == 0`,
 		"context == context",
+		`{"a": context}.a.change.inputKeys.contains("cidr")`,
+		`{"a": context}.a.paths.changed.contains("main.tf")`,
+		`{"a": context}.a.principal.kind == "person"`,
+		`{"a": context}.a.unit.tool == "pulumi"`,
+		// Whole context inside negation and short-circuit branches.
+		`!({"a": context}.a.change.inputKeys.contains("cidr"))`,
+		`true || ({"a": context}.a.paths.changed.contains("main.tf"))`,
+		`false && ({"a": context}.a.plan.destroy == 0)`,
 	} {
 		checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "whole"), pointPlanned, clause, ""))
 		checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "whole"), pointPlanned, "true", clause))
 	}
+
+	// The rule holds at state.write too, where the fact groups are different.
+	checkRefused(t, e, schemaOf(string(gate.PointStateWrite)),
+		gatePolicy(pid(fx.acme, "whole-state"), gate.PointStateWrite,
+			`{"s": context}.s.state.resources > 0`, ""))
+	checkRefused(t, e, schemaOf(string(gate.PointStateWrite)),
+		gatePolicy(pid(fx.acme, "whole-state"), gate.PointStateWrite,
+			`true || ({"s": context}.s.state.resources > 0)`, ""))
 }
 
 func runCheckRefusesUnreadAvailable(t *testing.T, e gate.Engine) {
@@ -776,18 +805,38 @@ func runCheckRefusesUnreadAvailable(t *testing.T, e gate.Engine) {
 		"context.cost.deltaMonthly > 10000",
 		`context.change.inputKeys.contains("cidr")`,
 		`!context.change.secretKeys.contains("password")`,
+		`!context.change.inputKeys.contains("cidr")`,
 		"!context.change.truncatedKeys.isEmpty()",
 		`context.paths.changed.contains("main.tf")`,
+		`!context.paths.changed.contains("main.tf")`,
+		// Old schema name and bracket form of the same read.
+		`context.change.paths.contains("main.tf")`,
+		`context["change"]["inputKeys"].contains("cidr")`,
 		// The whole context hides which fact the condition reads.
 		`{"a": context}.a.change.inputKeys.contains("cidr")`,
 		`(if true then context else context).change.inputKeys.contains("cidr")`,
 		`{"a": context}["a"]["cost"]["deltaMonthly"] > 10000`,
 		"context == context",
+		// The whole group under another name reads each field of it.
+		`{"c": context.change}.c.inputKeys.contains("cidr")`,
+		`(if true then context.change else context.change).inputKeys.contains("cidr")`,
 		// A read of the whole group reads each field of it.
 		"context.change.available && context.paths == context.paths",
 		// The flag of another group does not count.
 		`context.paths.available && context.change.inputKeys.contains("cidr")`,
 		`context.change.available && context.paths.changed.contains("main.tf")`,
+		// The flag must guard the branch that evaluates the read. A flag in
+		// another branch, or on another side of a short-circuit operator, does
+		// not guard it. An unavailable value cannot make a negative membership
+		// test match through an unguarded branch.
+		`context.change.available || context.change.inputKeys.contains("cidr")`,
+		`context.change.available || !context.change.inputKeys.contains("cidr")`,
+		`context.paths.available || context.paths.changed.contains("main.tf")`,
+		`!context.change.available && context.change.inputKeys.contains("cidr")`,
+		`!context.change.available && !context.change.inputKeys.contains("cidr")`,
+		`if context.change.available then true else context.change.inputKeys.contains("cidr")`,
+		`if context.source.protected then context.change.available else context.change.inputKeys.contains("cidr")`,
+		`(context.change.available && context.change.inputKeys.contains("cidr")) || context.change.secretKeys.contains("x")`,
 	} {
 		checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "no-flag"), pointPlanned, condition, ""))
 	}
@@ -802,8 +851,15 @@ func runCheckRefusesIndirectContext(t *testing.T, e gate.Engine) {
 
 	checkRefused(t, e, plannedSchema(), gatePolicy(pid(fx.acme, "unless"), pointPlanned, "true",
 		`{"a": context}["a"]["cost"]["deltaMonthly"] > 10000`))
-	checkRefused(t, e, accessSchema(), limitPolicy(pid(fx.acme, "limit"),
-		`forbid (principal, action, resource) when { {"a": context}.a.principal.credential == "job-token" };`))
+	checkRefused(t, e, plannedSchema(), gatePolicy(pid(fx.acme, "unless"), pointPlanned, "true",
+		`true || ({"a": context}.a.change.inputKeys.contains("cidr"))`))
+	for _, text := range []string{
+		`forbid (principal, action, resource) when { {"a": context}.a.principal.credential == "job-token" };`,
+		`forbid (principal, action, resource) when { !({"a": context}.a.principal.credential == "job-token") };`,
+		`forbid (principal, action, resource) when { true || ({"a": context}.a.principal.credential == "job-token") };`,
+	} {
+		checkRefused(t, e, accessSchema(), limitPolicy(pid(fx.acme, "limit"), text))
+	}
 }
 
 func runCheckRefusesTypeError(t *testing.T, e gate.Engine) {
