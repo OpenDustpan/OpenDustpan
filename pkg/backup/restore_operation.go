@@ -204,9 +204,16 @@ package backup
 //	cleanup            drops again; a drop of an area that does not exist does nothing
 //	finish             finishes the row, which is still applying
 //
-// A restore that fails records the cleanup step, and after the swap the
-// after-apply step, before the finish step, out of the order of the steps.
-// The runner skips a recorded step, so the order does not matter.
+// A restore that fails ends its row and appends its audit entries in one
+// transaction, which records durable.StepFailed and no step of the restore.
+// The staging areas go after that end. A gap before the end changes nothing:
+// the next claim runs the failed step again. When only the answer of the end is
+// lost, the runner of the next claim finds the record and ends the operation
+// failed. The staging areas then stay until the next restore.
+//
+// The swap counts its try before it swaps, in a transaction of its own. So a
+// swap that a database gap stops uses one of the MaxSwapRollbacks tries, as a
+// swap that rolled back for another reason does.
 //
 // A holder that lost its claim and continues its work changes nothing that
 // the fence protects: each of its fenced writes fails. Outside the fence it
@@ -385,6 +392,10 @@ type RestoreEnd struct {
 	// says that this restore entered maintenance mode and the state is still
 	// maintenance. A failed restore whose maintenance hold is false sets it.
 	LeaveMaintenance bool
+	// Audit holds the entries that the end appends, in order, to the audit
+	// log of the installation, in the transaction of the end: the end and its
+	// entries commit together or not at all.
+	Audit []audit.Entry
 	// LiveUnchanged says that Error tells an operator that the live data did
 	// not change. FinishRestore then refuses the end when the operation has a
 	// record of the swap, so the text and the record cannot disagree.
@@ -467,8 +478,8 @@ type RestoreOperations interface {
 	MarkRestoreApplying(ctx context.Context, f durable.StepFence, id RestoreID, preBackupID ID, result []byte) error
 
 	// AppendRestoreAudit appends entries, in order, to the audit log of the
-	// installation and records the step of f, in one transaction, so the
-	// entries commit once. It returns the stored entries. The restore id must
+	// installation and records the step of f with RestoreAuditResult(entries)
+	// in one transaction, so the entries commit once. It returns the stored entries. The restore id must
 	// be applying. It returns the error of an entry that is not valid, with
 	// no change.
 	AppendRestoreAudit(
@@ -540,19 +551,22 @@ type RestoreOperations interface {
 	RestoreMaintenanceEntered(ctx context.Context, id RestoreID) (bool, error)
 
 	// FinishRestore moves the checking or applying restore end.ID to
-	// end.State, with the error text, the end time and end.DevReport, and
-	// records the step of f, in one transaction. With end.LeaveMaintenance
-	// it leaves maintenance mode as RestoreEnd says, and clears the flag. It
-	// returns the finished row. It returns ErrRestoreNotRunning for a state
-	// other than RestoreSucceeded and RestoreFailed. With end.LiveUnchanged it
-	// returns ErrRestoreLiveChanged, and changes nothing, when the operation of f
+	// end.State, with the error text, the end time and end.DevReport,
+	// appends end.Audit, and records the step of f, in one transaction. With
+	// end.LeaveMaintenance it leaves maintenance mode as RestoreEnd says, and
+	// clears the flag. It returns the finished row. It returns
+	// ErrRestoreNotRunning for a state other than RestoreSucceeded and
+	// RestoreFailed, and the error of an audit entry that is not valid, with
+	// no change. A failed end records durable.StepFailed, so no later claim
+	// runs a step of the restore. With end.LiveUnchanged it returns
+	// ErrRestoreLiveChanged, and changes nothing, when the operation of f
 	// has a record of the swap. It reads the record under the lock that the
 	// fence takes, so it waits for a swap whose commit still runs.
 	FinishRestore(ctx context.Context, f durable.StepFence, end RestoreEnd) (RestoreRecord, error)
 
 	// FailEndedRestores marks failed each checking or applying row whose
-	// operation ended canceled or failed, with the error text of
-	// EndedRestoreText and the end time endedAt.
+	// operation ended canceled or failed, with the error text and the report
+	// of StoppedRestoreEnd and the end time endedAt.
 	// When leave is true and the maintenance flag of the row is set, it moves
 	// the installation to normal operation, if the state is maintenance, and
 	// clears the flag, in the transaction of that row. It keeps a row whose
@@ -562,7 +576,8 @@ type RestoreOperations interface {
 	FailEndedRestores(ctx context.Context, endedAt time.Time, leave bool) ([]RestoreRecord, error)
 }
 
-// The error texts that FailEndedRestores stores for a restore with no swap record.
+// The error texts that FailEndedRestores stores for a restore that stopped
+// before its swap.
 const (
 	// RestoreCanceledText is the error text of a restore whose operation a
 	// cancel stopped.

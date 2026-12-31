@@ -181,6 +181,7 @@ func (s *Server) issuerRotateKindSpec() []durable.KindSpec {
 					return nil, nil
 				}},
 			},
+			EndStuck: nil,
 		},
 	}
 }

@@ -2,6 +2,7 @@ package tofuhttp_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -252,6 +253,7 @@ func TestStateWriteAuditsTheRefusalOfAClaim(t *testing.T) {
 		reason string
 	}{
 		"a strict claim holds the workspace": {held, http.StatusLocked, "an apply holds the workspace"},
+		"the claim ended":                    {workspace.ErrClaimEnded, http.StatusConflict, "the apply claim ended"},
 		"the base is superseded": {
 			workspace.ErrBaseSuperseded, http.StatusConflict,
 			"another version became current after the base of the claim",
@@ -283,6 +285,9 @@ func TestStateWriteAuditsTheRefusalOfAClaim(t *testing.T) {
 				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body)
 			}
 
+			if errors.Is(tc.err, workspace.ErrClaimEnded) && !strings.Contains(rec.Body.String(), "claim.ended") {
+				t.Fatalf("missing claim.ended: %s", rec.Body)
+			}
 			checkDenial(t, entries, tc.reason)
 		})
 	}

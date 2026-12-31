@@ -230,10 +230,27 @@ type openPending struct {
 
 // PasskeyOptions starts the passkey ceremony of the pending sign-in of cookie
 // and returns the JSON of the request options.
-func (g *Gate) PasskeyOptions(ctx context.Context, base audit.Entry, cookie string) ([]byte, error) {
+//
+// The start writes a row, so it uses one unit of a budget with spend. It does so
+// only after the checks of the pending sign-in, so a caller with no correct
+// password cannot use the budget. An error of spend refuses the start, and the
+// error then wraps ErrNotRecorded and the error of spend.
+func (g *Gate) PasskeyOptions(
+	ctx context.Context, base audit.Entry, cookie string, spend func(context.Context) error,
+) ([]byte, error) {
 	binding, err := g.bindPendingPasskey(ctx, base, cookie)
 	if err != nil {
 		return nil, err
+	}
+
+	// Defense in depth: the route always gives a budget. This check stays so that
+	// a new caller cannot start ceremonies with no limit.
+	if spend == nil {
+		return nil, g.refuse(ctx, base, binding.PersonID, "the start has no budget")
+	}
+
+	if err = spend(ctx); err != nil {
+		return nil, fmt.Errorf("%w: budget of the starts: %w", ErrNotRecorded, err)
 	}
 
 	options, err := g.cfg.Assertions.BeginAssertion(ctx, passkeyActor(base), mfa.CeremonySecondFactor, binding)
@@ -368,13 +385,26 @@ func (g *Gate) bindPendingPasskey(ctx context.Context, base audit.Entry, cookie 
 }
 
 // open returns the pending sign-in of cookie. The seal proves the person, the
-// provider, the generation and the times.
+// provider, the generation and the times. When the keys cannot be read, nothing
+// is known about the cookie: the error then wraps ErrNotRecorded and
+// mfa.ErrUnavailable, because a caller can cause it without end.
 func (g *Gate) open(ctx context.Context, base audit.Entry, cookie string) (openPending, error) {
 	var none openPending
 
-	claims, err := g.cfg.Sealer.OpenPending(ctx, cookie, g.cfg.Sessions.Now())
-	if err != nil {
+	// A client that goes away cannot turn a bad cookie into an outage, which
+	// uses no unit of the budget of its address.
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
+	defer cancel()
+
+	claims, err := g.cfg.Sealer.OpenPending(read, cookie, g.cfg.Sessions.Now())
+
+	switch {
+	case err == nil:
+	case errors.Is(err, session.ErrCookieExpired), errors.Is(err, session.ErrCookieMalformed),
+		errors.Is(err, session.ErrCookieKeyUnknown), errors.Is(err, session.ErrCookieOpen):
 		return none, g.refuse(ctx, base, "", "no valid pending cookie")
+	default:
+		return none, fmt.Errorf("%w: %w: open the pending cookie: %w", ErrNotRecorded, mfa.ErrUnavailable, err)
 	}
 
 	// Defense in depth: Begin writes these claims. This check stays so that a
