@@ -49,8 +49,8 @@ We ran `pulumi install --non-interactive` with 3.200.0, 3.262.0 and 3.282.0 on a
 
 - The server starts a plan job of a live Pulumi stack. The job has two steps: `install` (`pulumi install`) and `preview`.
 - One preview, two destinations (owner decision of 31 December 2026). The step `preview` is declared by the server and declares the part `plan-display` from its standard output. Only this server-declared Pulumi display step can use the standard-output form.
-  - The structured standard output becomes the access-controlled readable plan (`plan-display`), which needs `job:read-plans` and, for the value, `unit:read-secrets` for the reveal (ADR 102 decision 8). The document never goes to the job log.
-  - The launcher sends the masked messages of the program and of the providers from the preview document to the job log as text lines, on success and on failure. The messages come through the masker of the step.
+  - The structured standard output becomes the access-controlled readable plan (`plan-display`) only when the step ends with exit code 0 and the preview has no diagnostic with severity `error`. The plan needs `job:read-plans` and, for the value, `unit:read-secrets` for the reveal (ADR 102 decision 8). The document never goes to the job log.
+  - The launcher sends the masked messages of the program and of the providers from the preview document to the job log as text lines, on success and on failure. The messages come through the masker of the step. The launcher reads the `diagnostics` list of every severity, including the `error` diagnostic that stops a failed preview, so the log shows that message.
   - On unparseable output the launcher writes a diagnostic to the job log without raw bytes of the output, fails the step, and stores no plan. It never falls back to the job log for the document.
 - The launcher protects unmarked secrets of a profile as well as native Pulumi secret fields. The CLI marks native Pulumi secret fields with `[secret]` in the document and in the messages, and the server masks them. The launcher marks each value of the preview that contains an unmarked secret of the profile before the upload (design decision 12, issue #6306). The tests cover unmarked profile secrets as well as native Pulumi secret fields.
 - The plan-only path produces only `plan-display` and cannot supply a saved apply plan. The preview step does not pass `--save-plan`, and the job has no `plan-apply` part. The readable plan and the saved apply plan stay distinct (ADR 101 decision 11 and ADR 102 decision 2).
@@ -62,21 +62,19 @@ Not in this change:
 - A drift check of a Pulumi stack (#1181, #1187).
 - A cache of the packages between jobs.
 
-It depends on work that is not on main at 9aa98e2aa:
+It depends on work that is not on main:
 
-- the code of a job (`openspec/changes/give-runner-jobs-their-code`);
-- the reads of a job token that the Pulumi CLI makes at its start (#5885);
-- the kept output of a step (#5775).
+- the OpenTofu profile-secret marking of #6306, including `tofuplan.MarkTexts`, which task 1.8 uses.
 
 ## ADR check
 
-- **ADR 134 decision 5 (owner).** "**A step is an argument list (owner).** […] The standard output and the standard error go to one pipe, which the launcher masks and sends as the log of the step." The owner decision of 31 December 2026 amended decision 5 for the server-declared Pulumi display step only: its structured standard output becomes the access-controlled readable plan, its masked program and provider messages go to the job log on success and on failure, and unparseable output gives a diagnostic without raw bytes. No other step, tool or part has this exception. Current rule: this ADR, with ADR 199, 330, 414, 416, 439, 443, 462. ADR 414 extends decision 5. No conflict after the amendment.
-- **ADR 134 decision 7 (owner).** "**Credentials go to the tool step only (owner).**" No conflict. Both steps have the role `tool`, because the server knows no other role for a step of the tool. The step `install` also gets the job token, which it does not need. `tofu init` has the same property. Current rule: this ADR, with ADR 199, 330, 414, 416, 439, 443, 462.
-- **ADR 102 decision 2.** "`plan-display` is the readable JSON plan: `tofu show -json` or `pulumi preview --json`." Not tagged as an owner decision. Current rule: this ADR, with ADR 190, 194, 210, 220, 299, 307, 353, 378, 452. No conflict: this change makes the part `plan-display` only, and keeps `plan-apply` distinct and absent.
+- **ADR 134 decision 5 (owner).** "**A step is an argument list (owner).** […] The standard output and the standard error go to one pipe, which the launcher masks and sends as the log of the step." The owner decision of 31 December 2026 amended decision 5 for the server-declared Pulumi display step only: its structured standard output becomes the access-controlled readable plan, its masked program and provider messages go to the job log on success and on failure, and unparseable output gives a diagnostic without raw bytes. No other step, tool or part has this exception. Current rule: this ADR, with ADR 199, 330, 414, 416, 439, 443, 462, 465. ADR 414 extends decision 5. No conflict after the amendment.
+- **ADR 134 decision 7 (owner).** "**Credentials go to the tool step only (owner).**" No conflict. Both steps have the role `tool`, because the server knows no other role for a step of the tool. The step `install` also gets the job token, which it does not need. `tofu init` has the same property. Current rule: this ADR, with ADR 199, 330, 414, 416, 439, 443, 462, 465.
+- **ADR 102 decision 2.** "`plan-display` is the readable JSON plan: `tofu show -json` or `pulumi preview --json`." Not tagged as an owner decision. Current rule: this ADR, with ADR 190, 194, 210, 220, 299, 307, 353, 378, 437, 452. No conflict: this change makes the part `plan-display` only, and keeps `plan-apply` distinct and absent. ADR 437 extends decision 2: the part `plan-apply` of a Pulumi plan always has the flag `secret`. A Pulumi plan job has no `plan-apply` part.
 - **ADR 101 decision 11.** "A step can name output files: `plan-display` (the readable JSON plan) and `plan-apply`". Not tagged as an owner decision. Changed by ADR 110, 130, 131, 133, 134, 164, 300, 438, 439, 464, and none of them changes decision 11. Current rule: this ADR, with ADR 110, 130, 131, 133, 134, 164, 300, 438, 439, 464. This change adds the standard-output form for `plan-display` only and does not use it for `plan-apply`. The owner decision covers it.
 - **ADR 101 decision 8.** "The server decides the steps and what they change." ADR 438 changes it. Current rule: this ADR, with ADR 110, 130, 131, 133, 134, 164, 300, 438, 439, 464. No conflict: the server gives both steps, and only its Pulumi `preview` step of a plan job can name the standard-output form. No caller or custom step can replace them.
 - **ADR 353 decision 2 (owner, 2026-11-07).** "The default keeps today's behavior". Current rule: this ADR, with ADR 418. No conflict: today a Pulumi job does not start, so no unit has another behavior.
-- **ADR 437 (owner).** It is about an apply. No conflict: a plan job makes no apply.
+- **ADR 437 (owner).** It is about an apply. Current rule: this ADR. No conflict: a plan job makes no apply and has no `plan-apply` part.
 
 ## Open questions
 
