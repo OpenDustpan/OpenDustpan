@@ -1,13 +1,13 @@
 ---
 rfc: 142
 title: The match and the stored form of an hours approval
-status: discussing
+status: accepted
 created: 2026-12-05
 ---
 
 # RFC 142. The match and the stored form of an hours approval
 
-Status: discussing. This RFC edits no ADR. It is security text: it decides what an approval of Dusty allows. RFC 139 is accepted (ADR 402), so this question gets a new RFC.
+Status: accepted. [ADR 442](../adr/0442-an-hours-approval-is-an-object-of-its-own.md) records the decisions. See "Outcome". This RFC edits no ADR. It is security text: it decides what an approval of Dusty allows. RFC 139 is accepted (ADR 402), so this question gets a new RFC.
 
 ## Problem
 
@@ -101,5 +101,5 @@ think it sounds good to me."
    and a denial entry.
 3. A separate use entry: add it, as Proposal item 6 says.
 
-The status stays `discussing`. The lead runs rev2 on this text before an
-ADR records the decisions.
+[ADR 442](../adr/0442-an-hours-approval-is-an-object-of-its-own.md) records these answers. The lead
+directed it on 2026-12-22.
