@@ -22,6 +22,7 @@ Changed by:
 - ADR 309 extends decision 5: the batch record and the first bulk actions.
 - ADR 353 changes decision 2: a trusted source needs more than a branch name, and a team can turn on proxy-only credentials.
 - ADR 405 extends decision 2: a review request plan of a branch that is not protected opens no profile by default.
+- ADR 459 changes decision 10: a forced restore sets a marked manual lock on a Pulumi stack. The server puts the lock. Its holder cannot remove it. Only a force-unlock with unit:write-forced removes it. The job token of a phase that started before the lock does not pass.
 .
 ## Context
 
