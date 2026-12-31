@@ -16,6 +16,7 @@ Changed by:
 - ADR 439 changes decision 9: one grace, a setting of the runner pool, replaces the values of 10 minutes and 10 seconds.
 - ADR 443 extends decision 3: `run` gets the optional flag `--server-ca-file`.
 - ADR 462 extends decision 6: the variables `TF_CLOUD_HOSTNAME` and `TF_CLOUD_ORGANIZATION` of a step of the role `tool`.
+- ADR 465 extends decision 6: the variable `DUSTPAN_MANAGEMENT_TOKEN_FILE` of a step of the role `tool`.
 
 ## Context
 
