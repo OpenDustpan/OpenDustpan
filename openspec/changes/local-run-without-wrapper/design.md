@@ -4,7 +4,7 @@ The target is docs/roadmap.md M8 item 6 and #4120. See proposal.md for the basel
 
 ## ADR check
 
-See [the proposal](proposal.md#adr-check) for the decisions and amendments. Keep the existing state lock (26), fencing and forced permission (44, 239), whole-unit exclusion (302, 368) and actor identity (369). This slice adds no claim authority or job transition.
+See [the proposal](proposal.md#adr-check) for the decisions and amendments. Keep the existing state lock (26), fencing and forced permission (44, 239), whole-unit exclusion (302, 368) and actor identity (369). The initial lock route adds no job transition. The queue acts before a runner requests a claim. A refusal remains final under ADR 302 decision 2.
 
 ## Agent decisions and tradeoffs
 
@@ -14,6 +14,16 @@ See [the proposal](proposal.md#adr-check) for the decisions and amendments. Keep
 
 ## Remaining design and dependencies
 
-Own the live runner wait before claim acquisition. Persist position by namespace and unit with a stable tie break. Serialize enqueue, holder changes and admission against active claims in both stores. Reconcile missed wakeups after restart. On release, expiry and force-unlock automatically reconsider the head. Before continuation check current actor, authority, namespace, owner, claim and fence in the same admission boundary. Fail closed on read errors. Cover manual, scheduled, background and retry entry points. Never restart a terminal job. The separate strict-case-takes-turns change owns an automatic successor after a blocked claim.
+### Wait before dispatch
 
-Do not infer expiry from a notification. Define a lease and renewal policy with fencing before enabling it. Persist holder interval, reason, end cause and wait evidence with the transition. None of these future transitions are enabled by the route slice.
+Check manual, scheduled, background and retry paths before runner allocation. Under the workspace fence, check the current lock, active claims and earlier waits. Identify a plain acquisition by its server-recorded origin and binding. A session can copy the reason string. Never use that string as proof.
+
+Join the [shared FIFO](../strict-case-takes-turns/design.md#automatic-continuation) under workspace serialization in both stores. Use its sequence and scoped predecessor key. Bind this position to the namespace, workspace, job, actor and lock acquisition IDs. A waiting job has no runner, token or apply claim. Persist the holder, interval, reason, end cause and wait evidence with the transition. Check job and workspace visibility before showing holder details.
+
+A committed release, fenced expiry or force-unlock wakes the queue. Reconcile missed events after restart or failover. A notification alone proves no release. Define a lease and renewal policy with fencing before enabling expiry.
+
+At the head, recheck actor identity, permissions, gates, ownership, namespace fence, lock, claims, source, plan, approval and current state version. Reject stale plans and their approvals. Defer on read failure. Check versions again at dispatch for reads outside the transaction. Serialize admission with authorized cancellation. A committed cancellation retires the position and prevents dispatch even on replay. Admit the same eligible job once and preserve order across competing workers.
+
+### Acquisition race
+
+A local acquisition can still win after dispatch. Bind the refusal to the exact job attempt and lock snapshot under the fence. Record the refusal and reconcile an interrupted block before the attempt can proceed. Store no claim. Return 422 `claim-locked`. The job stays `blocked` across release and restart. Show the new-job request and only authorized holder details. Create no wait or successor for this refusal. The automatic successor in strict-case-takes-turns applies only to strict claim conflicts.

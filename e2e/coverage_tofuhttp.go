@@ -112,7 +112,11 @@ func (coverageTofuHTTPWorkspaces) ForceUnlockLock(
 	return workspace.Workspace{}, false, workspace.ErrNotFound
 }
 
-func (coverageTofuHTTPWorkspaces) Current(_ context.Context, _ workspace.ID) (workspace.StateVersion, error) {
+func (coverageTofuHTTPWorkspaces) ReadStateForClaim(
+	_ context.Context,
+	_ workspace.ID,
+	_ string,
+) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, workspace.ErrNoState
 }
 

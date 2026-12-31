@@ -141,13 +141,13 @@ func succeededScript(sqlSize int64) backupScript {
 		startStatus: http.StatusAccepted,
 		startBody:   `{"id":"` + backupTestID + `"}`,
 		states: []backupStatusResponse{
-			{ID: backupTestID, State: "running", Error: "", Manifest: nil, ExpiryCount: nil},
+			{ID: backupTestID, State: "running", Error: "", Manifest: nil, ExpiryCount: nil, LivingExpiryCount: nil},
 			{
 				ID:          backupTestID,
 				State:       "succeeded",
 				Error:       "",
-				ExpiryCount: nil,
-				Manifest:    &backupManifest{SQLSize: sqlSize, RegistryFiles: nil, LeftOutJobs: nil},
+				ExpiryCount: nil, LivingExpiryCount: nil,
+				Manifest: &backupManifest{SQLSize: sqlSize, RegistryFiles: nil, LeftOutJobs: nil},
 			},
 		},
 	}
@@ -224,7 +224,14 @@ func TestBackupCommandFailedBackup(t *testing.T) {
 		startStatus: http.StatusAccepted,
 		startBody:   `{"id":"` + backupTestID + `"}`,
 		states: []backupStatusResponse{
-			{ID: backupTestID, State: "failed", Error: "target is gone", Manifest: nil, ExpiryCount: nil},
+			{
+				ID:                backupTestID,
+				State:             "failed",
+				Error:             "target is gone",
+				Manifest:          nil,
+				ExpiryCount:       nil,
+				LivingExpiryCount: nil,
+			},
 		},
 	}
 	fake := newBackupFakeServer(t, "test-token", script)

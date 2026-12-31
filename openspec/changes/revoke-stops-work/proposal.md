@@ -10,7 +10,7 @@ ADR 402 accepted RFC 139. Dusty has no delegation now. Dusty acts in a Dusty ses
 
 The user path this change must make work:
 
-1. **API.** End the session, revoke the approval or delete the rule with the routes of the re-written `person-delegates-dusty`. The answer shows the end time and the cause.
+1. **API.** End the session, revoke the approval or delete the rule with the future `dusty-approval` routes. The answer shows the end time and the cause.
 2. **API.** Read the standing objects of a standing approval that ended: a run trigger, a drift schedule or a scheduled change is disabled with the reason `approval-ended` (RFC 139 item 21).
 3. **API.** Send one more agent step that only the ended object allowed, and read the result. With a live session the step asks again. With no live session it is denied with `approval-unavailable` (RFC 139 item 9).
 4. **Docs page.** Read the section on the end of approvals in the audit log guide, and run the verify command as written.
@@ -25,7 +25,7 @@ Errors the person may hit, and the one command that helps:
 
 Evidence for the claims above:
 
-- No Dusty session, agent approval or agent approval rule exists on main. Proof: `rg -n 'approval-ended|approval-unavailable|DustySession' -g '*.go' .` prints nothing. The type `gate.ApprovalRule` on main is the rule of a change gate, not an agent rule. The GLOSSARY term "Approval rule" names it. The objects come from the re-written `person-delegates-dusty`.
+- No Dusty session, agent approval or agent approval rule exists on main. Proof: `rg -n 'approval-ended|approval-unavailable|DustySession' -g '*.go' .` prints nothing. The type `gate.ApprovalRule` on main is the rule of a change gate, not an agent rule. The GLOSSARY term "Approval rule" names it. The objects come from the implementation of `dusty-approval`.
 - The audit log has read and export routes and guides on main. Proof: `internal/api/audit/routes.go:49` (`/api/audit/entries`), `e2e/audit_export_test.go` and `docs/guides/audit-log.md`.
 - The run loop of Dusty has ports and no adapter yet (`docs/roadmap.md`, "Accepted designs that wait for adapters").
 
@@ -46,14 +46,14 @@ Evidence for the claims above:
 
 Out of scope:
 
-- The Dusty session, the approval, the session approval, the approval rule and the hours approval as stored objects, with their routes and the audit entries of their create and grant. They are in the re-written `person-delegates-dusty`.
+- The Dusty session, the approval, the session approval, the approval rule and the hours approval as stored objects, with their routes and the audit entries of their create and grant. They are in the implementation of `dusty-approval`.
 - The agent audit entry shape and the chain check. They are in `every-step-audited`.
 - Drafting and confirming a change order. They are in `dusty-proposes-change-order` and `person-confirms`.
 - The notices before the expiry of a standing approval (RFC 121 decision 15, kept by RFC 139 item 21).
 
 Depends on:
 
-- `person-delegates-dusty`, re-written after ADR 402 (the session, the approvals, the rules, the hours approval and the check order). The re-written change does not exist yet.
+- `dusty-approval` (the session, the approvals, the rules, the hours approval and the check order). Its implementation stays parked.
 - `every-step-audited` (the shape of the denial entry).
 - A change that makes a job, a trigger, a schedule and a Dusty run carry the session ID or the standing approval ID. No such change is in `openspec/changes/` on 5 December 2026. It is a dependency to be written.
 
@@ -140,11 +140,13 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 
 ## Open questions
 
-Open questions: 1, parked
+Open questions: none. Implementation stays parked.
 
-The question below is not decided. ADR 402 "Consequences" gives it to the PM, and RFC 142 holds it. This change is not spec-ready until it has an answer in a repository record.
-
-1. **What does an "allow for N hours" approval match, and how does the server keep it?** The choices are the action, the object or the namespace, and an approval rule of RFC 139 item 7 or an approval object of its own. The tests of the three causes need the stored shape. Decides: the PM, in RFC 142, then a repository record.
+[ADR 442](../../../docs/adr/0442-an-hours-approval-is-an-object-of-its-own.md)
+extends ADR 402 decision 3 (owner). “An hours approval is not an approval
+rule with an expiry.” Match holder, agent principal, namespace, action,
+object kind and stable object ID exactly. Unknown state denies the step
+with `approval-unavailable`. See the [approval scenarios](../dusty-approval/specs/dusty-approval/spec.md).
 
 Questions considered and answered:
 
@@ -163,4 +165,4 @@ Questions considered and answered:
 - What if the store cannot read an approval or a rule? The step gets `ask`, and `deny` with `approval-unavailable` when nobody can answer (RFC 139 item 9). During a database gap the answer is 503 (ADR 298 decision 2).
 - Does a sign-out end an hours approval? No. ADR 402 decision 3.
 - Is an hours approval renewed? No. A new grant is a new approval with a new ID (ADR 402 decision 3).
-- Who may revoke, and what happens on unknown ID, repeat and restore? The re-written `person-delegates-dusty` owns it. An approval has no restore: a new approval has a new ID.
+- Who may revoke, and what happens on unknown ID, repeat and restore? The implementation of `dusty-approval` owns it. An approval has no restore: a new approval has a new ID.

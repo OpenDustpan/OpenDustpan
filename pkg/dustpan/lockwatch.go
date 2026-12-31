@@ -72,5 +72,6 @@ func (s *Server) lockWatchKind() []durable.KindSpec {
 				return nil, nil
 			}},
 		},
+		EndStuck: nil,
 	}}
 }

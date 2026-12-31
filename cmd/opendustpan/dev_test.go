@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -189,11 +190,27 @@ func mustStartDev(t *testing.T, proc *devTestProcess, home string, args ...strin
 		}
 	})
 
+	// The dev start hook runs before the background workers start. Wait for
+	// readiness before the first request, without retrying the request itself.
+	// The TLS tests use their own certificate and client.
+	if strings.HasPrefix(r.url, "http://") {
+		if _, err := healthWhenReady(t, "--listen", healthListenOf(t, r.url), "--tls-cert="); err != nil {
+			t.Fatalf("dev did not become ready: %v", err)
+		}
+	}
+
 	return r
 }
 
 // devGet sends a GET request with an optional bearer token.
 func devGet(t *testing.T, client *http.Client, url, token string) (int, string) {
+	t.Helper()
+
+	status, _, body := devGetResponse(t, client, url, token)
+	return status, body
+}
+
+func devGetResponse(t *testing.T, client *http.Client, url, token string) (int, http.Header, string) {
 	t.Helper()
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
@@ -221,7 +238,7 @@ func devGet(t *testing.T, client *http.Client, url, token string) (int, string) 
 		t.Fatalf("read body: %v", err)
 	}
 
-	return resp.StatusCode, string(body)
+	return resp.StatusCode, resp.Header, string(body)
 }
 
 // devPost sends the one-time code to the dev sign-in.
@@ -789,7 +806,13 @@ func TestDevTLS(t *testing.T) {
 	}
 	defer client.CloseIdleConnections()
 
-	status, body := devGet(t, client, r.url+"/api/dustpan/v1/capabilities", readToken(t, dir))
+	url, token := r.url+"/api/dustpan/v1/capabilities", readToken(t, dir)
+	status, header, body := devGetResponse(t, client, url, token)
+	if devTLSDatabaseBusy(status, header, body) {
+		<-time.After(5 * time.Second)
+		status, body = devGet(t, client, url, token)
+	}
+
 	if status != http.StatusOK || !strings.Contains(body, `"installationKind":"dev"`) {
 		t.Fatalf("capabilities over TLS = %d %s", status, body)
 	}
@@ -801,6 +824,49 @@ func TestDevTLS(t *testing.T) {
 	}
 
 	checkTLSFiles(t, dir, leaf, r.stderr.String())
+}
+
+// devTLSDatabaseBusy recognizes the server's request to repeat this GET.
+// The public readiness probe skips the IP allowlist read that can time out
+// while the dev server opens its database connections.
+func devTLSDatabaseBusy(status int, header http.Header, body string) bool {
+	if status != http.StatusServiceUnavailable || header.Get("Retry-After") != "5" {
+		return false
+	}
+	var problem struct {
+		Code string `json:"errorCode"`
+	}
+
+	return json.Unmarshal([]byte(body), &problem) == nil && problem.Code == "namespace.unavailable"
+}
+
+func TestDevTLSDatabaseBusy(t *testing.T) {
+	t.Parallel()
+	const busy = `{"errorCode":"namespace.unavailable"}`
+
+	for name, tc := range map[string]struct {
+		status      int
+		delay, body string
+		want        bool
+	}{
+		"busy":          {503, "5", busy, true},
+		"other status":  {500, "5", busy, false},
+		"missing delay": {503, "", busy, false},
+		"other delay":   {503, "1", busy, false},
+		"other code":    {503, "5", `{"errorCode":"other"}`, false},
+		"malformed":     {503, "5", "{", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			header := make(http.Header)
+			if tc.delay != "" {
+				header.Set("Retry-After", tc.delay)
+			}
+			if got := devTLSDatabaseBusy(tc.status, header, tc.body); got != tc.want {
+				t.Fatalf("database busy = %t, want %t", got, tc.want)
+			}
+		})
+	}
 }
 
 // checkTLSFiles proves the files and the banner of a start with --tls.

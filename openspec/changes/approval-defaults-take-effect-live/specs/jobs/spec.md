@@ -107,6 +107,50 @@ The claim of an apply phase of an OpenTofu workspace SHALL store an accepted cla
 - **WHEN** a person deletes the workspace while the job holds its claim
 - **THEN** the job ends as usual, and the audit entry of the end of the claim names the workspace as it was before the delete
 
+### Requirement: The job of the whole-workspace claim stores its state
+
+The server SHALL store each state that the job uploads under its live claim of the whole workspace with the exact bytes of the job, whatever the apply changed. It SHALL refuse a state with another lineage or with a serial that is not higher than the current one. It SHALL refuse a state when the current version is neither the base of the claim nor a version of the same attempt of the job.
+
+#### Scenario: The apply changes more than managed resources
+
+- **WHEN** the job uploads a state with other outputs, another data source, a deleted resource or another provider
+- **THEN** the server stores the document unchanged as the current version
+
+#### Scenario: The client encrypted the state
+
+- **WHEN** the job uploads a state that the client encrypted
+- **THEN** the server stores the document unchanged as the current version
+
+#### Scenario: The first apply of a workspace
+
+- **WHEN** the claim records that there was no state, and the job uploads two states one after the other
+- **THEN** the server stores both, and the audit entry of each names no base
+
+#### Scenario: The job skips serials
+
+- **WHEN** the current state has serial 40 and the same attempt uploads serial 43 under its exclusive claim
+- **THEN** the server stores serial 43 and the exact submitted bytes, also for encrypted state
+
+#### Scenario: The claim ends during an HTTP write
+
+- **WHEN** the claim ends while the request body streams but the HTTP lock remains
+- **THEN** the server returns 409 and stores no version
+
+#### Scenario: The runner lost the durable claim before the first snapshot
+
+- **WHEN** a job declared a state and its durable claim expired or another runner took the phase before the upload committed
+- **THEN** the commit transaction refuses the old attempt, even if the workspace lock and the whole-workspace claim still exist
+
+#### Scenario: Another attempt made the current version
+
+- **WHEN** the current version comes from an earlier attempt of the job
+- **THEN** the server refuses the upload and changes nothing
+
+#### Scenario: The claim ended before the upload
+
+- **WHEN** the claim ended, and the job uploads its state after that
+- **THEN** the server refuses the upload and changes nothing
+
 ### Requirement: A phase that changes dispatches again only after a claim that the job knows
 
 The server SHALL NOT dispatch again a phase whose earlier claim began a change. It SHALL NOT dispatch a phase that changes resources when the operation of the phase had a claim that the job does not know.

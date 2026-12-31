@@ -65,14 +65,16 @@ func TestNamespacePrincipalsWithOneNameStayApart(t *testing.T) {
 	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
 	h.createWorkspace("web")
 	h.call(http.MethodPost, "/api/server/namespaces", `{"name":"beta"}`, http.StatusCreated)
-	h.call(http.MethodPut, "/api/dustpan/v1/namespaces/acme/approval-default", `{"count":3}`, http.StatusOK)
-
-	job := waitingRefresh(h)
 	lock := "/api/inventory/unit-lock?unit=" + url.QueryEscape("opentofu:acme/web")
 
 	first, other := newNamedBot(h, "acme"), newNamedBot(h, "beta")
 	grantAdmin(h, "acme", first)
 	grantAdmin(h, "beta", other)
+	// A second approver keeps the job waiting after the first vote.
+	second := approvalCaller(h, "release")
+	h.call(http.MethodPut, approvalDefaultRoute,
+		`{"count":2,"approvers":{"machineIds":["`+first.ID+`","`+second.id+`"]}}`, http.StatusOK)
+	job := waitingRefresh(h)
 
 	if first.Name != botName || other.Name != botName || first.Subject == other.Subject {
 		t.Fatalf("principals = %q, %q and %q, %q, want one name and two subjects",
@@ -108,12 +110,41 @@ func TestNamespacePrincipalsWithOneNameStayApart(t *testing.T) {
 	h.token = again.secret
 	h.call(http.MethodDelete, lock, "", http.StatusConflict)
 
-	answer := h.call(http.MethodPost, job+"/approvals", approve, http.StatusCreated)
-	if !strings.Contains(answer, first.Subject) || !strings.Contains(answer, again.Subject) {
-		t.Errorf("approvals = %s, want one of %s and one of %s", answer, first.Subject, again.Subject)
+	// A namespace grant alone cannot transfer the old principal's gate.
+	refused := h.call(http.MethodPost, job+"/approvals", approve, http.StatusForbidden)
+	if !strings.Contains(refused, `"errorCode":"job.no-requirement"`) {
+		t.Fatalf("approval by the replacement = %s, want job.no-requirement", refused)
 	}
 
+	var doc namedJob
+	h.decode(h.call(http.MethodGet, job, "", http.StatusOK), &doc)
+	if len(doc.Phases) != 1 || len(doc.Phases[0].Approvals) != 1 ||
+		doc.Phases[0].Approvals[0].Subject != first.Subject {
+		t.Fatalf("job = %+v, want only the original approval by %s", doc, first.Subject)
+	}
+
+	checkReplacementApproval(h, again)
 	checkAuditNames(h, first.Subject, again.Subject)
+}
+
+// A new job can accept the replacement when its gate names the new ID.
+func checkReplacementApproval(h *rtHarness, again namedBot) {
+	h.t.Helper()
+
+	h.token = ""
+	h.call(http.MethodPut, approvalDefaultRoute,
+		`{"count":1,"approvers":{"machineIds":["`+again.ID+`"]}}`, http.StatusOK)
+	path := waitingRefreshInPool(h, "replacement")
+
+	h.token = again.secret
+	h.call(http.MethodPost, path+"/approvals", approveBody, http.StatusCreated)
+
+	var doc namedJob
+	h.decode(h.call(http.MethodGet, path, "", http.StatusOK), &doc)
+	if len(doc.Phases) != 1 || len(doc.Phases[0].Approvals) != 1 ||
+		doc.Phases[0].Approvals[0].Subject != again.Subject {
+		h.t.Fatalf("job = %+v, want only the replacement approval by %s", doc, again.Subject)
+	}
 }
 
 // namedAuditEntry is the subject of an audit entry with its name.

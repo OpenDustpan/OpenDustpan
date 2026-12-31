@@ -16,7 +16,8 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Runner job starts while a plain run holds the lock | Server holds the runner job in the FIFO whole-unit lock queue behind the named plain holder, and the job starts after release, expiry, or force-unlock. | `tofu apply -lock-timeout=10m` |
+| Runner job starts while a plain run holds the lock | The job waits without a runner. An authorized reader sees the holder and lock start time. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
+| A plain lock wins the race after dispatch | The server refuses the claim. The job ends as `blocked`. Start a new job after release. | `POST /api/dustpan/v1/namespaces/{namespace}/jobs` |
 | Second plain run tries to lock the same workspace | Server refuses with the TFE lock-held error naming the holder identity and lock ID and the wrapper as the claim path, and changes nothing. Wait with lock-timeout or retry after release. | `tofu apply -lock-timeout=10m` |
 | Plain run tries to lock while a runner claim is active | Server refuses with the claim-conflict error identifying only the conflict details the caller may see and changes nothing. | `tofu plan -lock-timeout=10m` |
 
@@ -31,7 +32,9 @@ Evidence for the claims above:
 ## What Changes
 
 - Plain TFE-compatible lock with no associated claim takes the whole-unit lock with reason local-without-wrapper.
-- Runner job that starts during a plain holder waits in the FIFO whole-unit lock queue and starts after release, expiry, or force-unlock.
+- When the server knows of a plain holder, it queues the job in FIFO order before dispatch. It allocates no runner. A caller with permission can cancel with `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel`.
+- On release, fenced expiry or force-unlock, recheck current permissions, gates and plan freshness before dispatch. Continue the same job only if eligible.
+- If a plain lock wins after dispatch, claim registration returns 422 `claim-locked` and stores no claim. The job ends as `blocked` without retry or automatic successor. Other locks keep their existing behavior.
 - Workspace row, wait record, history, and audit name the plain lock holder with interval, end cause, and reason.
 
 Out of scope:
@@ -56,12 +59,12 @@ Where the path still costs the person time or surprises them:
 
 ## What main already does
 
-Baseline 78ae500435ff, for M8 item 6 and #4120.
+Baseline 35a91a8474b3, for M8 item 6 and #4120.
 
 - internal/api/tfe/routes.go:267 registers workspace actions. POST /api/v2/workspaces/{id}/actions/lock and unlock require unit:write. Force-unlock requires unit:write-forced.
-- internal/api/tfe/locks.go:185 lockWorkspace takes the request reason. At line 275 lockOnce checks the gates and passes the subject, token binding and job mark to the service.
-- pkg/workspace/service.go:859 LockForJobInCollection uses the collection check and workspace revision. pkg/workspace/workspace.go:327 lock mints the ID.
-- internal/api/tfe/workspaces.go:818 renders the live lock. The 409 in locks.go:60 lockConflictDetail carries the holder only.
+- internal/api/tfe/locks.go:77 acquisitionReason sets the local reason for a stored access token outside a job. Other callers can supply the same text.
+- pkg/workspace/service.go:885 LockForJobInCollection uses the collection check and workspace revision. pkg/workspace/workspace.go:372 lock mints the ID.
+- internal/api/tfe/workspaces.go:818 renders the live lock. The 409 preserves the holder detail and can include a visible acquisition ID.
 - docs/guides/long-held-locks.md describes notification without removal. Expiry still needs implementation.
 
 ## ADR check
@@ -103,15 +106,16 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Current rule: this ADR, with ADR 368, 369.
 - Quote: "Work that the server cannot prove disjoint takes turns."
 - Quote: "The `dustpan` CLI wraps the real `tofu` or `pulumi` CLI on the machine of the user, in the same way as the runner wrapper does."
-- Effect: A plain local run without the wrapper keeps the whole-unit lock and takes turns with runner jobs; the wrapper path that takes part in claims comes from the claim model and the later wrapper protocol.
+- Quote: “A runner job turns the refusal into the status "blocked".”
+- Effect: A runner job can wait before dispatch because it has requested no claim. A refused claim against a plain holder ends the job. Plain OpenTofu keeps its own `-lock-timeout`.
 - Conflict: none.
 
 ## Open questions
 
 none
 
-Questions considered and answered by the agent for this slice (no new owner approval):
+Owner decision of 2026-12-31 and implementation choices
 
-- Who waits? Per M8 item 6 and #4120 this change owns durable FIFO admission before a runner takes a claim. A refused claim that already ended a job belongs to strict-case-takes-turns. See tasks 2 and 3.
+- Who waits? Per M8 item 6 and #4120 this change owns durable FIFO admission before a runner takes a claim. This change also owns the race against a plain holder. Only strict claim conflicts use the automatic successor of strict-case-takes-turns. See tasks 2 and 3.
 - What identifies the local path? Use the authenticated stored access token on the TFE lock route as a proxy for the documented laptop path. See design.md for limits. ADR 368 decision 7 keeps whole-unit cases and ADR 369 decision 1 preserves the actor.
-- What ends a wait? Release, expiry or force-unlock must each trigger automatic continuation. Notification alone cannot release a lock. Task 3 requires a safe expiry policy before enabling expiry.
+- What ends a wait? Release, expiry or force-unlock must each trigger a new admission check. Notification alone cannot release a lock. Task 3 requires a safe expiry policy before enabling expiry.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -59,7 +60,7 @@ var errUnknownDurableState = errors.New("durable operation row has an unknown st
 
 // durableColumns selects every column of durable_operations, in the order of
 // db.DurableOperation.
-const durableColumns = `SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, ` +
+const durableColumns = `SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, ` +
 	`last_error, claim_owner, claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, ` +
 	`updated_at_ms, required_labels, avoid_owners, avoid_until_ms`
 
@@ -346,16 +347,29 @@ func claimNext(
 			continue
 		}
 
-		row = takeClaim(row, req, now)
+		op, claimErr := claimDue(ctx, q, row, req, now)
 
-		if writeErr := writeDurable(ctx, q, row); writeErr != nil {
-			return durable.Operation{}, false, writeErr
-		}
-
-		op, loadErr := loadDurable(ctx, q, row)
-
-		return op, true, loadErr
+		return op, claimErr == nil, claimErr
 	}
+}
+
+// claimDue claims the due operation row for req, and counts the expiry of the
+// claim that it takes over.
+func claimDue(
+	ctx context.Context, q *db.Queries, row db.DurableOperation, req durable.ClaimRequest, now int64,
+) (durable.Operation, error) {
+	row, err := countExpiry(ctx, q, row)
+	if err != nil {
+		return durable.Operation{}, err
+	}
+
+	row = takeClaim(row, req, now)
+
+	if err := writeDurable(ctx, q, row); err != nil {
+		return durable.Operation{}, err
+	}
+
+	return loadDurable(ctx, q, row)
 }
 
 // claimStarted claims the pending operation id that the transaction of q
@@ -393,14 +407,45 @@ func claimStarted(
 	return loadDurable(ctx, q, row)
 }
 
-// takeClaim gives row a new claim for req at now.
-func takeClaim(row db.DurableOperation, req durable.ClaimRequest, now int64) db.DurableOperation {
-	if row.State == string(durable.StateRunning) {
-		// A running operation is due only when its claim expired: its
-		// holder stopped without an end write.
-		row.Expiries++
+// countExpiry returns the due operation row with the expiry of its claim
+// counted, and keeps the expired claim when its holder stopped. A running operation is due
+// only when its claim expired: its holder stopped without an end write. The
+// expiry is a living one when the holder wrote a heartbeat after it: that
+// instance lived through a gap, or its step did not end. A row with no owner
+// has a holder that stopped.
+func countExpiry(ctx context.Context, q *db.Queries, row db.DurableOperation) (db.DurableOperation, error) {
+	if row.State != string(durable.StateRunning) {
+		return row, nil
 	}
 
+	alive, err := q.CountDurableHeartbeatAfter(ctx, db.CountDurableHeartbeatAfterParams{
+		Owner: row.ClaimOwner.String, ExpiredAtMs: row.ClaimExpiresAtMs.Int64,
+	})
+	if err != nil {
+		return row, fmt.Errorf("read the heartbeat of the holder: %w", err)
+	}
+
+	if alive > 0 {
+		row.LivingExpiries++
+
+		return row, nil
+	}
+
+	err = q.InsertDurableExpiry(ctx, db.InsertDurableExpiryParams{
+		OperationID: row.ID, ClaimToken: row.ClaimToken,
+		Owner: row.ClaimOwner.String, ExpiredAtMs: row.ClaimExpiresAtMs.Int64,
+	})
+	if err != nil {
+		return row, fmt.Errorf("keep the expired claim: %w", err)
+	}
+
+	row.Expiries++
+
+	return row, nil
+}
+
+// takeClaim gives row a new claim for req at now.
+func takeClaim(row db.DurableOperation, req durable.ClaimRequest, now int64) db.DurableOperation {
 	row.State = string(durable.StateRunning)
 	row.Attempt++
 	// The token grows on each claim and never goes back, also when a claim
@@ -568,6 +613,107 @@ func (o *DurableOperations) ReleaseAtDeadline(ctx context.Context, c durable.Cla
 // GiveBack implements durable.Store.
 func (o *DurableOperations) GiveBack(ctx context.Context, c durable.Claim) error {
 	return o.store.endAttempt(ctx, c, giveBackEnd, o.store.inControlTx)
+}
+
+// RecheckExpiries implements durable.Store.
+func (o *DurableOperations) RecheckExpiries(ctx context.Context, c durable.Claim) (durable.ExpiryCounts, error) {
+	s := o.store
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var counts durable.ExpiryCounts
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		row, now, err := liveDurable(ctx, q, c.Operation, c.Token)
+		if err != nil {
+			return err
+		}
+
+		refuted, err := q.DeleteRefutedDurableExpiries(ctx, row.ID)
+		if err != nil {
+			return fmt.Errorf("delete the refuted expiries: %w", err)
+		}
+
+		living, err := livingExpiries(ctx, q, row.ID, refuted)
+		if err != nil {
+			return err
+		}
+
+		row.Expiries -= int64(len(refuted))
+		row.LivingExpiries += living
+		counts = durable.ExpiryCounts{Expiries: int(row.Expiries), Living: int(row.LivingExpiries)}
+
+		if len(refuted) == 0 {
+			return nil
+		}
+
+		row.UpdatedAtMs = now
+
+		return writeDurable(ctx, q, row)
+	})
+	if err != nil {
+		return durable.ExpiryCounts{}, fmt.Errorf("check the expiries of durable operation %s: %w", c.Operation, err)
+	}
+
+	return counts, nil
+}
+
+// livingExpiries returns how many of the refuted expiries, in Unix
+// milliseconds, are after the last recorded step of operation id: the living
+// expiries of the step that did not end.
+func livingExpiries(ctx context.Context, q *db.Queries, id string, refuted []int64) (int64, error) {
+	if len(refuted) == 0 {
+		return 0, nil
+	}
+
+	last, err := q.LastDurableStepAt(ctx, id)
+	if err != nil {
+		return 0, fmt.Errorf("read the last step: %w", err)
+	}
+
+	var living int64
+
+	for _, at := range refuted {
+		if at > last {
+			living++
+		}
+	}
+
+	return living, nil
+}
+
+// FailStuck implements durable.Store.
+func (o *DurableOperations) FailStuck(ctx context.Context, c durable.Claim, stuck durable.StuckStepError) error {
+	if err := stuck.Validate(); err != nil {
+		return fmt.Errorf("fail durable operation %s: %w", c.Operation, err)
+	}
+
+	s := o.store
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		row, now, err := liveDurable(ctx, q, c.Operation, c.Token)
+		if err != nil {
+			return err
+		}
+
+		end := failEnd(durable.Failure{Message: stuck.Error(), Final: true, RetryAfter: 0})
+		if endErr := endClaim(ctx, q, c, end); endErr != nil || row.CancelRequested {
+			return endErr
+		}
+
+		_, err = appendAuditEntry(ctx, q, codec.StuckStepEntry(durable.Kind(row.Kind), c.Operation, stuck, now))
+
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("fail durable operation %s: %w", c.Operation, err)
+	}
+
+	return nil
 }
 
 // txRunner is a transaction of the store that runs fn with the queries of the
@@ -1024,6 +1170,18 @@ func insertStep(ctx context.Context, q *db.Queries, at stepAt, f durable.StepFen
 		return fmt.Errorf("insert durable step: %w", err)
 	}
 
+	failed, err := q.CountDurableStep(ctx, db.CountDurableStepParams{OperationID: row.ID, Name: durable.StepFailed})
+	if err != nil {
+		return fmt.Errorf("read the failure of the operation: %w", err)
+	}
+
+	// The step ended, so its living expiries end too. The record of a failure
+	// ends no step: from it on, the count stays, so that a reader sees why the
+	// operation ended.
+	if failed == 0 {
+		row.LivingExpiries = 0
+	}
+
 	row.UpdatedAtMs = now
 
 	return writeDurable(ctx, q, row)
@@ -1109,9 +1267,13 @@ func restartDurable(
 		return "", false, fmt.Errorf("delete durable steps: %w", err)
 	}
 
+	if err := q.DeleteDurableExpiries(ctx, row.ID); err != nil {
+		return "", false, fmt.Errorf("delete durable expiries: %w", err)
+	}
+
 	row = clearClaim(row, now)
 	row.State, row.NotBeforeMs = string(durable.StatePending), now
-	row.Expiries, row.DeadlineReleases, row.Failures, row.LastError = 0, 0, 0, ""
+	row.Expiries, row.LivingExpiries, row.DeadlineReleases, row.Failures, row.LastError = 0, 0, 0, 0, ""
 	row.CancelRequested, row.CancelRequestedAtMs = false, 0
 	// The refusals of the run before do not count for the next run.
 	row.AvoidOwners, row.AvoidUntilMs = "[]", 0
@@ -1125,6 +1287,7 @@ func writeDurable(ctx context.Context, q *db.Queries, row db.DurableOperation) e
 		State:               row.State,
 		Attempt:             row.Attempt,
 		Expiries:            row.Expiries,
+		LivingExpiries:      row.LivingExpiries,
 		DeadlineReleases:    row.DeadlineReleases,
 		Failures:            row.Failures,
 		LastError:           row.LastError,
@@ -1214,6 +1377,7 @@ func loadDurable(ctx context.Context, q *db.Queries, row db.DurableOperation) (d
 		Attempt:          int(row.Attempt),
 		Failures:         int(row.Failures),
 		Expiries:         int(row.Expiries),
+		LivingExpiries:   int(row.LivingExpiries),
 		DeadlineReleases: int(row.DeadlineReleases),
 		LastError:        row.LastError,
 		Claim:            claimOf(row),
@@ -1264,6 +1428,7 @@ func queryDurableRows(ctx context.Context, tx *sql.Tx, query string, args []any)
 			&row.State,
 			&row.Attempt,
 			&row.Expiries,
+			&row.LivingExpiries,
 			&row.DeadlineReleases,
 			&row.Failures,
 			&row.LastError,
