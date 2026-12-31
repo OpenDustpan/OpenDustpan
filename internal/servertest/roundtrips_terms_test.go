@@ -141,6 +141,9 @@ func restoreTerms() []tripTerm {
 		// reads it only for its column check, 1 round trip, so each costs 1 less than the 2 that
 		// perOther gives.
 		{"eventReceipt", -2},
+		// The empty file_sets table costs two fewer trips than perTable.
+		// The staged check and the two reads of blob references add three.
+		{"fileSets", 3 - 2},
 		// The change in the fixed part for the two tables of the first administrator. The
 		// measured restore makes 3 round trips fewer than the model gives for them, at 3 and at
 		// 30 units, so the count does not grow with the units:

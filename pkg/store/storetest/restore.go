@@ -132,6 +132,7 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 		{name: "staging keeps a checkpoint held in blobs", test: testRestoreStagingKeepsCheckpointBlobs},
 		{name: "a restore keeps the journal rows of a running update", test: testRestoreJournalBlob},
 		{name: "a restore keeps the live durable operations", test: testRestoreKeepsDurableOperations},
+		{name: "a restore keeps the owners that an operation avoids", test: testRestoreKeepsAvoidedOwners},
 		{name: "a restore keeps the live runner control rows", test: testRestoreKeepsRunnerControlRows},
 		{name: "a restore keeps the live used ticket records", test: testRestoreKeepsUsedTickets},
 		{name: "a restore keeps the live used assertion records", test: testRestoreKeepsUsedAssertions},

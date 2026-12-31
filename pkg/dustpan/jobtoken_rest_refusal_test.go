@@ -188,9 +188,11 @@ func (s *jobTokenServer) putState(t *testing.T, name, state string) {
 	}
 }
 
-// unitObject returns the unit of the workspace name with its stable unit ID.
-func (s *jobTokenServer) unitObject(t *testing.T, name string) identity.Object {
+// networkUnit returns the network workspace with its stable unit ID.
+func (s *jobTokenServer) networkUnit(t *testing.T) identity.Object {
 	t.Helper()
+
+	const name = "network"
 
 	entries, err := s.st.ListUnits(t.Context(), "acme")
 	if err != nil {
@@ -211,6 +213,16 @@ func (s *jobTokenServer) unitObject(t *testing.T, name string) identity.Object {
 	t.Fatalf("the namespace acme has no unit %s", name)
 
 	return identity.Object{}
+}
+
+// createCollection makes the collection infra, which putState puts each unit into.
+func (s *jobTokenServer) createCollection(t *testing.T) {
+	t.Helper()
+
+	status, body := s.admin(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/collections", `{"name":"infra"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create collection = %d %s, want 201", status, body)
+	}
 }
 
 // createPool makes a pool for jobs and returns its ID.
@@ -242,6 +254,13 @@ type jobTokenRunner struct {
 func (s *jobTokenServer) join(t *testing.T, pool string) jobTokenRunner {
 	t.Helper()
 
+	return s.joinAs(t, pool, "builder-1")
+}
+
+// joinAs is join for a runner with a name. A pool has one runner of each name.
+func (s *jobTokenServer) joinAs(t *testing.T, pool, name string) jobTokenRunner {
+	t.Helper()
+
 	status, body := s.admin(t, http.MethodPost,
 		"/api/dustpan/v1/namespaces/acme/runner-pools/"+pool+"/join-tokens", "")
 	if status != http.StatusCreated {
@@ -260,9 +279,9 @@ func (s *jobTokenServer) join(t *testing.T, pool string) jobTokenRunner {
 	}
 
 	raw, err := json.Marshal(protocol.JoinRequest{
-		Token: created.Token, Pool: pool, Name: "builder-1", Kind: string(runner.KindMachine),
+		Token: created.Token, Pool: pool, Name: name, Kind: string(runner.KindMachine),
 		Isolation: string(runner.IsolationGVisor), Labels: nil, PublicKey: pub,
-		Proof: ed25519.Sign(priv, runner.JoinChallenge(issuerServerURL, pool, "builder-1", created.Token)),
+		Proof: ed25519.Sign(priv, runner.JoinChallenge(issuerServerURL, pool, name, created.Token)),
 	})
 	if err != nil {
 		t.Fatalf("encode the join request: %v", err)
@@ -364,6 +383,7 @@ func (s *jobTokenServer) dispatchJob(t *testing.T, pool string, unit identity.Ob
 		Waits:     0,
 		HeldToken: 0,
 		Decision:  nil,
+		Earlier:   nil,
 	}}
 	j.StartedBy, j.StartedByID = "ada", "prn-ada"
 	j.Source = job.SourceAPI
@@ -387,7 +407,7 @@ func (s *jobTokenServer) issueJobToken(t *testing.T) (string, *session.Session) 
 	r := s.join(t, pool)
 
 	s.newJobStarter(t)
-	s.dispatchJob(t, pool, s.unitObject(t, "network"))
+	s.dispatchJob(t, pool, s.networkUnit(t))
 
 	status, body := s.call(t, r, protocol.PathPoll, protocol.PollRequest{
 		Wait: protocol.FromStd(2 * time.Second), AssignmentVersion: runner.AssignmentVersion,
@@ -488,10 +508,7 @@ func TestJobTokenRefusedOnRESTRoute(t *testing.T) {
 
 	s := newJobTokenServer(t)
 
-	status, body := s.admin(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/collections", `{"name":"infra"}`)
-	if status != http.StatusCreated {
-		t.Fatalf("create collection = %d %s, want 201", status, body)
-	}
+	s.createCollection(t)
 
 	otherState := fmt.Sprintf(`{"version":4,"serial":1,"lineage":"l1","terraform_version":"1.9.0",`+
 		`"outputs":{"o":{"value":%q,"type":"string"}},"resources":[]}`, otherStateMarker)
@@ -542,7 +559,7 @@ func TestJobTokenRefusedOnRESTRoute(t *testing.T) {
 		t.Fatalf("new secret: %v", err)
 	}
 
-	status, body = s.do(t, http.MethodGet, "/tofu/state/acme/other", "Bearer "+unknown.Reveal(), "")
+	status, body := s.do(t, http.MethodGet, "/tofu/state/acme/other", "Bearer "+unknown.Reveal(), "")
 	checkRefusal(t, refusalWant{
 		name: "state read with an unknown token", status: http.StatusUnauthorized, text: tokenEndText,
 	}, status, body, token)

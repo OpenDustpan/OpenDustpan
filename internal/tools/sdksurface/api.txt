@@ -2510,6 +2510,7 @@ const pkg/secret.DefaultMaxBatchBytes untyped int = 33554432
 const pkg/secret.ItemKeyAttemptDeadline time.Duration = 1800000000000
 const pkg/secret.ItemKeyBlobClockSkew time.Duration = 900000000000
 const pkg/secret.ItemKeyBlobGracePeriod time.Duration = 86400000000000
+const pkg/secret.ItemKindFileSet pkg/secret.ItemKind = "file-set"
 const pkg/secret.ItemKindJobLog pkg/secret.ItemKind = "job-log"
 const pkg/secret.ItemKindPlan pkg/secret.ItemKind = "plan"
 const pkg/secret.ItemKindState pkg/secret.ItemKind = "state"
@@ -3353,6 +3354,7 @@ func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
 func (*pkg/job.OperationEnd).Refuse(refusals []pkg/job.Refusal, now time.Time) []pkg/job.Refusal
 func (*pkg/job.OperationEnd).Validate() error
+func (*pkg/job.Phase).Attempt(reason string, now time.Time) pkg/job.PhaseAttempt
 func (*pkg/job.PlanDecision).NextEvaluation() (time.Time, bool)
 func (*pkg/job.PlanDecision).Validate() error
 func (*pkg/job.PlanDecision).Wait() pkg/job.WaitReason
@@ -7642,7 +7644,8 @@ type pkg/job.Outcome struct{Succeeded bool; Message string; ResourcesLeft *pkg/j
 type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string; Args []string}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
-type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Waits int; Refusals []pkg/job.Refusal; HeldToken int64; Executor string; Steps []pkg/job.StepRecord; ProxyLogs []pkg/job.ProxyLog; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; Decision *pkg/job.PlanDecision; StartedAt time.Time; FinishedAt time.Time}
+type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Waits int; Refusals []pkg/job.Refusal; HeldToken int64; Executor string; Steps []pkg/job.StepRecord; ProxyLogs []pkg/job.ProxyLog; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; Decision *pkg/job.PlanDecision; StartedAt time.Time; FinishedAt time.Time; Earlier []pkg/job.PhaseAttempt}
+type pkg/job.PhaseAttempt struct{Claims int; Steps int; Executor string; StateVersion string; Plan string; Reason string; StartedAt time.Time; FinishedAt time.Time; ReplacedAt time.Time}
 type pkg/job.PhaseClaim struct{Job pkg/job.ID; Phase int; Claim pkg/durable.Claim; Fence pkg/namespace.Fence}
 type pkg/job.PhaseClock struct{Jobs pkg/job.Store}
 type pkg/job.PhaseKind string

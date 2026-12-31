@@ -194,6 +194,7 @@ func restoreJob(unit identity.Object) job.Job {
 			Waits:     0,
 			HeldToken: 0,
 			Decision:  nil,
+			Earlier:   nil,
 		}
 	}
 

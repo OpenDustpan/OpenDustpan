@@ -163,6 +163,7 @@ func storeDriftJob(t *testing.T, b DriftBackend, u graph.Unit, purpose job.Purpo
 			Waits:     0,
 			HeldToken: 0,
 			Decision:  nil,
+			Earlier:   nil,
 		}},
 		Intent:           nil,
 		Cleanup:          nil,
