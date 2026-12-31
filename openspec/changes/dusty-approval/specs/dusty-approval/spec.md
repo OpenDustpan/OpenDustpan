@@ -81,10 +81,17 @@ default to off for `operate`. A deny cannot be overridden by a wider scope.
 - **AND** deleting it ends its effect. A disabled scope or forbidden expiry creates no rule
 - **AND** while `freshAuthEnabled` is on, a new allow rule or a policy change that widens access needs a fresh step of the person. Without it, the server refuses the change and records one denial
 
+#### Scenario: AlwaysCap
+
+- **WHEN** always is enabled and no administrator has set a finite cap
+- **THEN** the person can select no expiry without separate permission. The default is seven days. An hours approval always expires
+- **AND** if an administrator sets a one-day cap before the answer, reject no expiry, seven days and 30 days with a denial and no rule. Require an explicit one-day choice
+- **AND** if the server cannot read the cap, it grants no rule
+
 #### Scenario: Cut
 
 - **WHEN** the person or administrator revokes an hours or always approval, the person or Dusty is disabled, or the backing namespace grant ends
-- **THEN** the approval ends with one entry naming ID, cause, actor and time. Restoring access cannot reactivate it
+- **THEN** the approval ends immediately, even for a rule with no expiry, with one entry naming ID, cause, actor and time. Restoring access cannot reactivate it
 - **AND** ending a session, rule or approval requires no fresh step under either authentication setting
 
 ### Requirement: Recheck authority at each step
@@ -126,8 +133,8 @@ and is empty without one, subject to the unknown ID denial below.
 #### Scenario: Evidence
 
 - **WHEN** an authorized person inspects an hours use
-- **THEN** one use entry names approval ID, action and object ID in addition to the action entry with that ID. Why names both grants, approval, creator, holder, scope, grant time and expiry
-- **AND** grant, expiry and revoke each accept an approval-only block without a run. Record one entry per request, answer, use, expiry, rule creation, use, expiry, deletion and policy change. Support filters by session and rule
+- **THEN** exactly one separate use entry names approval ID, action and object ID in addition to the action entry with that ID. Why names both grants, approval, creator, holder, scope, grant time and expiry
+- **AND** grant, expiry and revoke each accept an approval-only block without a run. Record one entry per request, answer, approval use, expiry and policy change. A grant that records an answer counts once. Record one entry per rule creation, use, expiry and deletion. Support filters by session and rule
 
 #### Scenario: BadID
 

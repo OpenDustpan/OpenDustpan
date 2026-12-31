@@ -6,7 +6,7 @@ Roadmap: [Dusty](../../../docs/roadmap.md), line 741. The decisions below replac
 A developer wants Dusty to repeat one action on one stack for two hours.
 They need to see what survives sign-out and which grant allowed each call.
 This draft replaces the [withdrawn proposal](../person-delegates-dusty/proposal.md)
-for #4128. It proposes behavior only.
+for #4128. Implementation stays parked. All implementation tasks stay open.
 
 1. From the API, start a conversation with a console session or a personal
    access token. List own sessions and inspect the effective limits. If the
@@ -96,7 +96,14 @@ contracts before the code.
 
 ## Open questions
 
-1. Does "no expiry" for an always approval need an explicit permission of the
-   administrator? ADR 402 decision 2 offers "no expiry" and caps the longest
-   expiry. It does not say how the cap treats "no expiry". The draft requires
-   the permission. The owner decides.
+Open questions: none.
+
+- Does "no expiry" need separate permission? The owner clarified ADR 402
+  decision 2. “Permit no expiry unless an administrator sets a finite cap.”
+  The default choice for always is seven days. The 30 days in RFC 139
+  item 13 is a choice, not a default cap.
+- Can an hours approval use the same rule? ADR 442 requires a separate
+  object with a fixed expiry. The owner confirmed this on 2026-12-31.
+- Does this restore any delegation work? The owner closed the
+  [withdrawn questionnaire](../person-delegates-dusty/proposal.md#open-questions)
+  on 2026-12-31. Only the applicable client contracts keep those answers.

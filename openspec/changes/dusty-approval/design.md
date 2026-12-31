@@ -52,8 +52,8 @@ storing the credential. The run, conversation and source have separate IDs.
 ### Proposed defaults for review
 
 The lead decided the activity rule and the batch rule on 2026-12-22. The
-permission for no expiry is an [open question](proposal.md#open-questions) for
-the owner. The other choices are inferences for this draft.
+[owner's answer](proposal.md#open-questions) sets the expiry choices for
+always. The other choices are inferences for this draft.
 
 - Count accepted person messages and answers as activity. Polls, retries
   and Dusty's own turns cannot keep a session open. At equality the deadline
@@ -61,9 +61,14 @@ the owner. The other choices are inferences for this draft.
 - Start at once and one exact target. Show the wider match, changed argument
   risk and survival across sign-out before consent. Require a deliberate
   choice for each widening. Offer reusable scopes for read and propose
-  within policy. Start the always cap at 30 days as in RFC 139 item 13.
-  Require explicit administrator permission for no expiry. If the default
-  is unavailable, require a valid selection. Never substitute a duration.
+  within policy.
+- For always, offer 1, 7 (default) or 30 days and no expiry. A finite
+  administrator cap removes no expiry and each duration above the cap.
+  If the cap excludes seven days, require a permitted selection. Never
+  substitute a duration. If no choice remains, omit always. Check the
+  effective cap again at grant. A failed read cannot establish that
+  there is no cap. Even without a time limit, all revocation checks apply.
+  Hours always require an expiry, with or without a cap.
 - Check every selected step before accepting a batch. Refuse the whole
   selection if one step changed. Name the changed step and offer the new
   selection in one step.
