@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -140,6 +141,7 @@ func runUnitSettingsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	fx.repeatsAKeyedWrite(ctx, t)
 	fx.resetsAndAudits(ctx, t)
 	fx.roundTripsTheRootDirectory(ctx, t)
+	fx.refusesARepositoryWithoutTheConnectionAction(ctx, t)
 }
 
 // unitSettingsFixture holds the tokens, the unit IDs and the pool of the
@@ -370,6 +372,116 @@ func (fx *unitSettingsFixture) refusesWhatItMust(ctx context.Context, t *testing
 			inDoc("unit-settings.connection-unknown"),
 		).sending(http.MethodPut, `{"codeLocation":{"connection":"gitconn-0123456789abcdef0123456789abcdef"}}`, `"1"`),
 	)
+}
+
+// refusesARepositoryWithoutTheConnectionAction gives a person the role
+// maintainer on one workspace only. The person can change other settings of the
+// workspace, and cannot choose another repository, connection or branch. The
+// refusal names the missing action and the field that triggered it, and never
+// names an unavailable connection.
+func (fx *unitSettingsFixture) refusesARepositoryWithoutTheConnectionAction(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	const unavailable = "gitconn-0000000000000000000000000000ffff"
+
+	person := issueRefusalPerson(ctx, t, fx.env, "uma", "viewer")
+	principalCall(ctx, t, fx.env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + refusalNamespace + "/unit-grants?tool=opentofu&unit=web",
+		`{"subject":"principal:` + person.principal.ID + `","role":"maintainer"}`, http.StatusCreated,
+	}, nil)
+
+	path := fx.settings(fx.webID)
+	kept := `{"pool":"` + fx.pool + `","codeLocation":{"repository":"acme/infra","ref":"main","directory":"stacks/web"}}`
+
+	fx.run(
+		ctx,
+		t,
+		person.token.Secret,
+		readStep(
+			"refuse another repository and clear the branch to a maintainer of the workspace only",
+			path,
+			http.StatusForbidden,
+			refusalNamesFields("for the fields codeLocation.repository, codeLocation.ref", ""),
+		).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/secrets"}}`, `"1"`),
+	)
+	fx.run(
+		ctx,
+		t,
+		person.token.Secret,
+		readStep(
+			"refuse another repository and keep the branch to a maintainer of the workspace only",
+			path,
+			http.StatusForbidden,
+			refusalNamesFields("for the field codeLocation.repository", ""),
+		).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/secrets","ref":"main"}}`, `"1"`),
+	)
+	fx.run(
+		ctx,
+		t,
+		person.token.Secret,
+		readStep(
+			"refuse another branch to a maintainer of the workspace only",
+			path,
+			http.StatusForbidden,
+			refusalNamesFields("for the field codeLocation.ref", ""),
+		).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/infra","ref":"release"}}`, `"1"`),
+	)
+	fx.run(
+		ctx,
+		t,
+		person.token.Secret,
+		readStep(
+			"refuse an unavailable connection without naming it",
+			path,
+			http.StatusForbidden,
+			refusalNamesFields("for the field codeLocation.connection", unavailable),
+		).sending(http.MethodPut, `{"codeLocation":{"connection":"`+unavailable+
+			`","repository":"acme/infra","ref":"main"}}`, `"1"`),
+	)
+	fx.run(ctx, t, person.token.Secret, readStep("let the same person keep the repository and branch", path,
+		http.StatusOK, nil).sending(http.MethodPut, kept, `"1"`))
+	fx.run(
+		ctx,
+		t,
+		fx.admin,
+		readStep(
+			"refuse an unavailable connection for an administrator without naming it",
+			path,
+			http.StatusUnprocessableEntity,
+			func(body string) error {
+				if !strings.Contains(body, "unit-settings.connection-unknown") || strings.Contains(body, unavailable) {
+					return fmt.Errorf(
+						"%w: the answer must name the code and no connection: %s", errUnitSettingsDoc, body,
+					)
+				}
+
+				return nil
+			},
+		).sending(http.MethodPut, `{"codeLocation":{"connection":"`+unavailable+
+			`","repository":"acme/infra","ref":"main"}}`, `"2"`),
+	)
+}
+
+// refusalNamesFields checks that a refusal names the missing action, exactly
+// the fields that triggered it, and the action that a person needs to grant it.
+// It also checks that the refusal does not name the value of forbidden when one
+// is given. fieldPhrase is the exact "for the field ..." part of the answer.
+func refusalNamesFields(fieldPhrase, forbidden string) func(string) error {
+	return func(body string) error {
+		want := "you need the action namespace:use-git-host-connection on this namespace " +
+			fieldPhrase + ": ask a person with the action namespace:manage-access on the namespace"
+		if !strings.Contains(body, want) {
+			return fmt.Errorf("%w: the refusal does not name %q: %s", errUnitSettingsDoc, want, body)
+		}
+
+		if forbidden != "" && strings.Contains(body, forbidden) {
+			return fmt.Errorf(
+				"%w: the refusal names the connection %q: %s", errUnitSettingsDoc, forbidden, body,
+			)
+		}
+
+		return nil
+	}
 }
 
 // setsNamespaceDefaults sets the default pool and reads it as the origin of the
