@@ -147,7 +147,11 @@ func TestUnitListStateNotStoredRechecksOpenHolds(t *testing.T) {
 		grant(identity.ActionUnitRead, "pulumi:acme/web/prod"): true,
 	}}
 	base := newHoldReader()
-	base.entries["acme"] = base.entries["acme"][:1]
+	entries, ok := base.entries["acme"]
+	if !ok || len(entries) == 0 {
+		t.Fatal("expected a seed unit in acme")
+	}
+	base.entries["acme"] = []coreinventory.Entry{entries[0]}
 	base.rows = nil
 	reader := &unfilteredStateReader{holdReader: base}
 	h := newUnitHandlerLogged(t, allow, reader, slog.New(slog.DiscardHandler))
