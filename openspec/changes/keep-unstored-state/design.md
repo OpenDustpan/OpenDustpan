@@ -86,8 +86,9 @@ origin, time and outcome of each request without file content.
 
 A person may first use `store` once for a timely file after the job ends.
 In one transaction require the original whole-workspace hold, current
-namespace and restore fences, no competing writer, the expected base
-or latest version of this attempt, and an exact receipt match. Require
+namespace and restore fences, no competing writer, a parent equal to the
+hold's `base_state_version_id` (the recorded start version, moved by each
+state write of the job), and an exact receipt match. Require
 `unit:write` and `unit:write-forced`. Check the manual lock and the
 `state.write` gate with kind `unlocked-write`. Refuse a stale parent,
 partial claim, late receipt or released hold with 409. Validate the state
@@ -230,7 +231,8 @@ in the API, and `timely` maps to `false`.
 | `stored_version_id`, `stored_by` | `text NOT NULL` | `TEXT NOT NULL` | nobody stored it |
 
 The record of the hold keeps `base_state_version_id`, `text NOT NULL`, empty for a workspace with
-no state. The recorded start sets it, and each state write of the job moves it.
+no state. The recorded start sets it, and each state write of the job moves it,
+so it is the parent that the store requires.
 
 ### CLI
 

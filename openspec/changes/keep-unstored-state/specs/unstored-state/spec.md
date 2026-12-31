@@ -200,7 +200,7 @@ SHA-256.
 - **THEN** the file is the first version
 
 #### Scenario: Another lineage or base
-- **WHEN** the lineage of the file or the base does not fit the current version
+- **WHEN** the lineage of the file or the base does not fit the current version or the hold's recorded base version
 - **THEN** the server answers 409 and changes nothing
 
 #### Scenario: Gate or manual lock
