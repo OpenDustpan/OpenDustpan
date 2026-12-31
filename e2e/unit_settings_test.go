@@ -398,11 +398,22 @@ func (fx *unitSettingsFixture) refusesARepositoryWithoutTheConnectionAction(ctx 
 		t,
 		person.token.Secret,
 		readStep(
-			"refuse another repository to a maintainer of the workspace only",
+			"refuse another repository and clear the branch to a maintainer of the workspace only",
 			path,
 			http.StatusForbidden,
-			refusalNamesField("codeLocation.repository", ""),
+			refusalNamesFields("for the fields codeLocation.repository, codeLocation.ref", ""),
 		).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/secrets"}}`, `"1"`),
+	)
+	fx.run(
+		ctx,
+		t,
+		person.token.Secret,
+		readStep(
+			"refuse another repository and keep the branch to a maintainer of the workspace only",
+			path,
+			http.StatusForbidden,
+			refusalNamesFields("for the field codeLocation.repository", ""),
+		).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/secrets","ref":"main"}}`, `"1"`),
 	)
 	fx.run(
 		ctx,
@@ -412,7 +423,7 @@ func (fx *unitSettingsFixture) refusesARepositoryWithoutTheConnectionAction(ctx 
 			"refuse another branch to a maintainer of the workspace only",
 			path,
 			http.StatusForbidden,
-			refusalNamesField("codeLocation.ref", ""),
+			refusalNamesFields("for the field codeLocation.ref", ""),
 		).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/infra","ref":"release"}}`, `"1"`),
 	)
 	fx.run(
@@ -423,7 +434,7 @@ func (fx *unitSettingsFixture) refusesARepositoryWithoutTheConnectionAction(ctx 
 			"refuse an unavailable connection without naming it",
 			path,
 			http.StatusForbidden,
-			refusalNamesField("codeLocation.connection", unavailable),
+			refusalNamesFields("for the field codeLocation.connection", unavailable),
 		).sending(http.MethodPut, `{"codeLocation":{"connection":"`+unavailable+
 			`","repository":"acme/infra","ref":"main"}}`, `"1"`),
 	)
@@ -439,7 +450,9 @@ func (fx *unitSettingsFixture) refusesARepositoryWithoutTheConnectionAction(ctx 
 			http.StatusUnprocessableEntity,
 			func(body string) error {
 				if !strings.Contains(body, "unit-settings.connection-unknown") || strings.Contains(body, unavailable) {
-					return fmt.Errorf("%w: the answer must name the code and no connection: %s", errUnitSettingsDoc, body)
+					return fmt.Errorf(
+						"%w: the answer must name the code and no connection: %s", errUnitSettingsDoc, body,
+					)
 				}
 
 				return nil
@@ -449,23 +462,22 @@ func (fx *unitSettingsFixture) refusesARepositoryWithoutTheConnectionAction(ctx 
 	)
 }
 
-// refusalNamesField checks that a refusal names the missing action, the field
-// that triggered it and the action that a person needs to grant it, and that it
-// does not name the value of forbidden when one is given.
-func refusalNamesField(field, forbidden string) func(string) error {
+// refusalNamesFields checks that a refusal names the missing action, exactly
+// the fields that triggered it, and the action that a person needs to grant it.
+// It also checks that the refusal does not name the value of forbidden when one
+// is given. fieldPhrase is the exact "for the field ..." part of the answer.
+func refusalNamesFields(fieldPhrase, forbidden string) func(string) error {
 	return func(body string) error {
-		for _, want := range []string{
-			"you need the action namespace:use-git-host-connection on this namespace",
-			"for the field " + field,
-			"namespace:manage-access",
-		} {
-			if !strings.Contains(body, want) {
-				return fmt.Errorf("%w: the refusal does not name %q: %s", errUnitSettingsDoc, want, body)
-			}
+		want := "you need the action namespace:use-git-host-connection on this namespace " +
+			fieldPhrase + ": ask a person with the action namespace:manage-access on the namespace"
+		if !strings.Contains(body, want) {
+			return fmt.Errorf("%w: the refusal does not name %q: %s", errUnitSettingsDoc, want, body)
 		}
 
 		if forbidden != "" && strings.Contains(body, forbidden) {
-			return fmt.Errorf("%w: the refusal names the connection %q: %s", errUnitSettingsDoc, forbidden, body)
+			return fmt.Errorf(
+				"%w: the refusal names the connection %q: %s", errUnitSettingsDoc, forbidden, body,
+			)
 		}
 
 		return nil

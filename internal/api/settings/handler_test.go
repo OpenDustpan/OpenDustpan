@@ -473,6 +473,11 @@ func codeLocationRefusalCases() []codeLocationRefusal {
 			key:  "", fields: "for the fields codeLocation.repository, codeLocation.ref",
 		},
 		{
+			name: "changes the repository and clears the branch", withoutConnections: false, setupBody: branch,
+			body: `{"codeLocation":{"repository":"acme/secrets"}}`,
+			key:  "", fields: "for the fields codeLocation.repository, codeLocation.ref",
+		},
+		{
 			name: "with a key names a repository", withoutConnections: false, setupBody: "", body: repoBody,
 			key: "handler-repo", fields: "for the field codeLocation.repository",
 		},
