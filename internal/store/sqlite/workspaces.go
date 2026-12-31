@@ -957,7 +957,7 @@ func (s *Store) FinalizeStateVersionForClaim(
 		if liveErr != nil {
 			return liveErr
 		}
-		if serialErr := recordClientSerial(ctx, q, &live); serialErr != nil {
+		if serialErr := recordFinalizeSerial(ctx, q, &live, &sv); serialErr != nil {
 			return serialErr
 		}
 		if writeErr := writeFinalize(ctx, tx.unitStateTx, wrow, row); writeErr != nil {
@@ -976,6 +976,7 @@ func (s *Store) FinalizeStateVersionForClaim(
 				Version:     row.ID,
 				Parent:      wrow.CurrentStateVersionID,
 				Base:        live.Base,
+				NoState:     live.NoState != 0,
 				Claim:       live.ID,
 				Job:         live.JobID,
 				Holder:      live.Holder,
@@ -1006,6 +1007,28 @@ func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error 
 	return nil
 }
 
+// recordFinalizeSerial checks the durable attempt for an exclusive write.
+// A stream declared a placeholder. Its final serial comes from the document.
+func recordFinalizeSerial(
+	ctx context.Context,
+	q *db.Queries,
+	live *db.GetLiveClaimOfStateVersionRow,
+	sv *workspace.StateVersion,
+) error {
+	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace {
+		// Defense in depth: the service rejects force before it reads
+		// the body. Do not rely on it for either the pending or final flag.
+		if sv.Force || live.Force {
+			return workspace.ErrJobWrite
+		}
+		if err := checkWholeAttempt(ctx, q, sv.Workspace.String(), live); err != nil {
+			return err
+		}
+		live.ClientSerial = sv.Serial
+	}
+	return recordClientSerial(ctx, q, live)
+}
+
 // recordClientSerial checks the client serial of the pending version against
 // the claim live, and records it as the last one of the claim. SQLite
 // runs one write transaction at a time, so two commits of one claim run one
@@ -1014,6 +1037,11 @@ func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClai
 	serials := codec.ClaimSerialRow{
 		ClaimID: live.ID, Client: live.ClientSerial, Last: live.LastClientSerial, Base: live.BaseSerial,
 		Force: live.Force,
+	}
+	if workspace.StrictCase(live.StrictCase) == workspace.StrictWholeWorkspace && live.NoState != 0 &&
+		live.Base == "" &&
+		live.LastClientSerial == -1 {
+		return setClientSerial(ctx, q, live.ID, live.ClientSerial)
 	}
 	if err := serials.Check(); err != nil {
 		return err
@@ -1430,8 +1458,11 @@ func passStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionR
 		return fmt.Errorf("read the strict claim of the workspace: %w", err)
 	}
 
-	// The job of the claim writes its own state.
-	if codec.SameJob(held.JobID, row.OriginJob) {
+	// Defense in depth: the service selects the claim path before reading
+	// the body. An exclusive claim that arrived later must also require
+	// the parent check and the touch of all addresses.
+	if workspace.StrictCase(held.StrictCase) != workspace.StrictWholeWorkspace &&
+		codec.SameJob(held.JobID, row.OriginJob) {
 		serials := codec.ClaimSerialRow{
 			ClaimID: held.ID, Client: row.Serial, Last: held.LastClientSerial, Base: -1, Force: force,
 		}
@@ -2320,5 +2351,32 @@ func writeWorkspaceLastRelease(ctx context.Context, q *db.Queries, w workspace.W
 		return fmt.Errorf("update inventory last release: %w", err)
 	}
 
+	return nil
+}
+
+// checkWholeAttempt holds the operation through commit and checks its lease
+// against the database clock. Defense in depth: the parent check cannot
+// detect takeover before the first snapshot. Check the live attempt here.
+func checkWholeAttempt(
+	ctx context.Context,
+	q *db.Queries,
+	workspaceID string,
+	live *db.GetLiveClaimOfStateVersionRow,
+) error {
+	row, err := q.GetJobClaim(ctx, db.GetJobClaimParams{ID: live.JobID, UnitID: workspaceID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return workspace.ErrClaimEnded
+	}
+	if err != nil {
+		return fmt.Errorf("read the job of the workspace claim: %w", err)
+	}
+	nowMs, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return fmt.Errorf("read database clock: %w", err)
+	}
+	held, ok := jobClaimRow(row).Live(nowMs)
+	if !ok || identity.NewJobAttempt(held.Operation, held.Token) != identity.StoredJobAttempt(live.OriginAttempt) {
+		return workspace.ErrClaimEnded
+	}
 	return nil
 }

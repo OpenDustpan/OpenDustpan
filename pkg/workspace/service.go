@@ -199,7 +199,9 @@ type StateStore interface {
 	//     the claim, which matches ErrWholeUnitLocked.
 	// When the origin job of sv holds the live strict claim, the commit also
 	// raises the LastClientSerial of the claim to sv.Serial, or sets it when
-	// sv.Force. It does not compare sv.Serial with the LastClientSerial: the job
+	// sv.Force. An exclusive claim always needs FinalizeStateVersionForClaim,
+	// also for its own job. The plain finalize returns ErrWholeUnitLocked.
+	// It does not compare sv.Serial with the LastClientSerial: the job
 	// can read the current state again and write the serial after it.
 	// Those errors, ErrNotFound, ErrStateVersionNotFound,
 	// namespace.ErrNotFound and namespace.ErrFenced mean nothing was
@@ -233,7 +235,10 @@ type StateStore interface {
 	// workspace of sv, its job is the origin job of the stored version and is
 	// not empty, it is accepted, and it has no lease or a lease that ends
 	// after c.Now. Else it returns ErrClaimEnded. A claim that ends before
-	// this transaction thus stops the commit of a merge. Unless the stored
+	// this transaction thus stops the commit. Under StrictWholeWorkspace
+	// the final serial comes from the document, also for a streamed write.
+	// A claim with NoState accepts its first valid serial. A forced write
+	// under this claim returns ErrJobWrite. For merged writes, unless the stored
 	// version is forced, the serial that it was declared with must pass
 	// CheckClientSerial for the claim as the transaction reads it: it returns
 	// a *StaleClientSerialError for a serial that is not higher, and
@@ -1654,6 +1659,9 @@ type uploadedBody struct {
 	size      int64
 	outputs   streamedOutputs
 	encrypted bool
+	// lineage and serial are the ones of the document.
+	lineage string
+	serial  int64
 }
 
 // DiscardJSONRendering accepts the JSON rendering the CLI uploads alongside
@@ -2291,7 +2299,7 @@ func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder strin
 		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, jobErr)
 	}
 
-	if heldErr := s.refuseDuringStrictClaim(ctx, w.ID, ""); heldErr != nil {
+	if heldErr := s.refuseDuringStrictClaim(ctx, w.ID, "", identity.StoredJobAttempt("")); heldErr != nil {
 		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, heldErr)
 	}
 
@@ -2890,6 +2898,7 @@ func (s *Service) lockKey(key string) func() {
 func rejected(err error) bool {
 	for _, sentinel := range []error{
 		ErrUploadDenied,
+		ErrJobWrite,
 		ErrAlreadyRestored,
 		ErrNotLocked,
 		ErrLocked,
@@ -3285,7 +3294,9 @@ func (s *Service) storeUploadBody(
 		return uploadedBody{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
 	}
 
-	return uploadedBody{size: size, outputs: outputs, encrypted: meta.ClientEncrypted}, nil
+	return uploadedBody{
+		size: size, outputs: outputs, encrypted: meta.ClientEncrypted, lineage: meta.Lineage, serial: meta.Serial,
+	}, nil
 }
 
 // abandonStream ends a meta stream whose store failed. The stream's own result
@@ -3771,7 +3782,6 @@ func (s *Service) uploadHeld(
 	tok token.Token,
 	content io.Reader,
 ) (StateVersion, error) {
-	id := sv.ID
 	if checkErr := sv.checkUploadCapability(tok, s.clock()); checkErr != nil {
 		return StateVersion{}, checkErr
 	}
@@ -3780,36 +3790,75 @@ func (s *Service) uploadHeld(
 		return s.confirmRetry(sv, content)
 	}
 
-	w, err := s.GetByID(ctx, sv.Workspace)
+	held, err := s.storeHeld(ctx, sv, content, "")
 	if err != nil {
 		return StateVersion{}, err
+	}
+
+	sv = held.version
+
+	if err := s.states.FinalizeStateVersion(ctx, sv, held.fence); err != nil {
+		err = fmt.Errorf("finalize state %s: %w", sv.ID, err)
+		if rejected(err) {
+			// Nothing was written, so this attempt's blob is an orphan.
+			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, held.workspace, sv.Content))
+		}
+
+		// The outcome is unknown; the version may point at this blob. Keep it.
+		return StateVersion{}, err
+	}
+
+	return sv, nil
+}
+
+// heldUpload is an upload whose content is stored and whose version is ready for
+// its finalize.
+type heldUpload struct {
+	workspace Workspace
+	fence     namespace.Fence
+	version   StateVersion
+	body      uploadedBody
+}
+
+// storeHeld stores the request bytes of the upload of sv under a new attempt key and
+// returns the version with what the finalize stamps. The caller checked the
+// capability.
+func (s *Service) storeHeld(
+	ctx context.Context,
+	sv StateVersion,
+	content io.Reader,
+	claimID string,
+) (heldUpload, error) {
+	w, err := s.GetByID(ctx, sv.Workspace)
+	if err != nil {
+		return heldUpload{}, err
 	}
 
 	// The upload URL names no job token. The version names the job that declared it.
 	ctx = WithJob(ctx, sv.Origin.Job)
 	if jobErr := s.checkUploadJob(ctx, w, &sv); jobErr != nil {
-		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, jobErr)
+		return heldUpload{}, fmt.Errorf("upload state %s: %w", sv.ID, jobErr)
 	}
 
 	fence, err := s.fence(ctx, w.Ref.Namespace)
 	if err != nil {
-		return StateVersion{}, err
+		return heldUpload{}, err
 	}
 
 	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
 	if err != nil {
-		return StateVersion{}, err
+		return heldUpload{}, err
 	}
 
 	// Note the attempt before writing: when the finalize outcome stays
 	// unknown, the row still names the content, so a later sweep deletes it.
-	if noteErr := s.noteAttempt(ctx, w, id, key, fence); noteErr != nil {
-		return StateVersion{}, noteErr
+	if noteErr := s.noteAttempt(ctx, w, sv.ID, key, fence); noteErr != nil {
+		return heldUpload{}, noteErr
 	}
 
 	body, err := s.storeUploadBody(ctx, w, sv, key, content)
 	if err != nil {
-		return StateVersion{}, err
+		return heldUpload{}, err
 	}
 
 	sv.Status = StatusFinalized
@@ -3824,25 +3873,16 @@ func (s *Service) uploadHeld(
 	// row and never streams the blob again.
 	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
 
-	// The body can take longer than the job may write, as in finalizeStream.
+	// Defense in depth: the body can outlast the job's permission. This
+	// recheck relies on neither the initial check nor the commit transaction.
 	if jobErr := s.checkUploadJob(ctx, w, &sv); jobErr != nil {
-		return StateVersion{}, errors.Join(
-			fmt.Errorf("finalize state %s: %w", id, jobErr), s.deleteOnCleanup(ctx, w, key),
+		jobErr = s.wholeWriteDenial(ctx, &sv, claimID, jobErr)
+		return heldUpload{}, errors.Join(
+			fmt.Errorf("finalize state %s: %w", sv.ID, jobErr),
+			s.deleteOnCleanup(ctx, w, key),
 		)
 	}
-
-	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
-		err = fmt.Errorf("finalize state %s: %w", id, err)
-		if rejected(err) {
-			// Nothing was written, so this attempt's blob is an orphan.
-			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
-		}
-
-		// The outcome is unknown; the version may point at this blob. Keep it.
-		return StateVersion{}, err
-	}
-
-	return sv, nil
+	return heldUpload{workspace: w, fence: fence, version: sv, body: body}, nil
 }
 
 // stateOpenFunc opens the sealed stream r of one state version, as

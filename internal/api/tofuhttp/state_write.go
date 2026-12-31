@@ -446,6 +446,8 @@ func (h *Handler) recordClaimRefusal(r *http.Request, c call, obj identity.Objec
 	var reason string
 
 	switch {
+	case errors.Is(err, workspace.ErrClaimEnded):
+		reason = "the apply claim ended"
 	case errors.Is(err, workspace.ErrWholeUnitLocked):
 		reason = "an apply holds the workspace"
 	case errors.Is(err, workspace.ErrBaseSuperseded):
