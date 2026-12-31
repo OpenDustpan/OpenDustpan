@@ -98,12 +98,23 @@ func TestWholeParentChangesAtCommit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := wholeFixture(t, strictBase())
+			// A competing replica shares the stores, but has its own lock
+			// stripes. Reentering the first service can lock the same
+			// stripe for the outer upload and the inner declare.
+			peer := f
+			cfg := configWithJobs(t, f, f.blobs, jobwritestest.AnyJob[workspace.ID]{})
+			cfg.MaxStateBytes = 1 << 20
+			svc, serviceErr := workspace.NewServiceWithClaims(cfg, f.claims)
+			if serviceErr != nil {
+				t.Fatal(serviceErr)
+			}
+			peer.svc = svc
 			ctx := asJob(t.Context(), "job-a")
 			before := len(listStateBlobs(t, f.blobs, f.ws.ID))
 			var other workspace.StateVersionID
 			f.store.beforeFinalize = func(workspace.StateVersion) {
 				f.store.beforeFinalize = nil
-				if err := streamWhole(ctx, f, wholeDoc(strictUpload(), 8)); err != nil {
+				if err := streamWhole(ctx, peer, wholeDoc(strictUpload(), 8)); err != nil {
 					t.Fatalf("competing commit: %v", err)
 				}
 				cur, err := f.svc.Current(ctx, f.ws.ID)
