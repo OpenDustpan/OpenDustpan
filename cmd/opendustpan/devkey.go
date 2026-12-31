@@ -170,7 +170,7 @@ func readDevTokenFile(path string) (devToken, error) {
 		return devToken{}, checkErr
 	}
 
-	tokens, err := client.ReadAdminTokenFile(path)
+	tokens, err := client.ReadAdminTokenFile(path, cli.SourceFlag)
 	if err != nil {
 		return devToken{}, err
 	}

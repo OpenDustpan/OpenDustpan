@@ -177,7 +177,7 @@ func databaseTransportCheck(d doctorSettings) checkResult {
 // LoadAdminTokensFrom, the function that serve calls, so doctor fails when
 // serve exits with ErrAdminTokenMissing. The detail never shows a token.
 func adminTokenCheck(ctx context.Context, d doctorSettings) checkResult {
-	tokens, err := LoadAdminTokensFrom(ctx, d.lookup)
+	tokens, err := LoadAdminTokensFromSource(ctx, d.lookup, d.source(AdminTokenFileEnvVar))
 
 	switch {
 	case errors.Is(err, ErrAdminTokenMissing):

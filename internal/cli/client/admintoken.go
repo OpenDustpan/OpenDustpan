@@ -35,23 +35,32 @@ var (
 // comma-separated tokens; the file holds tokens separated by commas or new
 // lines, and blank lines are skipped. The order of the tokens gives the
 // administrator names: admin, admin-2, and so on. It hides the tokens from what
-// the client command of ctx prints. For serve, ctx has no such output.
+// the client command of ctx prints. For serve, ctx has no such output. The
+// caller that reads the file from the environment uses this wrapper; a caller
+// that reads another source names it with LoadAdminTokensFromSource.
 func LoadAdminTokensFrom(ctx context.Context, lookup func(key string) (string, bool)) ([]string, error) {
-	tokens, err := readAdminTokens(lookup)
+	return LoadAdminTokensFromSource(ctx, lookup, cli.SourceEnv)
+}
+
+// LoadAdminTokensFromSource reads the admin tokens as LoadAdminTokensFrom does,
+// and names source in the refusal of the token file.
+func LoadAdminTokensFromSource(
+	ctx context.Context, lookup func(key string) (string, bool), source cli.Source,
+) ([]string, error) {
+	tokens, err := readAdminTokens(lookup, source)
 	servertext.Hide(ctx, tokens...)
 
 	return tokens, err
 }
 
-// readAdminTokens is LoadAdminTokensFrom with no effect on the output. Only
-// LoadAdminTokensFrom calls it.
-func readAdminTokens(lookup func(key string) (string, bool)) ([]string, error) {
+// readAdminTokens is LoadAdminTokensFromSource with no effect on the output.
+func readAdminTokens(lookup func(key string) (string, bool), source cli.Source) ([]string, error) {
 	if raw, ok := lookup(AdminTokenEnvVar); ok && strings.TrimSpace(raw) != "" {
 		return strings.Split(raw, ","), nil
 	}
 
 	if path, ok := lookup(AdminTokenFileEnvVar); ok && strings.TrimSpace(path) != "" {
-		return ReadAdminTokenFile(strings.TrimSpace(path))
+		return ReadAdminTokenFile(strings.TrimSpace(path), source)
 	}
 
 	return nil, fmt.Errorf(
@@ -62,27 +71,28 @@ func readAdminTokens(lookup func(key string) (string, bool)) ([]string, error) {
 	)
 }
 
-// refuseTokenFile answers the refusal of the token file. The path can be a
-// token that was put in the wrong variable, so it is not shown.
-func refuseTokenFile(reason cli.ReasonError, cause error) error {
-	return cli.ByEnv(AdminTokenFileEnvVar).Refuse(cli.SourceDefault, reason, cause)
+// refuseTokenFile answers the refusal of the token file from source. The path
+// can be a token that was put in the wrong variable, so it is not shown.
+func refuseTokenFile(source cli.Source, reason cli.ReasonError, cause error) error {
+	return cli.ByEnv(AdminTokenFileEnvVar).Refuse(source, reason, cause)
 }
 
-// ReadAdminTokenFile reads the tokens in the file at path. Like the key-encryption key
-// file, it refuses a file that group or other users can access.
-func ReadAdminTokenFile(path string) ([]string, error) {
+// ReadAdminTokenFile reads the tokens in the file at path, which source names.
+// Like the key-encryption key file, it refuses a file that group or other users
+// can access.
+func ReadAdminTokenFile(path string, source cli.Source) ([]string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, refuseTokenFile(cli.ErrFileRead, err)
+		return nil, refuseTokenFile(source, cli.ErrFileRead, err)
 	}
 
 	if perm := info.Mode().Perm(); perm&tokenFilePrivateBits != 0 {
-		return nil, refuseTokenFile(cli.ErrFileMode, ErrAdminTokenFilePermissions)
+		return nil, refuseTokenFile(source, cli.ErrFileMode, ErrAdminTokenFilePermissions)
 	}
 
 	raw, err := os.ReadFile(path) //nolint:gosec // The operator names the token file through the environment.
 	if err != nil {
-		return nil, refuseTokenFile(cli.ErrFileRead, err)
+		return nil, refuseTokenFile(source, cli.ErrFileRead, err)
 	}
 
 	var tokens []string
@@ -96,7 +106,7 @@ func ReadAdminTokenFile(path string) ([]string, error) {
 	}
 
 	if len(tokens) == 0 {
-		return nil, refuseTokenFile(cli.ErrFileNoToken, ErrAdminTokenMissing)
+		return nil, refuseTokenFile(source, cli.ErrFileNoToken, ErrAdminTokenMissing)
 	}
 
 	return tokens, nil

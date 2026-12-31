@@ -420,6 +420,42 @@ func TestURLSettingsRefuseUserInfo(t *testing.T) {
 	}
 }
 
+// TestURLSettingsRefuseQueryAndFragment proves CheckURL refuses a query or a
+// fragment in every URL setting, including a URL with no host, and keeps the
+// ? and # of a dir:<path> value.
+func TestURLSettingsRefuseQueryAndFragment(t *testing.T) {
+	t.Parallel()
+
+	for _, s := range cli.Settings {
+		if !s.URL {
+			continue
+		}
+
+		for _, value := range []string{
+			"https://host.example?token=" + canaryValue,
+			"https://host.example#" + canaryValue,
+			"https:///?token=" + canaryValue,
+			"s3:///bucket?x=" + canaryValue,
+			"s3:?" + canaryValue,
+		} {
+			err := s.CheckURL(cli.SourceFlag, value)
+			if !errors.Is(err, cli.ErrURLQuery) {
+				t.Errorf("%s.CheckURL(%q) = %v, want ErrURLQuery", s.Name(), value, err)
+
+				continue
+			}
+
+			if strings.Contains(err.Error(), canaryValue) || !strings.Contains(err.Error(), s.Label()) {
+				t.Errorf("%s.CheckURL error %q holds the value or does not name the setting", s.Name(), err)
+			}
+		}
+
+		if err := s.CheckURL(cli.SourceFlag, "dir:/var/backups/odd?name#"+canaryValue); err != nil {
+			t.Errorf("%s.CheckURL refuses a dir path with ? and #: %v", s.Name(), err)
+		}
+	}
+}
+
 // TestSecretsHaveNoFlag proves a secret never comes from a flag (ADR 63
 // decision 4): a sensitive setting with no URL in its declaration has no
 // flag and no file key. The database URL and the other URLs keep the flags

@@ -77,7 +77,7 @@ func Parse(fs *flag.FlagSet, args []string) error {
 	}
 
 	err := fs.Parse(args)
-	if err == nil && refused != nil {
+	if refused != nil {
 		return refused
 	}
 

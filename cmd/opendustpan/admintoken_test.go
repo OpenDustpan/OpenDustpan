@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/internal/cli"
 )
 
 const (
@@ -206,5 +209,44 @@ func TestBackupTokenFromFile(t *testing.T) {
 
 	if _, err := backupToken(t.Context()); !errors.Is(err, errBackupNoToken) {
 		t.Fatalf("backup token with no setting: err = %v, want %v", err, errBackupNoToken)
+	}
+}
+
+func TestAdminTokenFileRefusalNamesItsSource(t *testing.T) {
+	path := writeTokenFile(t, "x\n", 0o644)
+	lookup := func(key string) (string, bool) {
+		if key == adminTokenFileEnvVar {
+			return path, true
+		}
+
+		return "", false
+	}
+
+	for _, tc := range []struct {
+		name   string
+		source cli.Source
+		want   string
+	}{
+		{name: "flag", source: cli.SourceFlag, want: ", set by the flag"},
+		{name: "variable", source: cli.SourceEnv, want: ", set by the variable"},
+		{
+			name: "file", source: cli.SourceFile,
+			want: ", set by the key admin-token-file of the configuration file",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := adminAuthenticatorSource(t.Context(), lookup, tc.source)
+			if !errors.Is(err, errAdminTokenFilePermissions) {
+				t.Fatalf("authenticator = %v, want errAdminTokenFilePermissions", err)
+			}
+
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("refusal %q does not contain %q", err, tc.want)
+			}
+
+			if strings.Contains(err.Error(), path) {
+				t.Errorf("refusal %q shows the token file path", err)
+			}
+		})
 	}
 }

@@ -138,7 +138,7 @@ func (f *serverFlags) checkServer(command string) (string, error) {
 // tokenFileRefusal answers the refusal of the file of the admin tokens. The
 // path can be a token that was put in the wrong variable, so it is not shown.
 func tokenFileRefusal(reason ReasonError, cause error) error {
-	return ByEnv("DUSTPAN_ADMIN_TOKEN_FILE").Refuse(SourceDefault, reason, cause)
+	return ByEnv("DUSTPAN_ADMIN_TOKEN_FILE").Refuse(SourceEnv, reason, cause)
 }
 
 // readAdminTokenFile reads the tokens in the file at path. Like the

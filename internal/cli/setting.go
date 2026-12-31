@@ -192,7 +192,7 @@ func (s *Setting) CheckURL(source Source, value string) error {
 	}
 
 	// A dir:<path> value has no host. A ? or a # is part of the path there.
-	if parsed.Host != "" && strings.ContainsAny(value, "?#") {
+	if parsed.Scheme != "dir" && strings.ContainsAny(value, "?#") {
 		return s.Refuse(source, ErrURLQuery, nil)
 	}
 

@@ -828,7 +828,10 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 		URL: f.database, AllowInsecure: f.allowInsecureDatabase,
 	})
 
-	authn, authErr := adminAuthenticator(ctx, cli.LayeredLookup(os.LookupEnv, f.file))
+	authn, authErr := adminAuthenticatorSource(
+		ctx, cli.LayeredLookup(os.LookupEnv, f.file),
+		cli.ResolvedSource(f.resolved, adminTokenFileEnvVar),
+	)
 	if authErr != nil {
 		return authErr
 	}
