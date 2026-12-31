@@ -484,8 +484,9 @@ func TestRecordsAfterTheLastTime(t *testing.T) {
 	}
 }
 
-// TestRefusedRecordsStopTheJob checks that no request passes after the server refused the
-// records for good, also not one to the server, and that the job log says why.
+// TestRefusedRecordsStopTheJob checks that no request to another host passes after the
+// server refused the records for good, that a tunnel to the server does, so that the job
+// can save its state, and that the job log says why.
 func TestRefusedRecordsStopTheJob(t *testing.T) {
 	t.Parallel()
 
@@ -510,9 +511,11 @@ func TestRefusedRecordsStopTheJob(t *testing.T) {
 		runtime.Gosched()
 	}
 
-	for _, address := range []string{server, "two.example:443"} {
-		if status := connectTo(t, r, address); status != http.StatusServiceUnavailable {
-			t.Errorf("CONNECT %s after the refusal = %d, want 503", address, status)
+	for address, want := range map[string]int{
+		server: http.StatusOK, "two.example:443": http.StatusServiceUnavailable,
+	} {
+		if status := connectTo(t, r, address); status != want {
+			t.Errorf("CONNECT %s after the refusal = %d, want %d", address, status, want)
 		}
 	}
 
@@ -521,11 +524,11 @@ func TestRefusedRecordsStopTheJob(t *testing.T) {
 	}
 }
 
-// TestNoRequestPassesWhenTheLogSaysStopped checks the order of the stop and its line: the
-// test holds the write of the line, and no request passes then.
+// TestOnlyTheServerPassesWhenTheLogSaysStopped checks the order of the stop and its line: the
+// test holds the write of the line. Only the tunnel to the server passes then.
 //
 // Guard under test: write calls Stopped after it set the final error.
-func TestNoRequestPassesWhenTheLogSaysStopped(t *testing.T) {
+func TestOnlyTheServerPassesWhenTheLogSaysStopped(t *testing.T) {
 	t.Parallel()
 
 	sender := newSender(proxy.ErrRecordsRefused)
@@ -557,7 +560,7 @@ func TestNoRequestPassesWhenTheLogSaysStopped(t *testing.T) {
 
 	select {
 	case got := <-answers:
-		if want := "503 <nil>, 503 <nil>"; got != want {
+		if want := "200 <nil>, 503 <nil>"; got != want {
 			t.Errorf("CONNECT to the server and to a host before the line = %s, want %s", got, want)
 		}
 	case <-ctx.Done():

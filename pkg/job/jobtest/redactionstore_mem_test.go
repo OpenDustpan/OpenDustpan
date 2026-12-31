@@ -567,7 +567,7 @@ func (m *memRedactionStore) RedactItem(
 
 	e.Hash = m.appendEntryLocked(e, f)
 	r.AuditHash = e.Hash
-	r.Targets = newShredTargets(targets)
+	r.Targets = newShredTargets(targets, r.At)
 	m.redactions[r.ID] = r
 
 	return r, nil
@@ -614,7 +614,7 @@ func (m *memRedactionStore) redactPlanLocked(
 
 	e.Hash = m.appendEntryLocked(e, f)
 	r.AuditHash = e.Hash
-	r.Targets = newShredTargets(targets)
+	r.Targets = newShredTargets(targets, r.At)
 	m.redactions[r.ID] = r
 
 	return r, nil

@@ -12,6 +12,7 @@ Changed by:
 
 - ADR 353 extends decisions 2, 4 and 7: isolation, read-only checks, the header scan and the tunnel rule for an untrusted source.
 - ADR 430 changes decision 2: a proxied sandbox on `firecracker` or `gvisor` has no network and reaches the job proxy over a Unix socket or vsock. No route and no drop table. The probe stays.
+- ADR 485 changes decision 10: only the configured OpenDustpan server host and port can go on when records are full or refused.
 .
 ## Context
 

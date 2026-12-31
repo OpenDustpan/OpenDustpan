@@ -106,7 +106,8 @@ func (q *Queries) ActivateTOTPFactor(ctx context.Context, arg ActivateTOTPFactor
 const activeUpdate = `-- name: ActiveUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -122,29 +123,32 @@ type ActiveUpdateParams struct {
 }
 
 type ActiveUpdateRow struct {
-	StackID          string
-	ID               string
-	Kind             string
-	DryRun           bool
-	Status           string
-	Version          int64
-	Revision         int64
-	LeaseDigest      []byte
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	CreatedBy        string
-	RestoredFrom     int64
-	JournalVersion   int64
-	TokenID          string
-	JobID            string
-	JobOperation     string
-	JobClaim         int64
-	JobFence         int64
-	GitHead          string
-	CliVersion       string
-	CheckpointBytes  int64
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	CreatedByPrincipalID string
+	RestoredFrom         int64
+	JournalVersion       int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CheckpointBytes      int64
 }
 
 // One statement finds the stack by its reference and reads the update, so the
@@ -166,6 +170,7 @@ func (q *Queries) ActiveUpdate(ctx context.Context, arg ActiveUpdateParams) (Act
 		&i.StartedAtMs,
 		&i.EndedAtMs,
 		&i.CreatedBy,
+		&i.CreatedByPrincipalID,
 		&i.RestoredFrom,
 		&i.JournalVersion,
 		&i.TokenID,
@@ -175,6 +180,8 @@ func (q *Queries) ActiveUpdate(ctx context.Context, arg ActiveUpdateParams) (Act
 		&i.JobFence,
 		&i.GitHead,
 		&i.CliVersion,
+		&i.GateBasis,
+		&i.EndReason,
 		&i.CheckpointBytes,
 	)
 	return i, err
@@ -184,7 +191,8 @@ const activeUpdatesInNamespace = `-- name: ActiveUpdatesInNamespace :many
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -195,31 +203,34 @@ ORDER BY st.project, st.name, u.id
 `
 
 type ActiveUpdatesInNamespaceRow struct {
-	Project          string
-	StackName        string
-	StackID          string
-	ID               string
-	Kind             string
-	DryRun           bool
-	Status           string
-	Version          int64
-	Revision         int64
-	LeaseDigest      []byte
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	CreatedBy        string
-	RestoredFrom     int64
-	JournalVersion   int64
-	TokenID          string
-	JobID            string
-	JobOperation     string
-	JobClaim         int64
-	JobFence         int64
-	GitHead          string
-	CliVersion       string
-	CheckpointBytes  int64
+	Project              string
+	StackName            string
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	CreatedByPrincipalID string
+	RestoredFrom         int64
+	JournalVersion       int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CheckpointBytes      int64
 }
 
 // One statement reads the running mutating update of every live stack in a
@@ -249,6 +260,7 @@ func (q *Queries) ActiveUpdatesInNamespace(ctx context.Context, namespace string
 			&i.StartedAtMs,
 			&i.EndedAtMs,
 			&i.CreatedBy,
+			&i.CreatedByPrincipalID,
 			&i.RestoredFrom,
 			&i.JournalVersion,
 			&i.TokenID,
@@ -258,6 +270,8 @@ func (q *Queries) ActiveUpdatesInNamespace(ctx context.Context, namespace string
 			&i.JobFence,
 			&i.GitHead,
 			&i.CliVersion,
+			&i.GateBasis,
+			&i.EndReason,
 			&i.CheckpointBytes,
 		); err != nil {
 			return nil, err
@@ -4204,7 +4218,9 @@ func (q *Queries) CreateMFARecoveryCode(ctx context.Context, arg CreateMFARecove
 
 const createNamespace = `-- name: CreateNamespace :execrows
 INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
-VALUES ($1, $2, $3, $4, $5)
+SELECT $1::text, $2::text, $3::bigint,
+    $4::bigint, $5::text
+WHERE $3::bigint >= (SELECT i.failover_version_floor FROM installation AS i WHERE i.id = 1)
 ON CONFLICT DO NOTHING
 `
 
@@ -4805,32 +4821,36 @@ const createUpdate = `-- name: CreateUpdate :exec
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, job_operation, job_claim, job_fence, git_head, cli_version
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+    created_by, restored_from, token_id, job_id, job_operation, job_claim, job_fence, git_head, cli_version, gate_basis, end_reason,
+    created_by_principal_id
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
 `
 
 type CreateUpdateParams struct {
-	StackID          string
-	ID               string
-	Kind             string
-	DryRun           bool
-	Status           string
-	Version          int64
-	Revision         int64
-	LeaseDigest      []byte
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	CreatedBy        string
-	RestoredFrom     int64
-	TokenID          string
-	JobID            string
-	JobOperation     string
-	JobClaim         int64
-	JobFence         int64
-	GitHead          string
-	CliVersion       string
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	RestoredFrom         int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CreatedByPrincipalID string
 }
 
 func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) error {
@@ -4856,6 +4876,9 @@ func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) erro
 		arg.JobFence,
 		arg.GitHead,
 		arg.CliVersion,
+		arg.GateBasis,
+		arg.EndReason,
+		arg.CreatedByPrincipalID,
 	)
 	return err
 }
@@ -8505,28 +8528,6 @@ func (q *Queries) FinishConfigVersion(ctx context.Context, arg FinishConfigVersi
 	return result.RowsAffected(), nil
 }
 
-const finishRedactionTarget = `-- name: FinishRedactionTarget :execrows
-UPDATE redaction_targets SET state = 'done', done_at_ms = $1
-WHERE redaction_targets.redaction_id = $2 AND redaction_targets.ref = $3
-  AND redaction_targets.state = 'pending'
-`
-
-type FinishRedactionTargetParams struct {
-	DoneAtMs    int64
-	RedactionID string
-	Ref         string
-}
-
-// The caller checks the fence in the same transaction. Only a pending target
-// changes, so a second finish keeps the first time.
-func (q *Queries) FinishRedactionTarget(ctx context.Context, arg FinishRedactionTargetParams) (int64, error) {
-	result, err := q.db.Exec(ctx, finishRedactionTarget, arg.DoneAtMs, arg.RedactionID, arg.Ref)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const finishStoreCheck = `-- name: FinishStoreCheck :execrows
 UPDATE store_checks
 SET state = $1, error = $2, report = $3, ended_at_ms = $4
@@ -10332,6 +10333,17 @@ func (q *Queries) GetExternalPrincipalBySubject(ctx context.Context, subject str
 		&i.OwnerID,
 	)
 	return i, err
+}
+
+const getFailoverVersionFloor = `-- name: GetFailoverVersionFloor :one
+SELECT failover_version_floor FROM installation WHERE id = 1
+`
+
+func (q *Queries) GetFailoverVersionFloor(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, getFailoverVersionFloor)
+	var failover_version_floor int64
+	err := row.Scan(&failover_version_floor)
+	return failover_version_floor, err
 }
 
 const getFailoverVersionForShare = `-- name: GetFailoverVersionForShare :one
@@ -13946,7 +13958,8 @@ func (q *Queries) GetQuotaSettled(ctx context.Context, arg GetQuotaSettledParams
 
 const getRedaction = `-- name: GetRedaction :one
 SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
-       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.key_blobs,
+       r.redacted_at_ms
 FROM redactions AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE r.id = $1 AND n.name = $2
@@ -13972,6 +13985,7 @@ type GetRedactionRow struct {
 	ItemKeyID    string
 	AuditHash    string
 	BlobKeys     string
+	KeyBlobs     string
 	RedactedAtMs int64
 }
 
@@ -13993,33 +14007,36 @@ func (q *Queries) GetRedaction(ctx context.Context, arg GetRedactionParams) (Get
 		&i.ItemKeyID,
 		&i.AuditHash,
 		&i.BlobKeys,
+		&i.KeyBlobs,
 		&i.RedactedAtMs,
 	)
 	return i, err
 }
 
-const getRedactionInNamespace = `-- name: GetRedactionInNamespace :one
-SELECT r.id
+const getRedactionKeyBlobs = `-- name: GetRedactionKeyBlobs :one
+SELECT r.key_blobs
 FROM redactions AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE r.id = $1 AND n.name = $2
 `
 
-type GetRedactionInNamespaceParams struct {
+type GetRedactionKeyBlobsParams struct {
 	ID        string
 	Namespace string
 }
 
-func (q *Queries) GetRedactionInNamespace(ctx context.Context, arg GetRedactionInNamespaceParams) (string, error) {
-	row := q.db.QueryRow(ctx, getRedactionInNamespace, arg.ID, arg.Namespace)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+// The caller holds the namespace row for update in the same transaction.
+func (q *Queries) GetRedactionKeyBlobs(ctx context.Context, arg GetRedactionKeyBlobsParams) (string, error) {
+	row := q.db.QueryRow(ctx, getRedactionKeyBlobs, arg.ID, arg.Namespace)
+	var key_blobs string
+	err := row.Scan(&key_blobs)
+	return key_blobs, err
 }
 
 const getRedactionOfItem = `-- name: GetRedactionOfItem :one
 SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
-       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.key_blobs,
+       r.redacted_at_ms
 FROM redactions AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = $1 AND r.tool = $2 AND r.unit_id = $3
@@ -14049,6 +14066,7 @@ type GetRedactionOfItemRow struct {
 	ItemKeyID    string
 	AuditHash    string
 	BlobKeys     string
+	KeyBlobs     string
 	RedactedAtMs int64
 }
 
@@ -14076,27 +14094,57 @@ func (q *Queries) GetRedactionOfItem(ctx context.Context, arg GetRedactionOfItem
 		&i.ItemKeyID,
 		&i.AuditHash,
 		&i.BlobKeys,
+		&i.KeyBlobs,
 		&i.RedactedAtMs,
 	)
 	return i, err
 }
 
-const getRedactionTargetState = `-- name: GetRedactionTargetState :one
-SELECT t.state
+const getRedactionTarget = `-- name: GetRedactionTarget :one
+SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.next_try_at_ms, t.reason,
+       t.failures, t.erased_count, t.try_id
 FROM redaction_targets AS t
 WHERE t.redaction_id = $1 AND t.ref = $2
 `
 
-type GetRedactionTargetStateParams struct {
+type GetRedactionTargetParams struct {
 	RedactionID string
 	Ref         string
 }
 
-func (q *Queries) GetRedactionTargetState(ctx context.Context, arg GetRedactionTargetStateParams) (string, error) {
-	row := q.db.QueryRow(ctx, getRedactionTargetState, arg.RedactionID, arg.Ref)
-	var state string
-	err := row.Scan(&state)
-	return state, err
+type GetRedactionTargetRow struct {
+	Ordinal     int64
+	Ref         string
+	State       string
+	DoneAtMs    int64
+	Attempts    int64
+	LastTryAtMs int64
+	NextTryAtMs int64
+	Reason      string
+	Failures    int64
+	ErasedCount int64
+	TryID       string
+}
+
+// The caller checks the fence and holds the namespace row for update in the same
+// transaction.
+func (q *Queries) GetRedactionTarget(ctx context.Context, arg GetRedactionTargetParams) (GetRedactionTargetRow, error) {
+	row := q.db.QueryRow(ctx, getRedactionTarget, arg.RedactionID, arg.Ref)
+	var i GetRedactionTargetRow
+	err := row.Scan(
+		&i.Ordinal,
+		&i.Ref,
+		&i.State,
+		&i.DoneAtMs,
+		&i.Attempts,
+		&i.LastTryAtMs,
+		&i.NextTryAtMs,
+		&i.Reason,
+		&i.Failures,
+		&i.ErasedCount,
+		&i.TryID,
+	)
+	return i, err
 }
 
 const getRegistryFileFlags = `-- name: GetRegistryFileFlags :one
@@ -16470,7 +16518,8 @@ func (q *Queries) GetUnmanagedTarget(ctx context.Context, arg GetUnmanagedTarget
 const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes,
        FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS read_at_ms
 FROM updates AS u
@@ -16487,30 +16536,33 @@ type GetUpdateParams struct {
 }
 
 type GetUpdateRow struct {
-	StackID          string
-	ID               string
-	Kind             string
-	DryRun           bool
-	Status           string
-	Version          int64
-	Revision         int64
-	LeaseDigest      []byte
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	CreatedBy        string
-	RestoredFrom     int64
-	JournalVersion   int64
-	TokenID          string
-	JobID            string
-	JobOperation     string
-	JobClaim         int64
-	JobFence         int64
-	GitHead          string
-	CliVersion       string
-	CheckpointBytes  int64
-	ReadAtMs         int64
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	CreatedByPrincipalID string
+	RestoredFrom         int64
+	JournalVersion       int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CheckpointBytes      int64
+	ReadAtMs             int64
 }
 
 // One statement finds the stack by its reference and reads the update, so the
@@ -16539,6 +16591,7 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.StartedAtMs,
 		&i.EndedAtMs,
 		&i.CreatedBy,
+		&i.CreatedByPrincipalID,
 		&i.RestoredFrom,
 		&i.JournalVersion,
 		&i.TokenID,
@@ -16548,6 +16601,8 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.JobFence,
 		&i.GitHead,
 		&i.CliVersion,
+		&i.GateBasis,
+		&i.EndReason,
 		&i.CheckpointBytes,
 		&i.ReadAtMs,
 	)
@@ -16555,7 +16610,7 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 }
 
 const getUpdateJob = `-- name: GetUpdateJob :one
-SELECT job_id, job_operation, job_claim, job_fence
+SELECT status, job_id, job_operation, job_claim, job_fence
 FROM updates
 WHERE stack_id = $1 AND id = $2
 `
@@ -16566,19 +16621,20 @@ type GetUpdateJobParams struct {
 }
 
 type GetUpdateJobRow struct {
+	Status       string
 	JobID        string
 	JobOperation string
 	JobClaim     int64
 	JobFence     int64
 }
 
-// The job of an update and the claim that it had at the start. Only the start
-// of the update writes these columns, and the caller holds the row of the
-// stack that each start locks, so the read takes no lock on the update.
+// Each start locks the stack row held by the caller. The save also checks
+// the revision, so a concurrent change cannot be overwritten.
 func (q *Queries) GetUpdateJob(ctx context.Context, arg GetUpdateJobParams) (GetUpdateJobRow, error) {
 	row := q.db.QueryRow(ctx, getUpdateJob, arg.StackID, arg.ID)
 	var i GetUpdateJobRow
 	err := row.Scan(
+		&i.Status,
 		&i.JobID,
 		&i.JobOperation,
 		&i.JobClaim,
@@ -19910,13 +19966,13 @@ func (q *Queries) InsertQuotaReservationKey(ctx context.Context, arg InsertQuota
 const insertRedaction = `-- name: InsertRedaction :execrows
 INSERT INTO redactions (
     id, namespace_id, tool, unit_id, kind, item_id, cause, reason, actor_subject, actor_token_id, actor_job_id,
-    item_key_id, audit_hash, blob_keys, redacted_at_ms
+    item_key_id, audit_hash, blob_keys, key_blobs, redacted_at_ms
 )
 VALUES (
     $1, (SELECT n.id FROM namespaces AS n WHERE n.name = $2), $3,
     $4, $5, $6, $7, $8,
     $9, $10, $11, $12,
-    $13, $14, $15
+    $13, $14, $15, $16
 )
 ON CONFLICT DO NOTHING
 `
@@ -19936,6 +19992,7 @@ type InsertRedactionParams struct {
 	ItemKeyID    string
 	AuditHash    string
 	BlobKeys     string
+	KeyBlobs     string
 	RedactedAtMs int64
 }
 
@@ -19957,6 +20014,7 @@ func (q *Queries) InsertRedaction(ctx context.Context, arg InsertRedactionParams
 		arg.ItemKeyID,
 		arg.AuditHash,
 		arg.BlobKeys,
+		arg.KeyBlobs,
 		arg.RedactedAtMs,
 	)
 	if err != nil {
@@ -19966,8 +20024,10 @@ func (q *Queries) InsertRedaction(ctx context.Context, arg InsertRedactionParams
 }
 
 const insertRedactionTarget = `-- name: InsertRedactionTarget :exec
-INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state, done_at_ms, attempts, last_try_at_ms, last_error)
-VALUES ($1, $2, $3, $4, 'pending', 0, 0, 0, '')
+INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state, next_try_at_ms)
+VALUES (
+    $1, $2, $3, $4, 'pending', $5
+)
 `
 
 type InsertRedactionTargetParams struct {
@@ -19975,6 +20035,7 @@ type InsertRedactionTargetParams struct {
 	Ordinal     int64
 	Kind        string
 	Ref         string
+	NextTryAtMs int64
 }
 
 // The caller checks the fence in the same transaction.
@@ -19984,6 +20045,7 @@ func (q *Queries) InsertRedactionTarget(ctx context.Context, arg InsertRedaction
 		arg.Ordinal,
 		arg.Kind,
 		arg.Ref,
+		arg.NextTryAtMs,
 	)
 	return err
 }
@@ -23257,6 +23319,47 @@ func (q *Queries) ListDueNotificationDeliveryScopes(ctx context.Context, nowMs i
 	return items, nil
 }
 
+const listDueRedactions = `-- name: ListDueRedactions :many
+SELECT r.id, n.name AS namespace
+FROM redaction_targets AS t
+JOIN redactions AS r ON r.id = t.redaction_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE t.ref = $1 AND t.state = 'pending' AND t.next_try_at_ms <= $2
+ORDER BY t.next_try_at_ms, t.redaction_id
+LIMIT $3::bigint
+`
+
+type ListDueRedactionsParams struct {
+	Ref     string
+	NowMs   int64
+	MaxRows int64
+}
+
+type ListDueRedactionsRow struct {
+	ID        string
+	Namespace string
+}
+
+func (q *Queries) ListDueRedactions(ctx context.Context, arg ListDueRedactionsParams) ([]ListDueRedactionsRow, error) {
+	rows, err := q.db.Query(ctx, listDueRedactions, arg.Ref, arg.NowMs, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDueRedactionsRow
+	for rows.Next() {
+		var i ListDueRedactionsRow
+		if err := rows.Scan(&i.ID, &i.Namespace); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDurableOperations = `-- name: ListDurableOperations :many
 SELECT id, start_key, kind, input, version, state, attempt, expiries, living_expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
@@ -24155,36 +24258,43 @@ func (q *Queries) ListGateObjectsOfKind(ctx context.Context, kind string) ([]Lis
 	return items, nil
 }
 
-const listGateObjectsOfScope = `-- name: ListGateObjectsOfScope :many
-SELECT kind, id, version, body
-FROM gate_objects
-WHERE namespace_id = $1 AND scope_key = $2
-ORDER BY kind COLLATE "C", id COLLATE "C"
+const listGateObjectsOfScopes = `-- name: ListGateObjectsOfScopes :many
+SELECT p.position::bigint AS position, o.kind, o.id, o.version, o.body
+FROM unnest($1::bigint[]) WITH ORDINALITY AS p (position, n)
+JOIN unnest($2::text[]) WITH ORDINALITY AS s (namespace_id, n) ON s.n = p.n
+JOIN unnest($3::text[]) WITH ORDINALITY AS k (scope_key, n) ON k.n = p.n
+JOIN gate_objects AS o ON o.namespace_id = s.namespace_id AND o.scope_key = k.scope_key
+ORDER BY p.n, o.kind COLLATE "C", o.id COLLATE "C"
 `
 
-type ListGateObjectsOfScopeParams struct {
-	NamespaceID string
-	ScopeKey    string
+type ListGateObjectsOfScopesParams struct {
+	Positions    []int64
+	NamespaceIds []string
+	ScopeKeys    []string
 }
 
-type ListGateObjectsOfScopeRow struct {
-	Kind    string
-	ID      string
-	Version int64
-	Body    string
+type ListGateObjectsOfScopesRow struct {
+	Position int64
+	Kind     string
+	ID       string
+	Version  int64
+	Body     string
 }
 
-// Every object and setting of one scope, ordered by kind and ID.
-func (q *Queries) ListGateObjectsOfScope(ctx context.Context, arg ListGateObjectsOfScopeParams) ([]ListGateObjectsOfScopeRow, error) {
-	rows, err := q.db.Query(ctx, listGateObjectsOfScope, arg.NamespaceID, arg.ScopeKey)
+// Every object and setting of each scope, in the order of the scopes and then
+// by kind and ID. The three lists have one element for each scope. The
+// position is the place of the scope in the list of the caller.
+func (q *Queries) ListGateObjectsOfScopes(ctx context.Context, arg ListGateObjectsOfScopesParams) ([]ListGateObjectsOfScopesRow, error) {
+	rows, err := q.db.Query(ctx, listGateObjectsOfScopes, arg.Positions, arg.NamespaceIds, arg.ScopeKeys)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListGateObjectsOfScopeRow
+	var items []ListGateObjectsOfScopesRow
 	for rows.Next() {
-		var i ListGateObjectsOfScopeRow
+		var i ListGateObjectsOfScopesRow
 		if err := rows.Scan(
+			&i.Position,
 			&i.Kind,
 			&i.ID,
 			&i.Version,
@@ -27436,76 +27546,6 @@ func (q *Queries) ListPasskeys(ctx context.Context, principalID string) ([]Passk
 	return items, nil
 }
 
-const listPendingRedactions = `-- name: ListPendingRedactions :many
-SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
-       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
-FROM redactions AS r
-JOIN namespaces AS n ON n.id = r.namespace_id
-WHERE r.id > $1
-  AND EXISTS (SELECT 1 FROM redaction_targets AS t WHERE t.redaction_id = r.id AND t.state = 'pending')
-ORDER BY r.id
-LIMIT $2::bigint
-`
-
-type ListPendingRedactionsParams struct {
-	After   string
-	MaxRows int64
-}
-
-type ListPendingRedactionsRow struct {
-	ID           string
-	Namespace    string
-	Tool         string
-	UnitID       string
-	Kind         string
-	ItemID       string
-	Cause        string
-	Reason       string
-	ActorSubject string
-	ActorTokenID string
-	ActorJobID   string
-	ItemKeyID    string
-	AuditHash    string
-	BlobKeys     string
-	RedactedAtMs int64
-}
-
-func (q *Queries) ListPendingRedactions(ctx context.Context, arg ListPendingRedactionsParams) ([]ListPendingRedactionsRow, error) {
-	rows, err := q.db.Query(ctx, listPendingRedactions, arg.After, arg.MaxRows)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPendingRedactionsRow
-	for rows.Next() {
-		var i ListPendingRedactionsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Namespace,
-			&i.Tool,
-			&i.UnitID,
-			&i.Kind,
-			&i.ItemID,
-			&i.Cause,
-			&i.Reason,
-			&i.ActorSubject,
-			&i.ActorTokenID,
-			&i.ActorJobID,
-			&i.ItemKeyID,
-			&i.AuditHash,
-			&i.BlobKeys,
-			&i.RedactedAtMs,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listPlacementRuleIDs = `-- name: ListPlacementRuleIDs :many
 SELECT id
 FROM placement_rules
@@ -28498,7 +28538,8 @@ func (q *Queries) ListQuotaReservationKeys(ctx context.Context, arg ListQuotaRes
 }
 
 const listRedactionTargets = `-- name: ListRedactionTargets :many
-SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.last_error
+SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.next_try_at_ms, t.reason,
+       t.failures, t.erased_count, t.try_id
 FROM redaction_targets AS t
 WHERE t.redaction_id = $1
 ORDER BY t.ordinal
@@ -28511,7 +28552,11 @@ type ListRedactionTargetsRow struct {
 	DoneAtMs    int64
 	Attempts    int64
 	LastTryAtMs int64
-	LastError   string
+	NextTryAtMs int64
+	Reason      string
+	Failures    int64
+	ErasedCount int64
+	TryID       string
 }
 
 func (q *Queries) ListRedactionTargets(ctx context.Context, redactionID string) ([]ListRedactionTargetsRow, error) {
@@ -28530,7 +28575,11 @@ func (q *Queries) ListRedactionTargets(ctx context.Context, redactionID string) 
 			&i.DoneAtMs,
 			&i.Attempts,
 			&i.LastTryAtMs,
-			&i.LastError,
+			&i.NextTryAtMs,
+			&i.Reason,
+			&i.Failures,
+			&i.ErasedCount,
+			&i.TryID,
 		); err != nil {
 			return nil, err
 		}
@@ -28544,7 +28593,8 @@ func (q *Queries) ListRedactionTargets(ctx context.Context, redactionID string) 
 
 const listRedactionsOfUnit = `-- name: ListRedactionsOfUnit :many
 SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
-       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.key_blobs,
+       r.redacted_at_ms
 FROM redactions AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = $1 AND r.tool = $2 AND r.unit_id = $3
@@ -28574,6 +28624,7 @@ type ListRedactionsOfUnitRow struct {
 	ItemKeyID    string
 	AuditHash    string
 	BlobKeys     string
+	KeyBlobs     string
 	RedactedAtMs int64
 }
 
@@ -28606,6 +28657,7 @@ func (q *Queries) ListRedactionsOfUnit(ctx context.Context, arg ListRedactionsOf
 			&i.ItemKeyID,
 			&i.AuditHash,
 			&i.BlobKeys,
+			&i.KeyBlobs,
 			&i.RedactedAtMs,
 		); err != nil {
 			return nil, err
@@ -28620,7 +28672,8 @@ func (q *Queries) ListRedactionsOfUnit(ctx context.Context, arg ListRedactionsOf
 
 const listRedactionsOfUnitAfter = `-- name: ListRedactionsOfUnitAfter :many
 SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
-       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.key_blobs,
+       r.redacted_at_ms
 FROM redactions AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = $1 AND r.tool = $2 AND r.unit_id = $3
@@ -28653,6 +28706,7 @@ type ListRedactionsOfUnitAfterRow struct {
 	ItemKeyID    string
 	AuditHash    string
 	BlobKeys     string
+	KeyBlobs     string
 	RedactedAtMs int64
 }
 
@@ -28687,6 +28741,7 @@ func (q *Queries) ListRedactionsOfUnitAfter(ctx context.Context, arg ListRedacti
 			&i.ItemKeyID,
 			&i.AuditHash,
 			&i.BlobKeys,
+			&i.KeyBlobs,
 			&i.RedactedAtMs,
 		); err != nil {
 			return nil, err
@@ -31178,7 +31233,8 @@ func (q *Queries) ListUnmanagedTargets(ctx context.Context, namespace string) ([
 const listUpdates = `-- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -31195,29 +31251,32 @@ type ListUpdatesParams struct {
 }
 
 type ListUpdatesRow struct {
-	StackID          string
-	ID               string
-	Kind             string
-	DryRun           bool
-	Status           string
-	Version          int64
-	Revision         int64
-	LeaseDigest      []byte
-	LeaseExpiresAtMs int64
-	CreatedAtMs      int64
-	StartedAtMs      int64
-	EndedAtMs        int64
-	CreatedBy        string
-	RestoredFrom     int64
-	JournalVersion   int64
-	TokenID          string
-	JobID            string
-	JobOperation     string
-	JobClaim         int64
-	JobFence         int64
-	GitHead          string
-	CliVersion       string
-	CheckpointBytes  int64
+	StackID              string
+	ID                   string
+	Kind                 string
+	DryRun               bool
+	Status               string
+	Version              int64
+	Revision             int64
+	LeaseDigest          []byte
+	LeaseExpiresAtMs     int64
+	CreatedAtMs          int64
+	StartedAtMs          int64
+	EndedAtMs            int64
+	CreatedBy            string
+	CreatedByPrincipalID string
+	RestoredFrom         int64
+	JournalVersion       int64
+	TokenID              string
+	JobID                string
+	JobOperation         string
+	JobClaim             int64
+	JobFence             int64
+	GitHead              string
+	CliVersion           string
+	GateBasis            string
+	EndReason            string
+	CheckpointBytes      int64
 }
 
 func (q *Queries) ListUpdates(ctx context.Context, arg ListUpdatesParams) ([]ListUpdatesRow, error) {
@@ -31243,6 +31302,7 @@ func (q *Queries) ListUpdates(ctx context.Context, arg ListUpdatesParams) ([]Lis
 			&i.StartedAtMs,
 			&i.EndedAtMs,
 			&i.CreatedBy,
+			&i.CreatedByPrincipalID,
 			&i.RestoredFrom,
 			&i.JournalVersion,
 			&i.TokenID,
@@ -31252,6 +31312,8 @@ func (q *Queries) ListUpdates(ctx context.Context, arg ListUpdatesParams) ([]Lis
 			&i.JobFence,
 			&i.GitHead,
 			&i.CliVersion,
+			&i.GateBasis,
+			&i.EndReason,
 			&i.CheckpointBytes,
 		); err != nil {
 			return nil, err
@@ -33003,35 +33065,6 @@ func (q *Queries) NextUnmanagedScanSeq(ctx context.Context, namespaceID string) 
 	var seq int64
 	err := row.Scan(&seq)
 	return seq, err
-}
-
-const noteRedactionTargetFailure = `-- name: NoteRedactionTargetFailure :execrows
-UPDATE redaction_targets SET attempts = attempts + 1, last_error = $1,
-    last_try_at_ms = $2
-WHERE redaction_targets.redaction_id = $3 AND redaction_targets.ref = $4
-  AND redaction_targets.state = 'pending'
-`
-
-type NoteRedactionTargetFailureParams struct {
-	LastError   string
-	LastTryAtMs int64
-	RedactionID string
-	Ref         string
-}
-
-// The caller checks the fence in the same transaction. Only a pending target
-// counts the try, so a done target keeps its count and its text.
-func (q *Queries) NoteRedactionTargetFailure(ctx context.Context, arg NoteRedactionTargetFailureParams) (int64, error) {
-	result, err := q.db.Exec(ctx, noteRedactionTargetFailure,
-		arg.LastError,
-		arg.LastTryAtMs,
-		arg.RedactionID,
-		arg.Ref,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const pageNamespaces = `-- name: PageNamespaces :many
@@ -35156,8 +35189,10 @@ func (q *Queries) ReplayTempAdminRevokeTokens(ctx context.Context, arg ReplayTem
 }
 
 const requeueRedactionTarget = `-- name: RequeueRedactionTarget :execrows
-UPDATE redaction_targets SET state = 'pending', done_at_ms = 0
-WHERE redaction_targets.ref = $1 AND redaction_targets.state = 'done'
+UPDATE redaction_targets
+SET state = 'pending', done_at_ms = 0, next_try_at_ms = 0, reason = '', failures = 0, erased_count = 0,
+    try_id = ''
+WHERE redaction_targets.ref = $1
   AND redaction_targets.redaction_id IN (
       SELECT r.id
       FROM redactions AS r
@@ -35172,8 +35207,11 @@ type RequeueRedactionTargetParams struct {
 }
 
 // A restore calls it with the names of the live target and the source target
-// only. It keeps the count of tries. It changes only the records of the
-// namespace; the caller checks the fence in the same transaction.
+// only. It keeps the count of tries and the time of the last one. It changes a
+// pending target too: the blobs that an earlier try erased can be back. It has
+// the rule of historyshredsvc.Requeue in one statement for all records. It
+// changes only the records of the namespace; the caller checks the fence in the
+// same transaction.
 func (q *Queries) RequeueRedactionTarget(ctx context.Context, arg RequeueRedactionTargetParams) (int64, error) {
 	result, err := q.db.Exec(ctx, requeueRedactionTarget, arg.Ref, arg.Namespace)
 	if err != nil {
@@ -36032,9 +36070,9 @@ SET status = $1, version = $2, revision = $3,
     started_at_ms = $6, ended_at_ms = $7,
     journal_version = $8, token_id = $9, job_id = $10,
     job_operation = $11, job_claim = $12, job_fence = $13,
-    cli_version = $14
-WHERE stack_id = $15 AND id = $16
-  AND revision = $17
+    cli_version = $14, end_reason = $15
+WHERE stack_id = $16 AND id = $17
+  AND revision = $18
 `
 
 type SaveUpdateParams struct {
@@ -36052,6 +36090,7 @@ type SaveUpdateParams struct {
 	JobClaim         int64
 	JobFence         int64
 	CliVersion       string
+	EndReason        string
 	StackID          string
 	ID               string
 	ExpectedRevision int64
@@ -36075,6 +36114,7 @@ func (q *Queries) SaveUpdate(ctx context.Context, arg SaveUpdateParams) (int64, 
 		arg.JobClaim,
 		arg.JobFence,
 		arg.CliVersion,
+		arg.EndReason,
 		arg.StackID,
 		arg.ID,
 		arg.ExpectedRevision,
@@ -38774,6 +38814,73 @@ func (q *Queries) UpdateProxyRuleSet(ctx context.Context, arg UpdateProxyRuleSet
 		arg.Namespace,
 		arg.ScopeKind,
 		arg.UnitID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateRedactionKeyBlobs = `-- name: UpdateRedactionKeyBlobs :execrows
+UPDATE redactions SET key_blobs = $1
+WHERE redactions.id = $2
+  AND redactions.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $3)
+`
+
+type UpdateRedactionKeyBlobsParams struct {
+	KeyBlobs  string
+	ID        string
+	Namespace string
+}
+
+// The caller checks the fence in the same transaction. This lookup scopes the
+// write to the namespace of the fence as a second layer.
+func (q *Queries) UpdateRedactionKeyBlobs(ctx context.Context, arg UpdateRedactionKeyBlobsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateRedactionKeyBlobs, arg.KeyBlobs, arg.ID, arg.Namespace)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateRedactionTarget = `-- name: UpdateRedactionTarget :execrows
+UPDATE redaction_targets
+SET state = $1, done_at_ms = $2, attempts = $3,
+    last_try_at_ms = $4, next_try_at_ms = $5,
+    reason = $6, failures = $7, erased_count = $8,
+    try_id = $9
+WHERE redaction_targets.redaction_id = $10 AND redaction_targets.ref = $11
+`
+
+type UpdateRedactionTargetParams struct {
+	State       string
+	DoneAtMs    int64
+	Attempts    int64
+	LastTryAtMs int64
+	NextTryAtMs int64
+	Reason      string
+	Failures    int64
+	ErasedCount int64
+	TryID       string
+	RedactionID string
+	Ref         string
+}
+
+// The caller checks the fence and the namespace of the record, and read the row,
+// in the same transaction.
+func (q *Queries) UpdateRedactionTarget(ctx context.Context, arg UpdateRedactionTargetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateRedactionTarget,
+		arg.State,
+		arg.DoneAtMs,
+		arg.Attempts,
+		arg.LastTryAtMs,
+		arg.NextTryAtMs,
+		arg.Reason,
+		arg.Failures,
+		arg.ErasedCount,
+		arg.TryID,
+		arg.RedactionID,
+		arg.Ref,
 	)
 	if err != nil {
 		return 0, err

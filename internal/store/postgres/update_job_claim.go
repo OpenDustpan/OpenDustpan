@@ -123,10 +123,11 @@ func checkClaimRow(ctx context.Context, q *db.Queries, row codec.JobClaimRow, he
 	return nil
 }
 
-// checkLeaseHolder returns stack.ErrJobClaimEnded unless the claim of the job
-// that started the stored update id still lives. It reads the job of the
-// stored row, not the one of the update that the caller holds.
-func checkLeaseHolder(ctx context.Context, q *db.Queries, stackID string, id stack.UpdateID) error {
+// checkSaveOwner verifies the stored job claim for a leased save. An
+// audited end before start has no claim yet. Verify that the stored update
+// never started before allowing that end.
+func checkSaveOwner(ctx context.Context, q *db.Queries, stackID string, save updateSave) error {
+	id := save.u.ID
 	row, err := q.GetUpdateJob(ctx, db.GetUpdateJobParams{StackID: stackID, ID: id.String()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stack.ErrUpdateNotFound
@@ -134,6 +135,14 @@ func checkLeaseHolder(ctx context.Context, q *db.Queries, stackID string, id sta
 
 	if err != nil {
 		return fmt.Errorf("read job of update: %w", err)
+	}
+
+	if save.restore != nil && save.u.Status == stack.StatusCanceled && save.u.StartedAt.IsZero() {
+		if stack.UpdateStatus(row.Status) != stack.StatusNotStarted {
+			return stack.ErrWrongUpdateState
+		}
+
+		return nil
 	}
 
 	return checkUpdateJob(ctx, q, stackID, updateJob{

@@ -83,12 +83,18 @@ type memUpdateStore struct {
 	// collection, as the real stores do in their transaction.
 	placement *placementSwitch
 	mu        sync.Mutex
+	// gatesMoved is the count of the next starts that fail as if the gates
+	// changed after the check, and revisions the revision of each start.
+	gatesMoved int
+	revisions  []string
 	// restores holds the audit entry of each restore, in the order written.
 	restores []audit.Entry
 	// readAt is the time of the database that each read of an update gives.
 	readAt time.Time
 	// failNextGet makes the next GetUpdate fail.
 	failNextGet atomic.Bool
+	// failNextEntry refuses the next atomic save with its audit entry.
+	failNextEntry atomic.Bool
 	// jobEnded ends the job of every update.
 	jobEnded atomic.Bool
 }
@@ -109,20 +115,23 @@ func (p *placementSwitch) CollectionOf(context.Context, stack.Ref) (string, bool
 
 func newMemUpdateStore() *memUpdateStore {
 	return &memUpdateStore{
-		updates:      map[stack.UpdateID]stack.Update{},
-		stackVersion: map[stack.Ref]int64{},
-		checkpoints:  map[stack.UpdateID]stack.Checkpoint{},
-		events:       map[stack.UpdateID][]stack.Event{},
-		journal:      map[stack.UpdateID][]stack.JournalBatchRef{},
-		refusals:     map[stack.UpdateID][]stack.JournalRefusal{},
-		seqs:         map[stack.UpdateID][]int64{},
-		stacks:       nil,
-		placement:    nil,
-		mu:           sync.Mutex{},
-		restores:     nil,
-		readAt:       time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC),
-		failNextGet:  atomic.Bool{},
-		jobEnded:     atomic.Bool{},
+		updates:       map[stack.UpdateID]stack.Update{},
+		stackVersion:  map[stack.Ref]int64{},
+		checkpoints:   map[stack.UpdateID]stack.Checkpoint{},
+		events:        map[stack.UpdateID][]stack.Event{},
+		journal:       map[stack.UpdateID][]stack.JournalBatchRef{},
+		refusals:      map[stack.UpdateID][]stack.JournalRefusal{},
+		seqs:          map[stack.UpdateID][]int64{},
+		stacks:        nil,
+		placement:     nil,
+		mu:            sync.Mutex{},
+		gatesMoved:    0,
+		revisions:     nil,
+		restores:      nil,
+		readAt:        time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC),
+		failNextGet:   atomic.Bool{},
+		failNextEntry: atomic.Bool{},
+		jobEnded:      atomic.Bool{},
 	}
 }
 
@@ -176,7 +185,7 @@ func (m *memUpdateStore) GetUpdate(_ context.Context, ref stack.Ref, id stack.Up
 // errUpdateRead is the error of a read of an update that fails.
 var errUpdateRead = errors.New("read of the update failed")
 
-func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namespace.Fence) (stack.Update, error) {
+func (m *memUpdateStore) StartUpdate(ctx context.Context, u stack.Update, _ namespace.Fence) (stack.Update, error) {
 	if err := m.refusePlacement(u.Ref); err != nil {
 		return stack.Update{}, err
 	}
@@ -187,6 +196,14 @@ func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namesp
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.revisions = append(m.revisions, stack.GateRevisionFrom(ctx))
+
+	if m.gatesMoved > 0 {
+		m.gatesMoved--
+
+		return stack.Update{}, stack.ErrGatesChanged
+	}
 
 	if m.updates[u.ID].Revision != u.Revision-1 {
 		return stack.Update{}, stack.ErrConcurrentModification
@@ -217,12 +234,16 @@ func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namesp
 }
 
 // SaveUpdateWithEntry saves u as SaveUpdate does and keeps the audit entry e
-// of the restore.
+// of the restore or of the end before the start.
 func (m *memUpdateStore) SaveUpdateWithEntry(
 	ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry,
 ) error {
 	if err := e.Validate(); err != nil {
 		return fmt.Errorf("audit entry: %w", err)
+	}
+
+	if m.failNextEntry.Swap(false) {
+		return errAuditBroken
 	}
 
 	if err := m.SaveUpdate(ctx, u, fence); err != nil {
@@ -954,6 +975,7 @@ func (f updateFixture) mintStarted(t *testing.T) (stack.UpdateID, string) {
 
 	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindPreview, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -975,7 +997,7 @@ func (f updateFixture) mintStartedMutating(t *testing.T) (stack.UpdateID, string
 	u, err := f.updates.Create(
 		t.Context(),
 		f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
 	)
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -1442,7 +1464,14 @@ func accessRouteTarget(t *testing.T, f updateFixture, pattern string) accessTarg
 		u, err := f.updates.Create(
 			t.Context(),
 			f.ref,
-			stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+			stack.Plan{
+				Kind:         stack.KindUpdate,
+				DryRun:       false,
+				CreatedBy:    "",
+				RestoredFrom: 0,
+				GitHead:      "",
+				GateBasis:    "",
+			},
 		)
 		if err != nil {
 			t.Fatalf("create: %v", err)
@@ -1456,6 +1485,7 @@ func accessRouteTarget(t *testing.T, f updateFixture, pattern string) accessTarg
 	case strings.HasSuffix(pattern, "/update/{update}"):
 		u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
 			Kind: stack.KindPreview, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+			GateBasis: "",
 		})
 		if err != nil {
 			t.Fatalf("create: %v", err)
@@ -1722,7 +1752,7 @@ func TestHistoryShowsFinishedUpdates(t *testing.T) {
 	u, err := f.updates.Create(
 		t.Context(),
 		f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
 	)
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -2173,7 +2203,7 @@ func finishMutatingUpdate(t *testing.T, f updateFixture, deployment string, stat
 	u, createErr := f.updates.Create(
 		t.Context(),
 		f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
 	)
 	if createErr != nil {
 		t.Fatalf("create: %v", createErr)
@@ -2224,7 +2254,7 @@ func TestCancelUpdateCycle(t *testing.T) {
 	u, err := f.updates.Create(
 		t.Context(),
 		f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
 	)
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -2324,6 +2354,7 @@ func TestGetStackShowsActiveUpdate(t *testing.T) {
 	// A preview alone never shows.
 	preview, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindPreview, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create preview: %v", err)
@@ -2393,6 +2424,7 @@ func seedHistoryFields(t *testing.T, f updateFixture) historySeed {
 		DryRun:       false,
 		CreatedBy:    "tester",
 		RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if createErr != nil {
 		t.Fatalf("create: %v", createErr)
@@ -2430,6 +2462,7 @@ func seedHistoryFields(t *testing.T, f updateFixture) historySeed {
 		DryRun:       false,
 		CreatedBy:    "tester",
 		RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if heldErr != nil {
 		t.Fatalf("create running: %v", heldErr)

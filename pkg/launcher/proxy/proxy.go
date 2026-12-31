@@ -324,8 +324,8 @@ func (p *Proxy) CACertificatePEM() []byte {
 func (p *Proxy) CloseErrors() int64 { return p.closeErrors.Load() }
 
 // Close stops the servers, closes each connection, and flushes the records.
-// It returns ErrRecordsLost when the sink did not take every record. A second
-// call does nothing.
+// It returns ErrRecordsLost when the sink did not take every record or a request
+// had no record. A second call does nothing.
 func (p *Proxy) Close() error {
 	p.mu.Lock()
 	if p.closed {
@@ -550,15 +550,33 @@ func (p *Proxy) slots(to peer) chan struct{} {
 	return p.sem
 }
 
-// begin reserves the slots for the records of a request. It returns false, and
-// answers 503, when the job proxy is closed, when the buffer of records is full or
-// when the sink takes no more records: no request passes without a record. Each begin
-// that returns true needs one finish, and Close waits for it.
-func (p *Proxy) begin(w http.ResponseWriter) bool {
+// passesWithNoRecord reports whether a request to the peer to goes on although err
+// stopped its records. Only a tunnel to the server does: a step that fills the records
+// must not stop the save of the state or the report of the end. The request counts as
+// missing, so the job shows that its records are not complete.
+//
+// The limits of the connections, the credential check of the server and the lock of the
+// state still apply to it.
+func passesWithNoRecord(to peer, err error) bool {
+	return to == toServer && (errors.Is(err, ErrRecordsFull) || errors.Is(err, ErrRecordsRefused))
+}
+
+// begin reserves the slots for the records of a request to the peer to. It returns
+// false, and answers 503, when the job proxy is closed, when the buffer of records is
+// full or when the sink takes no more records. Only a tunnel to the server then goes on,
+// as toServerNoRecord. Each begin that returns true needs one finish with the peer that
+// it returned, and Close waits for it.
+func (p *Proxy) begin(w http.ResponseWriter, to peer) (peer, bool) {
 	err := p.enter()
 	if err == nil {
 		if err = p.queue.reserve(slotsPerRequest); err == nil {
-			return true
+			return to, true
+		}
+
+		if passesWithNoRecord(to, err) {
+			p.queue.miss()
+
+			return toServerNoRecord, true
 		}
 
 		defer p.wg.Done()
@@ -569,7 +587,7 @@ func (p *Proxy) begin(w http.ResponseWriter) bool {
 	// The error is one of a few fixed texts.
 	refuse(w, http.StatusServiceUnavailable, "blocked by the job proxy: "+err.Error())
 
-	return false
+	return to, false
 }
 
 // enter counts a request that Close waits for. It returns ErrClosed after Close.
@@ -597,16 +615,31 @@ func (p *Proxy) peerOf(key hostKey) peer {
 }
 
 // start queues the start of an allowed request. The caller calls it before it
-// connects to the host, so that a host never gets a request with no record. The
-// record of finish is then the end. It returns false when a sink stopped: the
-// caller then refuses the request.
-func (p *Proxy) start(rec *Record, to peer) bool {
+// connects to the host, so that no host but the server gets a request with no record.
+// The record of finish is then the end. It returns false when a sink stopped, or when
+// the phase ended after a tunnel to the server got its place with no record: the caller
+// then refuses the request. A tunnel to the server goes on, and to is then
+// toServerNoRecord.
+func (p *Proxy) start(rec *Record, to *peer) bool {
+	if *to == toServerNoRecord {
+		return !p.queue.phaseEnded()
+	}
+
 	cleanRecord(rec)
 	first := *rec
 	first.Allowed, first.Part, first.Time = true, proxyrecord.PartStart, p.cfg.Now()
 
-	if p.queue.start(queued{rec: first, to: to, size: 0}) != nil {
-		return false
+	if err := p.queue.start(queued{rec: first, to: *to, size: 0}); err != nil {
+		if !passesWithNoRecord(*to, err) {
+			return false
+		}
+
+		p.queue.free(slotsPerRequest)
+		p.queue.miss()
+
+		*to = toServerNoRecord
+
+		return true
 	}
 
 	rec.Allowed, rec.Part = true, proxyrecord.PartEnd
@@ -617,6 +650,12 @@ func (p *Proxy) start(rec *Record, to peer) bool {
 // finish queues the last record of a request: the end of an allowed one, or the
 // only record of a refused one, which needs one slot less.
 func (p *Proxy) finish(rec *Record, to peer) {
+	defer p.wg.Done()
+
+	if to == toServerNoRecord {
+		return
+	}
+
 	rec.Time = p.cfg.Now()
 	cleanRecord(rec)
 	p.queue.put(queued{rec: *rec, to: to, size: 0})
@@ -624,8 +663,6 @@ func (p *Proxy) finish(rec *Record, to peer) {
 	if rec.Part == proxyrecord.PartRefused {
 		p.queue.free(1)
 	}
-
-	p.wg.Done()
 }
 
 // note queues an extra record when a slot is free. It is for an event that

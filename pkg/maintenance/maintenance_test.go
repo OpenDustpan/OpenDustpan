@@ -798,6 +798,8 @@ func addRunningUpdate(f *fixture, ref stack.Ref, id stack.UpdateID, stackID stac
 		CheckpointBytes: 0,
 		JobID:           "",
 		GitHead:         "",
+		GateBasis:       "",
+		EndReason:       "",
 	}
 }
 

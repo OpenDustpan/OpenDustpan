@@ -13,11 +13,13 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -82,27 +84,29 @@ func (s *Store) CreateUpdate(
 		}
 
 		err = q.CreateUpdate(ctx, db.CreateUpdateParams{
-			StackID:          row.StackID,
-			ID:               row.ID,
-			Kind:             row.Kind,
-			DryRun:           row.DryRun,
-			Status:           row.Status,
-			Version:          row.Version,
-			Revision:         row.Revision,
-			LeaseDigest:      row.LeaseDigest,
-			LeaseExpiresAtMs: row.LeaseExpiresAtMs,
-			CreatedAtMs:      row.CreatedAtMs,
-			StartedAtMs:      row.StartedAtMs,
-			EndedAtMs:        row.EndedAtMs,
-			CreatedBy:        row.CreatedBy,
-			RestoredFrom:     row.RestoredFrom,
-			TokenID:          row.TokenID,
-			JobID:            row.JobID,
-			JobOperation:     row.JobOperation,
-			JobClaim:         row.JobClaim,
-			JobFence:         row.JobFence,
-			GitHead:          row.GitHead,
-			CliVersion:       row.CLIVersion,
+			StackID:              row.StackID,
+			ID:                   row.ID,
+			Kind:                 row.Kind,
+			DryRun:               row.DryRun,
+			Status:               row.Status,
+			Version:              row.Version,
+			Revision:             row.Revision,
+			LeaseDigest:          row.LeaseDigest,
+			LeaseExpiresAtMs:     row.LeaseExpiresAtMs,
+			CreatedAtMs:          row.CreatedAtMs,
+			StartedAtMs:          row.StartedAtMs,
+			EndedAtMs:            row.EndedAtMs,
+			CreatedBy:            row.CreatedBy,
+			CreatedByPrincipalID: row.CreatedByPrincipalID,
+			RestoredFrom:         row.RestoredFrom,
+			TokenID:              row.TokenID,
+			JobID:                row.JobID,
+			JobOperation:         row.JobOperation,
+			JobClaim:             row.JobClaim,
+			JobFence:             row.JobFence,
+			GitHead:              row.GitHead,
+			CliVersion:           row.CLIVersion,
+			GateBasis:            row.GateBasis, EndReason: row.EndReason,
 		})
 		if err != nil {
 			if isForeignKeyViolation(err) {
@@ -157,13 +161,32 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 
 	// The columns of the row are those of an active update and the clock.
 	return fromUpdateRow(db.ActiveUpdateRow{
-		StackID: row.StackID, ID: row.ID, Kind: row.Kind, DryRun: row.DryRun, Status: row.Status,
-		Version: row.Version, Revision: row.Revision, LeaseDigest: row.LeaseDigest,
-		LeaseExpiresAtMs: row.LeaseExpiresAtMs, CreatedAtMs: row.CreatedAtMs, StartedAtMs: row.StartedAtMs,
-		EndedAtMs: row.EndedAtMs, CreatedBy: row.CreatedBy, RestoredFrom: row.RestoredFrom,
-		JournalVersion: row.JournalVersion, TokenID: row.TokenID, JobID: row.JobID,
-		JobOperation: row.JobOperation, JobClaim: row.JobClaim, JobFence: row.JobFence,
-		GitHead: row.GitHead, CliVersion: row.CliVersion, CheckpointBytes: row.CheckpointBytes,
+		StackID:              row.StackID,
+		ID:                   row.ID,
+		Kind:                 row.Kind,
+		DryRun:               row.DryRun,
+		Status:               row.Status,
+		Version:              row.Version,
+		Revision:             row.Revision,
+		LeaseDigest:          row.LeaseDigest,
+		LeaseExpiresAtMs:     row.LeaseExpiresAtMs,
+		CreatedAtMs:          row.CreatedAtMs,
+		StartedAtMs:          row.StartedAtMs,
+		EndedAtMs:            row.EndedAtMs,
+		CreatedBy:            row.CreatedBy,
+		CreatedByPrincipalID: row.CreatedByPrincipalID,
+		RestoredFrom:         row.RestoredFrom,
+		JournalVersion:       row.JournalVersion,
+		TokenID:              row.TokenID,
+		JobID:                row.JobID,
+		JobOperation:         row.JobOperation,
+		JobClaim:             row.JobClaim,
+		JobFence:             row.JobFence,
+		GitHead:              row.GitHead,
+		CliVersion:           row.CliVersion,
+		GateBasis:            row.GateBasis,
+		EndReason:            row.EndReason,
+		CheckpointBytes:      row.CheckpointBytes,
 	}, row.ReadAtMs, ref)
 }
 
@@ -171,30 +194,32 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 // of the database at the read, or 0 for a list, which reads no clock.
 func fromUpdateRow(row db.ActiveUpdateRow, readAtMs int64, ref stack.Ref) (stack.Update, error) {
 	return codec.FromUpdateRow(codec.UpdateRow{
-		StackID:          row.StackID,
-		ID:               row.ID,
-		Kind:             row.Kind,
-		Status:           row.Status,
-		LeaseDigest:      row.LeaseDigest,
-		Version:          row.Version,
-		Revision:         row.Revision,
-		LeaseExpiresAtMs: row.LeaseExpiresAtMs,
-		CreatedAtMs:      row.CreatedAtMs,
-		StartedAtMs:      row.StartedAtMs,
-		EndedAtMs:        row.EndedAtMs,
-		DryRun:           row.DryRun,
-		CreatedBy:        row.CreatedBy,
-		RestoredFrom:     row.RestoredFrom,
-		TokenID:          row.TokenID,
-		JobID:            row.JobID,
-		JobOperation:     row.JobOperation,
-		JobClaim:         row.JobClaim,
-		JobFence:         row.JobFence,
-		GitHead:          row.GitHead,
-		CLIVersion:       row.CliVersion,
-		JournalVersion:   row.JournalVersion,
-		CheckpointBytes:  row.CheckpointBytes,
-		ReadAtMs:         readAtMs,
+		StackID:              row.StackID,
+		ID:                   row.ID,
+		Kind:                 row.Kind,
+		Status:               row.Status,
+		LeaseDigest:          row.LeaseDigest,
+		Version:              row.Version,
+		Revision:             row.Revision,
+		LeaseExpiresAtMs:     row.LeaseExpiresAtMs,
+		CreatedAtMs:          row.CreatedAtMs,
+		StartedAtMs:          row.StartedAtMs,
+		EndedAtMs:            row.EndedAtMs,
+		DryRun:               row.DryRun,
+		CreatedBy:            row.CreatedBy,
+		CreatedByPrincipalID: row.CreatedByPrincipalID,
+		RestoredFrom:         row.RestoredFrom,
+		TokenID:              row.TokenID,
+		JobID:                row.JobID,
+		JobOperation:         row.JobOperation,
+		JobClaim:             row.JobClaim,
+		JobFence:             row.JobFence,
+		GitHead:              row.GitHead,
+		CLIVersion:           row.CliVersion,
+		GateBasis:            row.GateBasis, EndReason: row.EndReason,
+		JournalVersion:  row.JournalVersion,
+		CheckpointBytes: row.CheckpointBytes,
+		ReadAtMs:        readAtMs,
 	}, ref)
 }
 
@@ -255,7 +280,38 @@ func startVersion(
 		return 0, err
 	}
 
+	if err := refuseStartAfterGateChange(ctx, q, u.Ref); err != nil {
+		return 0, err
+	}
+
 	return allocateVersion(ctx, q, stackID)
+}
+
+// refuseStartAfterGateChange returns stack.ErrGatesChanged when the gate
+// configuration of the stack ref is not the one that the check before the start
+// read. The read runs in the transaction of the start, so it sees a gate that
+// commits after that check. A start with no check gives no revision and passes.
+func refuseStartAfterGateChange(ctx context.Context, q *db.Queries, ref stack.Ref) error {
+	want := stack.GateRevisionFrom(ctx)
+	if want == "" {
+		return nil
+	}
+
+	unit, err := identity.UnitObject(stack.InventoryTool, ref.Namespace, stackUnitName(ref))
+	if err != nil {
+		return fmt.Errorf("gate revision of stack: %w", err)
+	}
+
+	same, err := gatestore.SameRevision(ctx, newGateTx(q), unit, want)
+	if err != nil {
+		return fmt.Errorf("gate revision of stack: %w", err)
+	}
+
+	if !same {
+		return stack.ErrGatesChanged
+	}
+
+	return nil
 }
 
 // refuseStartUnderManualLock returns an error that matches
@@ -308,10 +364,8 @@ func (s *Store) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence name
 	return s.inUpdateSaveTx(ctx, fence, updateSave{u: u, restore: nil, leased: true})
 }
 
-// SaveUpdateWithEntry implements stack.UpdateStore. It saves u as SaveUpdate
-// does and appends the audit entry e of the restore u in the same
-// transaction, after it checks e against u and the stack ID that the
-// transaction locked.
+// SaveUpdateWithEntry implements stack.UpdateStore. It appends the audit
+// entry of a restore or a cancellation before start in the same transaction.
 func (s *Store) SaveUpdateWithEntry(ctx context.Context, u stack.Update, fence namespace.Fence, e audit.Entry) error {
 	return s.inFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
 		tx := unitStateTx{q: locked.Queries(), locked: locked, logger: s.logger}
@@ -320,9 +374,8 @@ func (s *Store) SaveUpdateWithEntry(ctx context.Context, u stack.Update, fence n
 	})
 }
 
-// updateSave is one save of a transition. restore, when set, is the audit
-// entry of the restore u. leased tells that the holder of the lease makes the
-// save, so the claim of the job that started u must still live.
+// updateSave is one save of a transition. restore holds the audit entry
+// for an audited end. leased requires checking the claim for started updates.
 type updateSave struct {
 	restore *audit.Entry
 	u       stack.Update
@@ -364,13 +417,13 @@ func saveUpdateTx(ctx context.Context, tx unitStateTx, save updateSave) error {
 	}
 
 	if restore != nil {
-		if entryErr := stack.CheckRestoreEntry(u, stack.ID(locked.ID), *restore); entryErr != nil {
+		if entryErr := stack.CheckEndEntry(u, stack.ID(locked.ID), *restore); entryErr != nil {
 			return entryErr
 		}
 	}
 
 	if save.leased {
-		if jobErr := checkLeaseHolder(ctx, q, locked.ID, u.ID); jobErr != nil {
+		if jobErr := checkSaveOwner(ctx, q, locked.ID, save); jobErr != nil {
 			return jobErr
 		}
 	}
@@ -472,30 +525,32 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 		}
 
 		u, err := codec.FromUpdateRow(codec.UpdateRow{
-			StackID:          rows[i].StackID,
-			ID:               rows[i].ID,
-			Kind:             rows[i].Kind,
-			Status:           rows[i].Status,
-			LeaseDigest:      rows[i].LeaseDigest,
-			Version:          rows[i].Version,
-			Revision:         rows[i].Revision,
-			LeaseExpiresAtMs: rows[i].LeaseExpiresAtMs,
-			CreatedAtMs:      rows[i].CreatedAtMs,
-			StartedAtMs:      rows[i].StartedAtMs,
-			EndedAtMs:        rows[i].EndedAtMs,
-			DryRun:           rows[i].DryRun,
-			CreatedBy:        rows[i].CreatedBy,
-			RestoredFrom:     rows[i].RestoredFrom,
-			TokenID:          rows[i].TokenID,
-			JobID:            rows[i].JobID,
-			JobOperation:     rows[i].JobOperation,
-			JobClaim:         rows[i].JobClaim,
-			JobFence:         rows[i].JobFence,
-			GitHead:          rows[i].GitHead,
-			CLIVersion:       rows[i].CliVersion,
-			JournalVersion:   rows[i].JournalVersion,
-			CheckpointBytes:  rows[i].CheckpointBytes,
-			ReadAtMs:         0, // A list decides no lease, and a zero time ends a lease.
+			StackID:              rows[i].StackID,
+			ID:                   rows[i].ID,
+			Kind:                 rows[i].Kind,
+			Status:               rows[i].Status,
+			LeaseDigest:          rows[i].LeaseDigest,
+			Version:              rows[i].Version,
+			Revision:             rows[i].Revision,
+			LeaseExpiresAtMs:     rows[i].LeaseExpiresAtMs,
+			CreatedAtMs:          rows[i].CreatedAtMs,
+			StartedAtMs:          rows[i].StartedAtMs,
+			EndedAtMs:            rows[i].EndedAtMs,
+			DryRun:               rows[i].DryRun,
+			CreatedBy:            rows[i].CreatedBy,
+			CreatedByPrincipalID: rows[i].CreatedByPrincipalID,
+			RestoredFrom:         rows[i].RestoredFrom,
+			TokenID:              rows[i].TokenID,
+			JobID:                rows[i].JobID,
+			JobOperation:         rows[i].JobOperation,
+			JobClaim:             rows[i].JobClaim,
+			JobFence:             rows[i].JobFence,
+			GitHead:              rows[i].GitHead,
+			CLIVersion:           rows[i].CliVersion,
+			GateBasis:            rows[i].GateBasis, EndReason: rows[i].EndReason,
+			JournalVersion:  rows[i].JournalVersion,
+			CheckpointBytes: rows[i].CheckpointBytes,
+			ReadAtMs:        0, // A list decides no lease, and a zero time ends a lease.
 		}, ref)
 		if err != nil {
 			return nil, err
@@ -1382,6 +1437,7 @@ func saveUpdate(ctx context.Context, q *db.Queries, u stack.Update, stackID stri
 		JobClaim:         row.JobClaim,
 		JobFence:         row.JobFence,
 		CliVersion:       row.CLIVersion,
+		EndReason:        row.EndReason,
 		StackID:          row.StackID,
 		ID:               row.ID,
 		ExpectedRevision: row.Revision - 1,

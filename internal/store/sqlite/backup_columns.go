@@ -9,6 +9,7 @@ import (
 // Column names that more than one table of the list holds. goconst keeps
 // each one a constant.
 const (
+	backupColEndReason    = "end_reason"
 	backupColAddedAtMs    = "added_at_ms"
 	backupColArrival      = "arrival"
 	backupColCreatedAtMs  = "created_at_ms"
@@ -149,6 +150,7 @@ func sqliteBackupTables() []sqliteBackupTable {
 				backupColStartedAtMs,
 				backupColEndedAtMs,
 				backupColCreatedBy,
+				"created_by_principal_id",
 				"restored_from",
 				"journal_version",
 				"journal_closed",
@@ -160,6 +162,8 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"job_fence",
 				"git_head",
 				"cli_version",
+				"gate_basis",
+				backupColEndReason,
 			},
 		},
 		{
@@ -689,7 +693,7 @@ func sqliteControlTables() []sqliteBackupTable {
 		{
 			table: backup.TableInstallation,
 			columns: []string{
-				"id", backupColState, "kind", "housekeeping_installed_at_ms",
+				"id", backupColState, "kind", "housekeeping_installed_at_ms", "failover_version_floor",
 			},
 		},
 	}
@@ -737,7 +741,7 @@ func sqliteRevocationControlTables() []sqliteBackupTable {
 				"id",
 				backupColKind,
 				backupColTarget,
-				"end_reason",
+				backupColEndReason,
 				"actor",
 				backupColObject,
 				backupColAtMs,
@@ -1067,7 +1071,7 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"last_seen_at_ms",
 				"auth_time_ms",
 				"ended_at_ms",
-				"end_reason",
+				backupColEndReason,
 				"sign_in_reason",
 				"source_ip",
 				"user_agent",

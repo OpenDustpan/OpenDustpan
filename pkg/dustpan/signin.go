@@ -144,13 +144,37 @@ func newSignIn(
 		return nil, err
 	}
 
-	in := &serverapi.SignIn{
+	in := newSignInServer(cfg, sessions, providers, origin)
+	if cfg.devSignIn != nil {
+		in.DevCode, in.DevAdmin = cfg.devSignIn.Code, cfg.devSignIn.Admin
+	}
+
+	if err := setSignInLimiters(gates, tokens, in); err != nil {
+		return nil, err
+	}
+
+	if stored {
+		if err := setStoredProviders(cfg, stores, base, in); err != nil {
+			return nil, err
+		}
+	}
+
+	return in, nil
+}
+
+// newSignInServer returns the sign-in configuration without the stored
+// provider management that setStoredProviders adds later.
+func newSignInServer(
+	cfg *settings, sessions *session.Sessions, providers []serverapi.SignInProvider, origin string,
+) *serverapi.SignIn {
+	return &serverapi.SignIn{
 		Rebind:                   nil,
 		Service:                  nil,
 		Sessions:                 sessions,
 		Limiter:                  nil,
 		Stored:                   nil,
 		CASAllowedRanges:         rangeTexts(cfg.casAllowed),
+		HeaderAllowedRanges:      rangeTexts(cfg.headerAllowed),
 		Admin:                    nil,
 		Providers:                providers,
 		PasswordProviders:        nil,
@@ -170,22 +194,6 @@ func newSignIn(
 		ChallengeSealer: nil,
 		Switch:          cfg.providerBinds,
 	}
-
-	if cfg.devSignIn != nil {
-		in.DevCode, in.DevAdmin = cfg.devSignIn.Code, cfg.devSignIn.Admin
-	}
-
-	if err := setSignInLimiters(gates, tokens, in); err != nil {
-		return nil, err
-	}
-
-	if stored {
-		if err := setStoredProviders(cfg, stores, base, in); err != nil {
-			return nil, err
-		}
-	}
-
-	return in, nil
 }
 
 // setStoredProviders gives in the management of the providers of the API,
@@ -472,7 +480,7 @@ func storedProvidersOf(cfg *settings, admin *session.ProviderAdmin, base string)
 	return newStoredProviders(&storedProvidersConfig{
 		Admin: admin, Base: base, HTTPClient: cfg.signInHTTPClient, TLS: cfg.tlsPolicy, Now: cfg.now,
 		Tickets: ticketStoreOf(cfg), RootCAs: cfg.signInRoots, Loopback: cfg.signInLoopback,
-		CASAllowed: cfg.casAllowed,
+		CASAllowed: cfg.casAllowed, HeaderAllowed: cfg.headerAllowed,
 	})
 }
 

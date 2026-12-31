@@ -9,18 +9,21 @@ import (
 )
 
 // providerHeader holds the settings of a provider in the header mode, with the
-// values that the preset gives. Algorithms are the signature algorithms that
-// the server accepts for the preset. No request sets them.
+// values that the preset gives. KeyAllowedRanges are the effective private-network
+// ranges that a connection to the key URL may reach. They come from the
+// configuration of the server, so a request cannot set them. Algorithms are the
+// signature algorithms that the server accepts for the preset. No request sets them.
 type providerHeader struct {
-	Preset         string   `json:"preset"`
-	Name           string   `json:"name"`
-	Issuer         string   `json:"issuer"`
-	Audience       string   `json:"audience"`
-	KeyURL         string   `json:"keyURL"`
-	SignerARN      string   `json:"signerArn"`
-	ClientID       string   `json:"clientID"`
-	TrustedProxies []string `json:"trustedProxies"`
-	Algorithms     []string `json:"algorithms"`
+	Preset           string   `json:"preset"`
+	Name             string   `json:"name"`
+	Issuer           string   `json:"issuer"`
+	Audience         string   `json:"audience"`
+	KeyURL           string   `json:"keyURL"`
+	SignerARN        string   `json:"signerArn"`
+	ClientID         string   `json:"clientID"`
+	TrustedProxies   []string `json:"trustedProxies"`
+	KeyAllowedRanges []string `json:"allowedRanges"`
+	Algorithms       []string `json:"algorithms"`
 }
 
 // providerHeaderChange holds the header settings in a request. A create takes
@@ -103,8 +106,9 @@ func parseProxy(text string) (netip.Prefix, bool) {
 }
 
 // headerOf returns the wire form of the header settings of p, or nil when p is
-// not in the header mode.
-func headerOf(p *session.ProviderConfig) *providerHeader {
+// not in the header mode. allowedRanges are the effective ranges of the key
+// URL of the server.
+func headerOf(p *session.ProviderConfig, allowedRanges []string) *providerHeader {
 	if p.Mode != session.ModeHeader {
 		return nil
 	}
@@ -117,6 +121,7 @@ func headerOf(p *session.ProviderConfig) *providerHeader {
 	return &providerHeader{
 		Preset: p.HeaderPreset, Name: p.HeaderName, Issuer: p.HeaderIssuer, Audience: p.HeaderAudience,
 		KeyURL: p.HeaderKeyURL, SignerARN: p.HeaderSignerARN, ClientID: p.HeaderClientID, TrustedProxies: proxies,
-		Algorithms: headerauth.Algorithms(headerauth.Preset(p.HeaderPreset)),
+		KeyAllowedRanges: nonNilRanges(allowedRanges),
+		Algorithms:       headerauth.Algorithms(headerauth.Preset(p.HeaderPreset)),
 	}
 }

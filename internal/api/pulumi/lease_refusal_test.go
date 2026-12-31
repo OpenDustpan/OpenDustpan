@@ -31,15 +31,27 @@ func startByJob(t *testing.T, f updateFixture, creator string, version int64) jo
 	t.Helper()
 
 	u, err := f.updates.Create(
-		stack.WithJob(t.Context(), "job-1"), f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: creator, RestoredFrom: 0, GitHead: ""},
+		stack.WithJob(t.Context(), "job-1"),
+		f.ref,
+		stack.Plan{
+			Kind:         stack.KindUpdate,
+			DryRun:       false,
+			CreatedBy:    creator,
+			RestoredFrom: 0,
+			GitHead:      "",
+			GateBasis:    "",
+		},
 	)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
 	started, err := f.updates.StartBy(
-		t.Context(), f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: "job-1", CLIVersion: ""}, version,
+		t.Context(),
+		f.ref,
+		u.ID,
+		stack.StartedBy{TokenID: "", JobID: "job-1", CLIVersion: "", GateRevision: ""},
+		version,
 	)
 	if err != nil {
 		t.Fatalf("start: %v", err)
@@ -190,7 +202,7 @@ func TestStartWithoutLiveClaimLeavesARecord(t *testing.T) {
 
 	u, err := f.updates.Create(
 		t.Context(), f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
 	)
 	if err != nil {
 		t.Fatalf("create: %v", err)

@@ -248,7 +248,8 @@ func assertStoredRecord(t *testing.T, f RedactorFixture, item history.ItemRef, s
 	}
 
 	names := make([]string, 0, len(got.Targets))
-	for _, target := range got.Targets {
+	for i := range got.Targets {
+		target := &got.Targets[i]
 		names = append(names, target.Target)
 
 		if target.State != history.ShredPending {

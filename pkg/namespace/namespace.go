@@ -224,10 +224,12 @@ type Fence struct {
 // database through it with no new option.
 type Store interface {
 	// CreateNamespace persists ns. It returns ErrInvalidID if ns.ID fails
-	// ParseID, and ErrAlreadyExists if the name or the ID is taken. A store
-	// never changes the ID of a namespace. A purge of a namespace deletes its
-	// row. A later namespace of the same name has a new ID, so it gets no row
-	// that holds the ID of the purged one.
+	// ParseID, and ErrAlreadyExists if the name or the ID is taken. It returns
+	// a VersionTooLowError if ns.FailoverVersion is below the version
+	// stored by the last restore. A store never changes a namespace ID.
+	// Only a restore can remove a namespace today. A future purge must
+	// preserve the old version before deleting the row and prevent its
+	// reuse. A new ID alone cannot do this because Fence uses the name.
 	CreateNamespace(ctx context.Context, ns Namespace) error
 	// GetNamespace returns the namespace called name, or ErrNotFound.
 	GetNamespace(ctx context.Context, name Name) (Namespace, error)
@@ -373,12 +375,61 @@ func NewService(cfg Config) (*Service, error) {
 	return &Service{store: cfg.Store, now: now, installation: cfg.Installation}, nil
 }
 
+// VersionTooLowError reports a new namespace with a failover version below the
+// floor set by the last restore. A process from before a restore can
+// hold such a version, so a namespace that takes it again would accept the
+// writes of that process.
+type VersionTooLowError struct {
+	// Version is the version of the new namespace.
+	Version int64
+	// Least is the lowest version that the store accepts now.
+	Least int64
+}
+
+// Error implements error.
+func (e *VersionTooLowError) Error() string {
+	return fmt.Sprintf("the failover version %d of a new namespace is in use: use %d or higher", e.Version, e.Least)
+}
+
+// createTries is the number of tries of CreateWith. The first refusal names the
+// version to use, so only a restore between two tries needs one more.
+const createTries = 4
+
+// CreateWith makes the namespace of New for name and gives it to write, which
+// stores it. When the store refuses the failover version with a
+// VersionTooLowError, it calls write again with the version that the error
+// names. After four failed tries it returns the last error. On success it
+// returns the namespace that write stored. The write must store nothing
+// when it returns an error.
+func (s *Service) CreateWith(
+	ctx context.Context, name Name, write func(ctx context.Context, ns Namespace) error,
+) (Namespace, error) {
+	ns, err := s.New(name)
+	if err != nil {
+		return Namespace{}, err
+	}
+
+	for try := 1; ; try++ {
+		err := write(ctx, ns)
+		if err == nil {
+			return ns, nil
+		}
+
+		low, ok := errors.AsType[*VersionTooLowError](err)
+		if !ok || try == createTries {
+			return Namespace{}, err
+		}
+
+		ns.FailoverVersion = low.Least
+	}
+}
+
 // New returns the namespace that Create stores for name: a new ID, with the
 // service's installation as primary installation, at failover version 1,
 // created now. The create time is in UTC at millisecond precision, the precision that the store keeps, so the
 // answer of a create equals a later read. It stores nothing, so a caller can
 // store it with other rows in one transaction. It returns ErrInvalidName for a
-// name that ParseNewName refuses.
+// name that ParseNewName refuses. Use CreateWith after a restore.
 func (s *Service) New(name Name) (Namespace, error) {
 	// Defense in depth: the HTTP handler and the access service check the name
 	// too. This check stays so that a new caller cannot make a namespace whose
@@ -397,14 +448,12 @@ func (s *Service) New(name Name) (Namespace, error) {
 	}, nil
 }
 
-// Create creates a namespace whose primary installation is the service's installation, at failover version 1.
+// Create creates a namespace whose primary installation is the service's
+// installation. Its failover version is the floor set by the last restore,
+// or 1 if there was no restore.
 func (s *Service) Create(ctx context.Context, name Name) (Namespace, error) {
-	ns, err := s.New(name)
+	ns, err := s.CreateWith(ctx, name, s.store.CreateNamespace)
 	if err != nil {
-		return Namespace{}, fmt.Errorf("create namespace: %w", err)
-	}
-
-	if err = s.store.CreateNamespace(ctx, ns); err != nil {
 		return Namespace{}, fmt.Errorf("create namespace %q: %w", name, err)
 	}
 

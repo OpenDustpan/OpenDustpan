@@ -274,7 +274,8 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		to = p.peerOf(hostKey{host: host, port: port})
 	}
 
-	if !p.begin(w) {
+	to, admitted := p.begin(w, to)
+	if !admitted {
 		return
 	}
 
@@ -302,15 +303,15 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 	rec.Mode = mode
 
 	// The records that wait do not hold back the connection.
-	if to == toServer {
+	if to != toHost {
 		p.queue.hurry()
 	}
 
 	switch mode {
 	case jobproxy.ModeTunnel:
-		p.tunnel(w, r, &rec, hostKey{host: host, port: port})
+		p.tunnel(w, r, &rec, hostKey{host: host, port: port}, &to)
 	case jobproxy.ModeInspect:
-		p.inspect(w, r, &rec, hostKey{host: host, port: port})
+		p.inspect(w, r, &rec, hostKey{host: host, port: port}, &to)
 	case jobproxy.ModeEndpoint:
 		rec.Reason, rec.Status = ReasonModeNotAllowed, http.StatusForbidden
 		refuse(w, rec.Status, "blocked by the job proxy: CONNECT "+hostPort(host, port)+": the host is an endpoint")
@@ -370,7 +371,7 @@ func (p *Proxy) hijack(w http.ResponseWriter) (net.Conn, bool) {
 }
 
 // tunnel serves a CONNECT of mode tunnel.
-func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key hostKey) {
+func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key hostKey, to *peer) {
 	dec := jobproxy.Match(p.cfg.Rendered, jobproxy.Request{
 		Operation: p.cfg.Operation, Host: key.host, Port: key.port, Method: "", Path: "", PlainHTTP: false,
 	})
@@ -391,7 +392,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key 
 	}
 	defer p.release(p.peerOf(key))
 
-	if !p.start(rec, p.peerOf(key)) {
+	if !p.start(rec, to) {
 		refuseRecords(w, rec, key)
 
 		return
@@ -489,7 +490,7 @@ func shorten(c net.Conn, idle time.Duration) {
 
 // inspect serves a CONNECT of mode inspect: it answers 200, ends the TLS of
 // the client with a leaf of the CA and serves the requests inside.
-func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key hostKey) {
+func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key hostKey, to *peer) {
 	if !p.acquire(p.peerOf(key)) {
 		rec.Reason, rec.Status = ReasonTooBusy, http.StatusServiceUnavailable
 		refuse(w, rec.Status, "blocked by the job proxy: too many connections")
@@ -498,7 +499,7 @@ func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key
 	}
 	defer p.release(p.peerOf(key))
 
-	if !p.start(rec, p.peerOf(key)) {
+	if !p.start(rec, to) {
 		refuseRecords(w, rec, key)
 
 		return
@@ -585,7 +586,7 @@ func (p *Proxy) endTLS(ctx context.Context, nc net.Conn, key hostKey) (*tls.Conn
 
 // plain serves a plain proxy request: an absolute-form request to http.
 func (p *Proxy) plain(w http.ResponseWriter, r *http.Request) {
-	if !p.begin(w) {
+	if _, admitted := p.begin(w, toHost); !admitted {
 		return
 	}
 

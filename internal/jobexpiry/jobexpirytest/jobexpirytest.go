@@ -236,7 +236,7 @@ func redact(
 	r := history.Redaction{
 		At: testTime(), Item: item, ID: history.NewRedactionID(),
 		By: history.Actor{Subject: subject, TokenID: "", JobID: ""}, Reason: history.RetentionReason,
-		Cause: history.CauseRetention, ItemKey: key, AuditHash: "", Blobs: nil, Targets: nil,
+		Cause: history.CauseRetention, ItemKey: key, AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}
 
 	var e audit.Entry

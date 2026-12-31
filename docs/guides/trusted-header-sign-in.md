@@ -199,6 +199,14 @@ The server checks these items:
 
 ### Reads of the key URL
 
+The server reads the key URL through the egress rules. The key URL of a
+trusted header reaches a public address only, unless `--header-allowed-ranges`
+(`DUSTPAN_HEADER_ALLOWED_RANGES`) allows its private-network range. The
+answer of a header provider shows the effective ranges in
+`header.allowedRanges`. A range opens private-network addresses only. The
+server always refuses loopback, link-local, cloud metadata, unspecified and
+multicast addresses, also inside a range.
+
 The server keeps the key set of a JWKS URL for at most 15 minutes. It reads
 a JWKS URL at most once in 30 seconds, also for a token with an unknown key
 ID. When the key set expires and its read fails, each sign-in of the
@@ -295,5 +303,7 @@ the address of the connection. This address never comes from
 | `sign-in provider is off` | An administrator disabled the provider during the sign-in. |
 
 A create or a change answers 400 for a key URL with the host `localhost`, or
-with a private, loopback, link-local or cloud metadata address. A key URL whose
-name resolves to such an address fails at the sign-in. No setting allows a private range for the key URL.
+with a loopback, link-local or cloud metadata address. A private-network
+address answers 400 unless `--header-allowed-ranges` allows its range. A
+key URL whose name resolves to an address outside the allowed ranges fails at
+the sign-in.

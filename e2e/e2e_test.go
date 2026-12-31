@@ -753,12 +753,29 @@ func outputContains(want string) func(e2e.Result) error {
 	}
 }
 
-// checkReady proves GET /health/ready answers 200 with {"status":"ok"} after
-// the server starts, on every store. It sends no token: the probe is public.
+// healthComponentDoc is one component of the GET /health/ready answer.
+type healthComponentDoc struct {
+	Name   string            `json:"name"`
+	Status string            `json:"status"`
+	Failed []string          `json:"failed,omitempty"`
+	Info   map[string]string `json:"info,omitempty"`
+}
+
+// healthReadyDoc is the GET /health/ready answer. The probe must not add
+// fields that could carry provider or credential details.
+type healthReadyDoc struct {
+	Status     string               `json:"status"`
+	Failed     []string             `json:"failed,omitempty"`
+	Components []healthComponentDoc `json:"components"`
+}
+
+// checkReady proves GET /health/ready answers 200 with status ok and only the
+// documented fields after the server starts, on every store. It sends no token
+// or Authorization header: the probe is public.
 func checkReady(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
-	status, body, err := env.APIStatus(ctx, http.MethodGet, "/health/ready", "")
+	status, body, err := env.ServerAPIStatusBare(ctx, http.MethodGet, "/health/ready")
 	if err != nil {
 		t.Fatalf("GET /health/ready: %v", err)
 	}
@@ -767,8 +784,16 @@ func checkReady(ctx context.Context, t *testing.T, env *e2e.Env) {
 		t.Fatalf("GET /health/ready status %d, want %d (body %s)", status, http.StatusOK, body)
 	}
 
-	if !strings.Contains(body, `"status":"ok"`) {
-		t.Fatalf("GET /health/ready body %q, want status ok", body)
+	var doc healthReadyDoc
+
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&doc); err != nil || doc.Status != "ok" || len(doc.Failed) != 0 {
+		t.Fatalf(
+			"GET /health/ready body %q: decode %v, status %q, failed %v; want status ok and only the documented fields",
+			body, err, doc.Status, doc.Failed,
+		)
 	}
 }
 

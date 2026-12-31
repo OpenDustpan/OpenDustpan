@@ -149,6 +149,9 @@ type SignIn struct {
 	// CASAllowedRanges are the private-network ranges that a CAS server can be
 	// in. The answer of a CAS provider shows them.
 	CASAllowedRanges []string
+	// HeaderAllowedRanges are the private-network ranges that the key URL of
+	// a trusted header can be in. The answer of a header provider shows them.
+	HeaderAllowedRanges []string
 	// PasswordProviders are the providers of the configuration that check a
 	// user name and a password at a directory. Their route needs
 	// PasswordLimiter too.
@@ -267,7 +270,9 @@ type signInState struct {
 	rebind         *dirrebind.Service
 	// casAllowedRanges are the ranges that the answer of a CAS provider shows.
 	casAllowedRanges []string
-	providers        map[string]SignInProvider
+	// headerAllowedRanges are the ranges that the answer of a header provider shows.
+	headerAllowedRanges []string
+	providers           map[string]SignInProvider
 	// passwordProviders are the password providers of the configuration,
 	// by ID.
 	passwordProviders map[string]PasswordProvider
@@ -368,14 +373,15 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 	}
 
 	return &signInState{
-		exchanges:        newExchanges(cfg.OnExchangeLimit),
-		service:          cfg.Service,
-		sessions:         cfg.Sessions,
-		casAllowedRanges: cfg.CASAllowedRanges,
-		limiter:          cfg.Limiter,
-		passwords:        cfg.PasswordLimiter,
-		passkeys:         cfg.Passkeys,
-		passkeySignIn:    cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
+		exchanges:           newExchanges(cfg.OnExchangeLimit),
+		service:             cfg.Service,
+		sessions:            cfg.Sessions,
+		casAllowedRanges:    cfg.CASAllowedRanges,
+		headerAllowedRanges: cfg.HeaderAllowedRanges,
+		limiter:             cfg.Limiter,
+		passwords:           cfg.PasswordLimiter,
+		passkeys:            cfg.Passkeys,
+		passkeySignIn:       cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
 		passkeyFailures:    cfg.PasskeyLimiter,
 		secondFactor:       cfg.SecondFactor,
 		usedChallenges:     signinchallenge.NewUsed(),

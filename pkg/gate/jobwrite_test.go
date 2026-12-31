@@ -61,6 +61,10 @@ func TestGuardJobWrite(t *testing.T) {
 			credential: identity.CredentialAccessToken, jobID: "42", planLock: false, denied: true, claimed: false,
 		},
 		{
+			name: "a job token that the subject source names an access token", subject: "mixed", unit: "web",
+			credential: identity.CredentialJobToken, jobID: "", planLock: false, denied: true, claimed: false,
+		},
+		{
 			name: "a person", subject: "alice", unit: "web",
 			credential: identity.CredentialAccessToken, jobID: "", planLock: false, denied: false, claimed: false,
 		},

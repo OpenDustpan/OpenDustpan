@@ -331,7 +331,8 @@ func (s *service) replaceLog(ctx context.Context, j *Job, a Actor, lr *logRedact
 		At: s.now().UTC(), Item: LogItem(historyUnit(j), lr.old.ID), ID: history.NewRedactionID(),
 		By:     history.Actor{Subject: a.Principal.Subject, TokenID: a.Principal.TokenID, JobID: ""},
 		Reason: lr.reason, Cause: history.CauseRequest, ItemKey: lr.old.ItemKey, AuditHash: "", Blobs: nil,
-		Targets: nil,
+		KeyBlobs: nil,
+		Targets:  nil,
 	}
 
 	// The entry has the number of matches only when the new version is the result
