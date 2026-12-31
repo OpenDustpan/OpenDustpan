@@ -14,7 +14,8 @@ checks the closed switch, the protection and the cover of the reach. It reads
 no policy. The trust write is `SetGroupTrust` in `pkg/principal/grouptrust.go`.
 `ClearGroupTrust` (line 159) clears the flag and keeps the members. The trust
 route `PUT/DELETE /api/server/groups/{id}/trust` is in
-`internal/api/server/grouptrust.go`. It answers `204`.
+`internal/api/server/grouptrust.go`. Today it answers `204`; decision 9 below
+changes the `PUT` answer to `200` with the listed fields.
 
 A group with a source other than `local` is directory-managed. `localGroup` in
 each store refuses its membership changes with `principal.ErrManagedByDirectory`

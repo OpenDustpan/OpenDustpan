@@ -90,7 +90,7 @@ When the group claims of a person no longer name a group, the server SHALL apply
 
 ### Requirement: Trust loss flags existing provider memberships for review
 
-When a local group is provider-managed, is not trusted, has full sync off and a policy names it, the server SHALL flag each existing membership of a provider source in the group for review. The flag SHALL be derived from the current state. The server SHALL keep the members and SHALL clear the flag when the group is trusted again or no policy names the group. A directory-managed group SHALL NOT get this review flag. The server SHALL show the flag on the group read and on each provider membership row to a caller that may read the principals.
+When a local group is provider-managed, is not trusted, has full sync off, a policy names it and at least one active membership has a provider source, the server SHALL flag each existing provider membership in the group for review. The flag SHALL be derived from the current state. The server SHALL keep the members and SHALL clear the flag when the group is trusted again or no policy names the group. A directory-managed group SHALL NOT get this review flag. The server SHALL show the flag on the group read and on each provider membership row to a caller that may read the principals.
 
 #### Scenario: Trust loss flags existing memberships
 - **WHEN** a site administrator clears the trust of a local group that a policy names and that has two provider members
