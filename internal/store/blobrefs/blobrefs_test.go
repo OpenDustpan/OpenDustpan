@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -520,9 +521,7 @@ func collectChunks(tb testing.TB, n int) *blobrefs.Collector {
 	return c
 }
 
-// scaleRuns is the number of runs for each size in TestCollectorScales. The
-// test keeps the fastest run of each size, so that a pause from load on the
-// machine does not change the result.
+// scaleRuns is the number of samples for each size in TestCollectorScales.
 const scaleRuns = 3
 
 // scaleRatioLimit is the largest accepted ratio between the time for the large
@@ -531,16 +530,33 @@ const scaleRuns = 3
 // ratio near 16.
 const scaleRatioLimit = 10
 
-// fastestCollect returns the shortest time of scaleRuns runs that add n chunks.
+// collectorCPUTime counts user and kernel work, including garbage collection,
+// while excluding time the OS schedules other test binaries in our place.
+func collectorCPUTime(t *testing.T) time.Duration {
+	t.Helper()
+
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		t.Fatalf("read process CPU time: %v", err)
+	}
+
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+}
+
+// fastestCollect returns the least CPU time used to add n chunks in scaleRuns runs.
 func fastestCollect(t *testing.T, n int) time.Duration {
 	t.Helper()
 
 	var fastest time.Duration
 
 	for run := range scaleRuns {
-		start := time.Now()
+		start := collectorCPUTime(t)
 		c := collectChunks(t, n)
-		elapsed := time.Since(start)
+		elapsed := collectorCPUTime(t) - start
+
+		if elapsed <= 0 {
+			t.Fatalf("collecting %d chunks used %v CPU time, want positive time", n, elapsed)
+		}
 
 		if got := len(c.Refs()); got != n {
 			t.Fatalf("references = %d, want %d", got, n)
@@ -554,24 +570,17 @@ func fastestCollect(t *testing.T, n int) time.Duration {
 	return fastest
 }
 
-// TestCollectorScales proves that the collector adds many chunks in time that
-// is linear in their number: with a scan of the earlier keys for each chunk, 200
-// thousand chunks take minutes. The test compares two input sizes in the same
-// run and checks the ratio of their times, not an absolute time, so that a slow
-// or loaded machine does not change the result.
+// TestCollectorScales catches a scan of all earlier keys for each chunk by
+// comparing CPU time for two input sizes in the same process.
+//
+//nolint:paralleltest // Process CPU time includes every test in this binary.
 func TestCollectorScales(t *testing.T) {
-	t.Parallel()
-
 	small := fastestCollect(t, manyChunks/4)
 	large := fastestCollect(t, manyChunks)
 
-	// A zero small time cannot happen for this many chunks; the guard keeps the
-	// division safe on a coarse clock.
-	small = max(small, time.Microsecond)
-
 	if ratio := float64(large) / float64(small); ratio > scaleRatioLimit {
 		t.Errorf(
-			"collecting %d chunks took %v and %d chunks took %v (ratio %.1f), want a ratio of at most %d for linear work",
+			"CPU time for %d chunks was %v and for %d chunks was %v (ratio %.1f), want a ratio of at most %d for linear work",
 			manyChunks/4,
 			small,
 			manyChunks,
