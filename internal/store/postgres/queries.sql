@@ -518,8 +518,9 @@ FOR NO KEY UPDATE;
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, job_operation, job_claim, job_fence, git_head, cli_version
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21);
+    created_by, restored_from, token_id, job_id, job_operation, job_claim, job_fence, git_head, cli_version, gate_basis, end_reason,
+    created_by_principal_id
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24);
 
 -- name: GetUpdate :one
 -- One statement finds the stack by its reference and reads the update, so the
@@ -528,7 +529,8 @@ INSERT INTO updates (
 -- clock on every instance.
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes,
        FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS read_at_ms
 FROM updates AS u
@@ -545,7 +547,7 @@ SET status = @status, version = @version, revision = @revision,
     started_at_ms = @started_at_ms, ended_at_ms = @ended_at_ms,
     journal_version = @journal_version, token_id = @token_id, job_id = @job_id,
     job_operation = @job_operation, job_claim = @job_claim, job_fence = @job_fence,
-    cli_version = @cli_version
+    cli_version = @cli_version, end_reason = @end_reason
 WHERE stack_id = @stack_id AND id = @id
   AND revision = @expected_revision;
 
@@ -581,7 +583,8 @@ WHERE namespace = $3 AND project = $4 AND name = $5 AND deleted_at_ms IS NULL;
 -- read needs no transaction. No stack and no running update both return no row.
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -595,7 +598,8 @@ WHERE st.namespace = @namespace AND st.project = @project AND st.name = @name AN
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -607,7 +611,8 @@ ORDER BY st.project, st.name, u.id;
 -- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.created_by, u.created_by_principal_id, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
+       u.gate_basis, u.end_reason,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -622,10 +627,9 @@ SELECT EXISTS (
 );
 
 -- name: GetUpdateJob :one
--- The job of an update and the claim that it had at the start. Only the start
--- of the update writes these columns, and the caller holds the row of the
--- stack that each start locks, so the read takes no lock on the update.
-SELECT job_id, job_operation, job_claim, job_fence
+-- Each start locks the stack row held by the caller. The save also checks
+-- the revision, so a concurrent change cannot be overwritten.
+SELECT status, job_id, job_operation, job_claim, job_fence
 FROM updates
 WHERE stack_id = $1 AND id = $2;
 
@@ -5456,12 +5460,16 @@ ORDER BY scope_key COLLATE "C", id COLLATE "C";
 -- Whether any scope holds an object of one kind.
 SELECT EXISTS (SELECT 1 FROM gate_objects WHERE kind = sqlc.arg(kind)) AS found;
 
--- name: ListGateObjectsOfScope :many
--- Every object and setting of one scope, ordered by kind and ID.
-SELECT kind, id, version, body
-FROM gate_objects
-WHERE namespace_id = sqlc.arg(namespace_id) AND scope_key = sqlc.arg(scope_key)
-ORDER BY kind COLLATE "C", id COLLATE "C";
+-- name: ListGateObjectsOfScopes :many
+-- Every object and setting of each scope, in the order of the scopes and then
+-- by kind and ID. The three lists have one element for each scope. The
+-- position is the place of the scope in the list of the caller.
+SELECT p.position::bigint AS position, o.kind, o.id, o.version, o.body
+FROM unnest(@positions::bigint[]) WITH ORDINALITY AS p (position, n)
+JOIN unnest(@namespace_ids::text[]) WITH ORDINALITY AS s (namespace_id, n) ON s.n = p.n
+JOIN unnest(@scope_keys::text[]) WITH ORDINALITY AS k (scope_key, n) ON k.n = p.n
+JOIN gate_objects AS o ON o.namespace_id = s.namespace_id AND o.scope_key = k.scope_key
+ORDER BY p.n, o.kind COLLATE "C", o.id COLLATE "C";
 
 -- name: CountGateObjects :one
 -- The count of objects of one kind in one scope.

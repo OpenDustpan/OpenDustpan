@@ -221,6 +221,13 @@ func (h *Handler) writeStateError(
 		})
 	}
 
+	if errors.Is(err, stack.ErrUpdateExpired) {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj,
+			Reason: "update " + expiredReason, ReasonWithin: nil, Window: 0,
+		})
+	}
+
 	// The claim of the job ended after the authentication of the request. The
 	// store refuses the start in its transaction.
 	if errors.Is(err, stack.ErrJobNotLive) {

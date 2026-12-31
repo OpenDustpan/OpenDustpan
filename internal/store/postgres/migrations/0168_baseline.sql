@@ -2362,6 +2362,7 @@ CREATE TABLE updates (
     ended_at_ms bigint NOT NULL,
     stack_id text NOT NULL,
     created_by text DEFAULT ''::text NOT NULL,
+    created_by_principal_id text DEFAULT ''::text NOT NULL,
     restored_from bigint DEFAULT 0 NOT NULL,
     journal_version bigint DEFAULT 0 NOT NULL,
     journal_closed boolean DEFAULT false NOT NULL,
@@ -2372,7 +2373,9 @@ CREATE TABLE updates (
     job_claim bigint DEFAULT 0 NOT NULL,
     job_fence bigint DEFAULT 0 NOT NULL,
     git_head text DEFAULT ''::text NOT NULL,
-    cli_version text DEFAULT ''::text NOT NULL
+    cli_version text DEFAULT ''::text NOT NULL,
+    gate_basis text DEFAULT ''::text NOT NULL,
+    end_reason text DEFAULT ''::text NOT NULL
 );
 
 CREATE TABLE used_assertions (

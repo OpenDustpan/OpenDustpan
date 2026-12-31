@@ -15,13 +15,14 @@ func (f updatesFixture) startByJob(t *testing.T) stack.Started {
 
 	u, err := f.svc.Create(stack.WithJob(t.Context(), "job-1"), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
 	s, err := f.svc.StartBy(
-		t.Context(), f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: "job-1", CLIVersion: ""}, 0,
+		t.Context(), f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: "job-1", CLIVersion: "", GateRevision: ""}, 0,
 	)
 	if err != nil {
 		t.Fatalf("start: %v", err)

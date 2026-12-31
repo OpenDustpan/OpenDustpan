@@ -2060,6 +2060,7 @@ type Update struct {
 	EndedAtMs             int64
 	StackID               string
 	CreatedBy             string
+	CreatedByPrincipalID  string
 	RestoredFrom          int64
 	JournalVersion        int64
 	JournalClosed         bool
@@ -2071,6 +2072,8 @@ type Update struct {
 	JobFence              int64
 	GitHead               string
 	CliVersion            string
+	GateBasis             string
+	EndReason             string
 }
 
 type UpdateEvent struct {

@@ -89,6 +89,7 @@ func seedStateVersion(t *testing.T, f updateFixture, deployment string) int {
 
 	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: stateActor, RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -1111,6 +1112,7 @@ func startRunningUpdate(t *testing.T, f updateFixture) {
 
 	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)

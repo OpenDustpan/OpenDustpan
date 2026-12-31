@@ -189,6 +189,7 @@ func createLateUpdate(
 
 	u := newUpdate(f.ref, id, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	}, "", 0)
 	key := lateRigKey(t, r, UpdateKey(t, r.Store, u).Ref(), left)
 

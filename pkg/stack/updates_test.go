@@ -326,7 +326,7 @@ func (m *memUpdates) SaveUpdateWithEntry(
 		return stack.ErrUpdateNotFound
 	}
 
-	if err := stack.CheckRestoreEntry(u, st.ID, e); err != nil {
+	if err := stack.CheckEndEntry(u, st.ID, e); err != nil {
 		return err
 	}
 
@@ -1105,7 +1105,10 @@ func newUpdatesFull(
 func (f updatesFixture) started(t *testing.T, kind stack.UpdateKind) stack.Started {
 	t.Helper()
 
-	return f.startedPlan(t, stack.Plan{Kind: kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""})
+	return f.startedPlan(
+		t,
+		stack.Plan{Kind: kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
+	)
 }
 
 func (f updatesFixture) startedPlan(t *testing.T, plan stack.Plan) stack.Started {
@@ -1253,6 +1256,7 @@ func TestOneMutatingUpdateAtATime(t *testing.T) {
 
 	second, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindDestroy, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -1320,6 +1324,191 @@ func TestCancelTwiceWritesOnce(t *testing.T) {
 	}
 }
 
+// TestEndUnstarted ends an update that nobody started, with its reason.
+func TestEndUnstarted(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+	ctx := t.Context()
+
+	u, err := f.svc.Create(ctx, f.ref, stack.Plan{
+		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	done, err := f.svc.EndUnstarted(ctx, f.ref, u.ID, "refused by a gate", restoreTemplate(f.ref))
+	if err != nil || done.Status != stack.StatusCanceled || done.EndReason != "refused by a gate" ||
+		done.EndedAt.IsZero() || !done.StartedAt.IsZero() {
+		t.Fatalf("end = %+v, %v, want canceled with the reason and never started", done, err)
+	}
+
+	entries := restoreEntriesOf(f.store)
+	if len(entries) != 1 || entries[0].Reason != restoreTemplate(f.ref).Reason || !entries[0].At.Equal(done.EndedAt) {
+		t.Fatalf("audit entries = %+v, want the one entry of the end at %s", entries, done.EndedAt)
+	}
+
+	if stored, getErr := f.svc.Get(ctx, f.ref, u.ID); getErr != nil || stored.EndReason != done.EndReason {
+		t.Fatalf("stored update = %+v, %v, want the reason", stored, getErr)
+	}
+}
+
+// TestEndUnstartedRefuses refuses to end an update that runs, one that ended,
+// and one that does not exist.
+func TestEndUnstartedRefuses(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+	ctx := t.Context()
+
+	ended, err := f.svc.Create(ctx, f.ref, stack.Plan{
+		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	if _, err = f.svc.EndUnstarted(ctx, f.ref, ended.ID, "x", restoreTemplate(f.ref)); err != nil {
+		t.Fatalf("first end: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		id   stack.UpdateID
+		want error
+	}{
+		"running": {id: f.started(t, stack.KindUpdate).Update.ID, want: stack.ErrWrongUpdateState},
+		"ended":   {id: ended.ID, want: stack.ErrWrongUpdateState},
+		"missing": {id: "missing", want: stack.ErrUpdateNotFound},
+	} {
+		_, endErr := f.svc.EndUnstarted(ctx, f.ref, tc.id, "again", restoreTemplate(f.ref))
+		if !errors.Is(endErr, tc.want) {
+			t.Errorf("end of the %s update: err = %v, want %v", name, endErr, tc.want)
+		}
+	}
+}
+
+// TestEndUnstartedFailures proves that a bad entry ends nothing, and that the
+// end commits also when the caller gives up.
+func TestEndUnstartedFailures(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+
+	u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
+		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	bad := restoreTemplate(f.ref)
+	bad.Subject = ""
+
+	if _, err = f.svc.EndUnstarted(t.Context(), f.ref, u.ID, "x", bad); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("end with a bad entry: err = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	if u, err = f.svc.Get(t.Context(), f.ref, u.ID); err != nil || u.Status != stack.StatusNotStarted {
+		t.Fatalf("update after the refusal = %+v, %v, want not started", u, err)
+	}
+
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	done, err := f.svc.EndUnstarted(gone, f.ref, u.ID, "x", restoreTemplate(f.ref))
+	if err != nil || done.Status != stack.StatusCanceled {
+		t.Fatalf("end for a caller that is gone = %+v, %v, want canceled", done, err)
+	}
+}
+
+// startLifetimeCase is one age of an update at its start.
+type startLifetimeCase struct {
+	kind    stack.UpdateKind
+	age     time.Duration
+	expired bool
+}
+
+// TestStartLifetime starts an update of each age. An update that waited 24
+// hours or longer ends with a reason and gives no lease.
+func TestStartLifetime(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]startLifetimeCase{
+		"one second before":        {stack.KindUpdate, stack.StartLifetime - time.Second, false},
+		"24 hours":                 {stack.KindUpdate, stack.StartLifetime, true},
+		"a preview after 24 hours": {stack.KindPreview, stack.StartLifetime, true},
+		"a create time from later": {stack.KindUpdate, -time.Hour, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkStartLifetime(t, tc)
+		})
+	}
+}
+
+// checkStartLifetime checks one start of an update of the age of tc.
+func checkStartLifetime(t *testing.T, tc startLifetimeCase) {
+	t.Helper()
+
+	f := newUpdates(t)
+
+	u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
+		Kind: tc.kind, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	f.clock.Advance(tc.age)
+
+	started, err := f.svc.Start(t.Context(), f.ref, u.ID)
+	if errors.Is(err, stack.ErrUpdateExpired) != tc.expired || (err != nil) != tc.expired {
+		t.Fatalf("start = %+v, %v, want expired: %t", started, err, tc.expired)
+	}
+
+	if tc.expired {
+		checkExpiredError(t, err, u)
+	}
+
+	u, err = f.svc.Get(t.Context(), f.ref, u.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+
+	if tc.expired != (u.Status == stack.StatusNotStarted && u.StartedAt.IsZero()) {
+		t.Fatalf("update = %+v, want not started: %t", u, tc.expired)
+	}
+}
+
+// checkExpiredError checks that err names the update, its expiry and the
+// command that creates a new update.
+func checkExpiredError(t *testing.T, err error, u stack.Update) {
+	t.Helper()
+
+	expired, ok := errors.AsType[*stack.ExpiredError](err)
+	if !ok || expired == nil || expired.ID != u.ID || expired.ExpiredAt != u.ExpiredAt() {
+		t.Fatalf("expired error = %+v, want update %s at %s", expired, u.ID, u.ExpiredAt())
+	}
+
+	if !strings.Contains(err.Error(), "run the command again") {
+		t.Errorf("expired error %q does not tell how to create a new update", err)
+	}
+}
+
+// TestStartLifetimeOfARunningUpdate checks that the age stops the start only.
+func TestStartLifetimeOfARunningUpdate(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+	s := f.started(t, stack.KindUpdate)
+	f.clock.Advance(2 * stack.StartLifetime)
+
+	if err := f.svc.RefuseExpired(s.Update); err != nil {
+		t.Errorf("a running update: err = %v, want nil", err)
+	}
+}
+
 // The CLI renews its lease from a background loop; a renewal that wins the
 // race must not make a valid completion fail.
 func TestCompleteSurvivesAConcurrentRenewal(t *testing.T) {
@@ -1348,7 +1537,7 @@ func TestDryRunsDoNotMutate(t *testing.T) {
 
 	dry := f.startedPlan(
 		t,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: true, CreatedBy: "", RestoredFrom: 0, GitHead: ""},
+		stack.Plan{Kind: stack.KindUpdate, DryRun: true, CreatedBy: "", RestoredFrom: 0, GitHead: "", GateBasis: ""},
 	)
 	if dry.Update.Mutates() || dry.Update.Version != 0 {
 		t.Errorf("dry run: mutates %t version %d, want false 0", dry.Update.Mutates(), dry.Update.Version)
@@ -1618,7 +1807,14 @@ func TestCreateRecordsRequester(t *testing.T) {
 	u, err := f.svc.Create(
 		ctx,
 		f.ref,
-		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "alice@example.com", RestoredFrom: 0, GitHead: ""},
+		stack.Plan{
+			Kind:         stack.KindUpdate,
+			DryRun:       false,
+			CreatedBy:    "alice@example.com",
+			RestoredFrom: 0,
+			GitHead:      "",
+			GateBasis:    "",
+		},
 	)
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -2011,6 +2207,7 @@ func TestStartSweepsOldOrphanBlobs(t *testing.T) {
 
 	next, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create next update: %v", err)
@@ -2054,6 +2251,7 @@ func TestStartKeepsYoungBlobs(t *testing.T) {
 
 	next, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create next update: %v", err)
@@ -2101,6 +2299,7 @@ func TestStartKeepsReferencedBlobs(t *testing.T) {
 
 	next, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create next update: %v", err)
@@ -2150,6 +2349,7 @@ func TestStartSucceedsWhenSweepDeleteFails(t *testing.T) {
 
 	next, err := f.svc.Create(ctx, f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+		GateBasis: "",
 	})
 	if err != nil {
 		t.Fatalf("create next update: %v", err)
@@ -2683,6 +2883,7 @@ func TestStartSweepKeepsBlobsWhenTheStackChanges(t *testing.T) {
 
 			preview, createErr := f.svc.Create(t.Context(), f.ref, stack.Plan{
 				Kind: stack.KindUpdate, DryRun: true, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+				GateBasis: "",
 			})
 			if createErr != nil {
 				t.Fatalf("create preview: %v", createErr)

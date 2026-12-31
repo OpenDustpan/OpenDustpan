@@ -124,7 +124,14 @@ func TestJournalBuildKeepsByteStringOfTheBase(t *testing.T) {
 func endUpdateWithNoSave(t *testing.T, f *buildFixture) {
 	t.Helper()
 
-	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	plan := stack.Plan{
+		Kind:         stack.KindUpdate,
+		DryRun:       false,
+		CreatedBy:    "",
+		RestoredFrom: 0,
+		GitHead:      "",
+		GateBasis:    "",
+	}
 
 	u, err := f.svc.Create(t.Context(), f.ref, plan)
 	if err != nil {

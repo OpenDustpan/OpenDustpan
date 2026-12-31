@@ -49,7 +49,15 @@ func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.
 
 	return gate.Decision{
 		Record: "", Result: gate.ResultAllow, Requirements: nil, Warnings: nil, AutoApply: false,
+		Basis: "", Revision: "",
 	}, g.err
+}
+
+// GuardStateStart answers as GuardStateWrite does.
+func (g *fakeGuard) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, _ string,
+) (gate.Decision, error) {
+	return g.GuardStateWrite(ctx, w)
 }
 
 // GuardJobWrite implements stategate.Guard.
@@ -300,7 +308,15 @@ type resultGuard struct {
 func (g resultGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Decision, error) {
 	return gate.Decision{
 		Record: "gdr-eeeeeeeeeeeeeeeeeeee", Result: g.result, Requirements: nil, Warnings: nil, AutoApply: false,
+		Basis: "", Revision: "",
 	}, nil
+}
+
+// GuardStateStart answers as GuardStateWrite does.
+func (g resultGuard) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, _ string,
+) (gate.Decision, error) {
+	return g.GuardStateWrite(ctx, w)
 }
 
 // GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
@@ -804,11 +820,34 @@ func (g *passThenRefuse) GuardStateWrite(_ context.Context, _ gate.StateWrite) (
 	g.seen++
 
 	if g.seen > 1 {
-		return gate.Decision{Record: "", Result: gate.ResultDeny, Requirements: nil, Warnings: nil, AutoApply: false},
+		return gate.Decision{
+				Record:       "",
+				Result:       gate.ResultDeny,
+				Requirements: nil,
+				Warnings:     nil,
+				AutoApply:    false,
+				Basis:        "",
+				Revision:     "",
+			},
 			g.after
 	}
 
-	return gate.Decision{Record: "", Result: gate.ResultAllow, Requirements: nil, Warnings: nil, AutoApply: false}, nil
+	return gate.Decision{
+		Record:       "",
+		Result:       gate.ResultAllow,
+		Requirements: nil,
+		Warnings:     nil,
+		AutoApply:    false,
+		Basis:        "",
+		Revision:     "",
+	}, nil
+}
+
+// GuardStateStart answers as GuardStateWrite does.
+func (g *passThenRefuse) GuardStateStart(
+	ctx context.Context, w gate.StateWrite, _ string,
+) (gate.Decision, error) {
+	return g.GuardStateWrite(ctx, w)
 }
 
 // GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.

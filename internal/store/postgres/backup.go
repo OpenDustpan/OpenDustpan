@@ -38,6 +38,7 @@ const pgMD5Len = 16
 
 // COPY column names shared by several backup tables.
 const (
+	pgColEndReason    = "end_reason"
 	pgColArrival      = "arrival"
 	pgColUnitID       = "unit_id"
 	pgColItem         = "item"
@@ -242,6 +243,7 @@ func pgCopyStackTables() []pgCopyTable {
 				pgColStartedAtMs,
 				pgColEndedAtMs,
 				pgColCreatedBy,
+				"created_by_principal_id",
 				"restored_from",
 				"journal_version",
 				"journal_closed",
@@ -253,6 +255,8 @@ func pgCopyStackTables() []pgCopyTable {
 				"job_fence",
 				"git_head",
 				"cli_version",
+				"gate_basis",
+				pgColEndReason,
 			},
 			orderBy: []string{pgColStackID, "id"},
 		},
@@ -605,7 +609,7 @@ func pgControlTables() []pgCopyTable {
 		},
 		{
 			table:   backup.TableMaintenanceRevocations,
-			columns: []string{"id", pgColKind, pgColTarget, "end_reason", "actor", pgColObject, pgColAtMs},
+			columns: []string{"id", pgColKind, pgColTarget, pgColEndReason, "actor", pgColObject, pgColAtMs},
 			orderBy: []string{"id"},
 		},
 		{
@@ -964,7 +968,7 @@ func pgCopySessionTables() []pgCopyTable {
 			table: "sessions",
 			columns: []string{
 				"id", pgColPrincipalID, pgColDigest, "provider", pgColCreatedAtMs, "last_seen_at_ms", "auth_time_ms",
-				"ended_at_ms", "end_reason", "sign_in_reason", "source_ip", "user_agent", "generation",
+				"ended_at_ms", pgColEndReason, "sign_in_reason", "source_ip", "user_agent", "generation",
 			},
 			orderBy: []string{"id"},
 		},
