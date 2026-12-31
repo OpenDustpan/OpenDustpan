@@ -69,11 +69,11 @@ func stepFixture(t *testing.T, passkeys apiserver.PasskeyService) accessFixture 
 		func(in *apiserver.SignIn, _ *sqlite.Store) {
 			in.Providers = append(corpProviders(),
 				apiserver.SignInProvider{
-					Method: kindOnlyMethod{kind: session.MethodOAuth}, ID: "plain", DisplayName: "Plain",
+					Method: kindOnlyMethod{kind: session.MethodOAuth}, Header: nil, ID: "plain", DisplayName: "Plain",
 					Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false, Stored: false,
 				},
 				apiserver.SignInProvider{
-					Method: kindOnlyMethod{kind: session.MethodHeader}, ID: "proxy", DisplayName: "Proxy",
+					Method: kindOnlyMethod{kind: session.MethodHeader}, Header: nil, ID: "proxy", DisplayName: "Proxy",
 					Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false, Stored: false,
 				})
 		})

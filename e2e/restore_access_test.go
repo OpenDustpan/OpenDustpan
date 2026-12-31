@@ -185,39 +185,56 @@ func waitRestoreSucceeded(ctx context.Context, t *testing.T, env *e2e.Env, id st
 	deadline, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
-	timer := time.NewTimer(100 * time.Millisecond)
-	defer timer.Stop()
-
 	for {
-		status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/dustpan/v1/restores/"+id, "")
+		resp, err := env.ServerAPIHeadersAs(deadline, env.TokenA(), "/api/dustpan/v1/restores/"+id)
 		if err != nil {
 			t.Fatalf("get restore %s: %v", id, err)
 		}
 
-		if status != http.StatusOK {
-			t.Fatalf("get restore %s answers %d, want %d (%s)", id, status, http.StatusOK, body)
-		}
-
-		var doc restoreStateDoc
-		if err := json.Unmarshal([]byte(body), &doc); err != nil {
-			t.Fatalf("decode restore %s %q: %v", id, body, err)
-		}
-
-		switch doc.State {
-		case "succeeded":
+		state, delay := restorePoll(t, id, resp)
+		if state == "succeeded" {
 			return
-		case "checking", "applying", "running":
-		default:
-			t.Fatalf("restore %s reads %q with error %q, want succeeded", id, doc.State, doc.Error)
 		}
 
+		timer := time.NewTimer(delay)
 		select {
 		case <-deadline.Done():
-			t.Fatalf("restore %s stays in %q, want succeeded: %v", id, doc.State, deadline.Err())
+			timer.Stop()
+			t.Fatalf("restore %s stays in %q, want succeeded: %v", id, state, deadline.Err())
 		case <-timer.C:
-			timer.Reset(100 * time.Millisecond)
 		}
 	}
+}
+
+// restorePoll accepts a database gap during the swap only with the documented
+// code and delay. The caller still needs a successful read of the same restore.
+func restorePoll(t *testing.T, id string, resp e2e.APIResponse) (string, time.Duration) {
+	t.Helper()
+
+	if resp.Status == http.StatusServiceUnavailable && resp.Header.Get("Retry-After") == haRetryAfter {
+		var problem struct {
+			Code string `json:"errorCode"`
+		}
+		if json.Unmarshal([]byte(resp.Body), &problem) == nil && problem.Code == "namespace.unavailable" {
+			return problem.Code, 5 * time.Second
+		}
+	}
+	if resp.Status != http.StatusOK {
+		t.Fatalf("get restore %s answers %d, want %d (%s)", id, resp.Status, http.StatusOK, resp.Body)
+	}
+
+	var doc restoreStateDoc
+	if err := json.Unmarshal([]byte(resp.Body), &doc); err != nil {
+		t.Fatalf("decode restore %s %q: %v", id, resp.Body, err)
+	}
+
+	switch doc.State {
+	case "succeeded", "checking", "applying", "running":
+	default:
+		t.Fatalf("restore %s reads %q with error %q, want succeeded", id, doc.State, doc.Error)
+	}
+
+	return doc.State, 100 * time.Millisecond
 }
 
 // checkTokenRevoked proves the token id stays revoked after the restore.

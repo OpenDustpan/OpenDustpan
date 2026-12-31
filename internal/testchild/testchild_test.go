@@ -1,11 +1,14 @@
 package testchild_test
 
 import (
+	"context"
 	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/testchild"
 )
@@ -54,6 +57,43 @@ func TestChildProbe(t *testing.T) {
 		t.Logf("probe-reached-after-bad-entry: %q %v", out, err)
 	default:
 		t.Fatalf("unknown probe mode %q", os.Getenv(childMode))
+	}
+}
+
+func TestRunContextBoundsChild(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv(childMode) == "deadline" {
+		// Check the configured alarm, independent of how long startup took.
+		alarm := flag.Lookup("test.timeout")
+		if alarm == nil {
+			t.Fatal("child has no test timeout flag")
+		}
+
+		timeout, err := time.ParseDuration(alarm.Value.String())
+		if err != nil || timeout <= 0 || timeout > time.Minute {
+			t.Fatalf("child timeout = %v, %v, want a positive duration up to one minute", timeout, err)
+		}
+
+		t.Log("probe-deadline-marker")
+
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	out, err := testchild.RunContext(ctx, t, "^"+t.Name()+"$", childMode+"=deadline")
+	if err != nil || !strings.Contains(out, "probe-deadline-marker") {
+		t.Fatalf("child with deadline: %v\n%s", err, out)
+	}
+
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+
+	out, err = testchild.RunContext(expired, t, "^TestChildProbe$", childMode+"=pass")
+	if !errors.Is(err, context.DeadlineExceeded) || out != "" {
+		t.Fatalf("expired context: %q, %v, want no output and deadline exceeded", out, err)
 	}
 }
 

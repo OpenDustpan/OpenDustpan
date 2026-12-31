@@ -46,7 +46,7 @@ with the reason. A refusal has the outcome denied.
    an audit entry. The API shows the effective mode and its origin. The
    decision reads the mode only from the stored unit settings. A mode or a
    selector in a file of the branch has no field in
-   `proposedSettings` (operation-settings), so the decode refuses it.
+   `execution.Block` (operation-settings), so the decode refuses it.
 2. **The phase kind.** The server derives the phase kind from the operation,
    never from a command. The job token of a preview phase is a token of a
    plan phase. Defense in depth: the backend refuses, with a token of a plan

@@ -31,7 +31,7 @@ func TestAccessByIDReadsUseThePrimaryKey(t *testing.T) {
 	conn := genericPlanConn(ctx, t, s, recorder)
 
 	for i, tc := range accessPlanCases(ctx, db.New(conn)) {
-		// The database holds no row, so a read finds no row.
+		// The database holds no row with the ID, so a read finds no row.
 		if sendErr := tc.send(); sendErr != nil && !errors.Is(sendErr, pgx.ErrNoRows) {
 			t.Fatalf("%s: %v", tc.name, sendErr)
 		}
@@ -86,7 +86,7 @@ func TestReplayByIDStatementsUseThePrimaryKey(t *testing.T) {
 			return err
 		}},
 	} {
-		// The database holds no row, so the statement changes no row.
+		// The database holds no row with the ID, so the statement changes no row.
 		if sendErr := tc.send(); sendErr != nil {
 			t.Fatalf("%s: %v", tc.kind, sendErr)
 		}
@@ -106,13 +106,23 @@ func TestReplayByIDStatementsUseThePrimaryKey(t *testing.T) {
 // clearSeededAccessRows removes the housekeeping principals and grants that
 // the baseline seeds. The index builds of the baseline run after the seed, so
 // they record statistics of a table of one page, and with them the planner
-// prefers a sequential scan. TRUNCATE also clears these statistics, so the
-// tables are again those of a database with no statistics.
+// prefers a sequential scan. TRUNCATE also clears these statistics.
+//
+// It then fills principals with people. For an empty table with no
+// statistics, the planner guesses the number of rows from the types of the
+// columns, so a new column alone can change the plan. A lookup by ID matters
+// only in a table with rows.
 func clearSeededAccessRows(ctx context.Context, t *testing.T, s *Store) {
 	t.Helper()
 
 	if _, err := s.pool.Exec(ctx, "TRUNCATE grants, principals CASCADE"); err != nil {
 		t.Fatalf("clear the seeded access rows: %v", err)
+	}
+
+	const fill = "INSERT INTO principals (id, subject, kind, created_at_ms, updated_at_ms)" +
+		" SELECT 'prn-fill-' || n, 'fill-' || n, 'person', 1, 1 FROM generate_series(1, 2000) n"
+	if _, err := s.pool.Exec(ctx, fill); err != nil {
+		t.Fatalf("fill the principals: %v", err)
 	}
 }
 

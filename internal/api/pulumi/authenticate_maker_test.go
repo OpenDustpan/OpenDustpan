@@ -76,7 +76,15 @@ func newAuthenticateHarness(t *testing.T) authenticateHarness {
 	}
 
 	f := newUpdateFixtureWithAuthenticator(t, allowAll(), svc, fixtureOptions{
-		manual: nil, checker: svc, limit: 0, cutoff: 0, replayer: nil, guard: nil, placer: nil, placement: nil,
+		manual:    nil,
+		jobs:      nil,
+		checker:   svc,
+		limit:     0,
+		cutoff:    0,
+		replayer:  nil,
+		guard:     nil,
+		placer:    nil,
+		placement: nil,
 	})
 
 	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}

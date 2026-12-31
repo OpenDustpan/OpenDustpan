@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -115,10 +116,132 @@ func TestStalledRequestEnds(t *testing.T) {
 				t.Errorf("%s: the stalled request = %v, want an end by the job proxy", name, err)
 			}
 
-			synctest.Wait()
-
-			if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
+			if recs := e.sentRecords(t); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
 				t.Errorf("%s: the records = %+v, want the reason timeout", name, recs)
+			}
+		})
+	}
+}
+
+// TestClientThatDoesNotRead checks that the client of an endpoint that does not
+// read an answer cannot hold the request.
+//
+// Guards under test: the write deadline in emitter.write, and idleListener.
+func TestClientThatDoesNotRead(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		over := make(chan struct{})
+		e := newPipeEnv(t, withRules(endpointRules), withLimits(slowLimits()),
+			withHandler(func(w http.ResponseWriter, _ *http.Request) {
+				defer close(over)
+
+				for range 512 {
+					if _, err := w.Write([]byte(strings.Repeat("x", 64<<10))); err != nil {
+						return
+					}
+				}
+
+				t.Error("the host sent the whole answer")
+			}))
+
+		send(t, dialEndpoint(t, e), "GET /v1/items HTTP/1.1\r\nHost: "+testHost+":"+portOf(e)+"\r\n\r\n")
+		pause(t, slowIdle+slowPause)
+		if recs := e.sentRecords(t); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
+			t.Errorf("records = %+v, want one with the reason timeout", recs)
+		}
+
+		<-over
+	})
+}
+
+// TestUploadDoesNotHideAnUnreadAnswer checks the reason of an answer that the client
+// does not read while it still sends the body of its request, a part in each pause.
+//
+// Guard under test: emitReason.
+func TestUploadDoesNotHideAnUnreadAnswer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newPipeEnv(t, withLimits(slowLimits()), withHandler(readAndAnswer(t)))
+
+		client := e.client(t, http2)
+		client.Timeout = 0
+
+		body, upload := io.Pipe()
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.base()+"/v1/large", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var sender sync.WaitGroup
+		defer sender.Wait()
+
+		sender.Go(func() { sendSlowly(t, upload) })
+
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		pause(t, slowIdle+slowPause)
+		if recs := e.sentRecords(t); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
+			t.Errorf("records = %+v, want one with the reason timeout", recs)
+		}
+
+		if err = errors.Join(resp.Body.Close(), body.Close()); err != nil {
+			t.Logf("close: %v", err)
+		}
+	})
+}
+
+// TestOldProtocolIsRefused checks that the job proxy refuses a request below HTTP/1.1
+// for each kind of listener, before the host sees it.
+//
+// Guard under test: the protocol check in exchange.
+func TestOldProtocolIsRefused(t *testing.T) {
+	t.Parallel()
+
+	dialPlain := func(t *testing.T, e *env) net.Conn {
+		t.Helper()
+
+		c, err := e.pipe.dial(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return c
+	}
+
+	for name, tt := range map[string]struct {
+		rules  func(int) string
+		dial   func(t *testing.T, e *env) net.Conn
+		target string
+	}{
+		"endpoint": {endpointRules, dialEndpoint, ""},
+		"inspect":  {defaultRules, dialInspect, ""},
+		"plain":    {defaultRules, dialPlain, "http://" + testHost},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			e := newPipeEnv(
+				t,
+				withRules(tt.rules),
+				withLimits(slowLimits()),
+				withHandler(
+					func(http.ResponseWriter, *http.Request) { t.Errorf("%s: the host got the request", name) },
+				),
+			)
+
+			c := tt.dial(t, e)
+			send(t, c, "GET "+tt.target+"/v1/items HTTP/1.0\r\nHost: "+testHost+":"+portOf(e)+"\r\n\r\n")
+
+			if got := <-statusLater(c); got != http.StatusHTTPVersionNotSupported {
+				t.Errorf("%s: HTTP/1.0 = %d, want 505", name, got)
+			}
+
+			if recs := e.sentRecords(t); len(recs) != 1 || recs[0].Reason != proxy.ReasonBadRequest {
+				t.Errorf("%s: records = %+v, want one with the reason bad-request", name, recs)
 			}
 		})
 	}
@@ -249,40 +372,6 @@ func TestSlowClientAndSlowHost(t *testing.T) {
 	})
 }
 
-// TestClientThatDoesNotRead checks that the client of an endpoint that does not
-// read an answer cannot hold the request.
-//
-// Guards under test: the write deadline in emitter.write, and idleListener.
-func TestClientThatDoesNotRead(t *testing.T) {
-	t.Parallel()
-
-	synctest.Test(t, func(t *testing.T) {
-		over := make(chan struct{})
-		e := newPipeEnv(t, withRules(endpointRules), withLimits(slowLimits()),
-			withHandler(func(w http.ResponseWriter, _ *http.Request) {
-				defer close(over)
-
-				for range 512 {
-					if _, err := w.Write([]byte(strings.Repeat("x", 64<<10))); err != nil {
-						return
-					}
-				}
-
-				t.Error("the host sent the whole answer")
-			}))
-
-		send(t, dialEndpoint(t, e), "GET /v1/items HTTP/1.1\r\nHost: "+testHost+":"+portOf(e)+"\r\n\r\n")
-		pause(t, slowIdle+slowPause)
-		synctest.Wait()
-
-		if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
-			t.Errorf("records = %+v, want one with the reason timeout", recs)
-		}
-
-		<-over
-	})
-}
-
 // TestCutAnswerIsNotComplete checks that a client does not get a complete answer
 // when the job proxy ends a stalled request. A host over HTTP/1.1 sends the end of
 // its answer when it sees that the request ended. The order of the two ends is
@@ -323,9 +412,7 @@ func checkCutAnswer(t *testing.T) {
 		t.Errorf("the request at the host = %v, want an end by the job proxy", err)
 	}
 
-	synctest.Wait()
-
-	if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
+	if recs := e.sentRecords(t); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
 		t.Errorf("records = %+v, want one with the reason timeout", recs)
 	}
 }
@@ -498,49 +585,6 @@ func TestIdleConnReadWaitsForAWrite(t *testing.T) {
 	})
 }
 
-// TestUploadDoesNotHideAnUnreadAnswer checks the reason of an answer that the client
-// does not read while it still sends the body of its request, a part in each pause.
-//
-// Guard under test: emitReason.
-func TestUploadDoesNotHideAnUnreadAnswer(t *testing.T) {
-	t.Parallel()
-
-	synctest.Test(t, func(t *testing.T) {
-		e := newPipeEnv(t, withLimits(slowLimits()), withHandler(readAndAnswer(t)))
-
-		client := e.client(t, http2)
-		client.Timeout = 0
-
-		body, upload := io.Pipe()
-
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.base()+"/v1/large", body)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		var sender sync.WaitGroup
-		defer sender.Wait()
-
-		sender.Go(func() { sendSlowly(t, upload) })
-
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		pause(t, slowIdle+slowPause)
-		synctest.Wait()
-
-		if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonTimeout {
-			t.Errorf("records = %+v, want one with the reason timeout", recs)
-		}
-
-		if err = errors.Join(resp.Body.Close(), body.Close()); err != nil {
-			t.Logf("close: %v", err)
-		}
-	})
-}
-
 // readAndAnswer returns a host that reads the body and sends a large answer at the
 // same time.
 func readAndAnswer(t *testing.T) http.HandlerFunc {
@@ -573,55 +617,63 @@ func sendSlowly(t *testing.T, w io.Writer) {
 	}
 }
 
-// TestOldProtocolIsRefused checks that the job proxy refuses a request below HTTP/1.1
-// for each kind of listener, before the host sees it.
+// TestAnswerThatTheClientEnds checks the end of an answer after its body gave an error.
+// Only the cancellation by the client, after all bytes came, is a complete answer.
 //
-// Guard under test: the protocol check in exchange.
-func TestOldProtocolIsRefused(t *testing.T) {
+// Guard under test: the three conditions of answerReader.Read.
+func TestAnswerThatTheClientEnds(t *testing.T) {
 	t.Parallel()
 
-	dialPlain := func(t *testing.T, e *env) net.Conn {
-		t.Helper()
-
-		c, err := e.pipe.dial(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		return c
-	}
-
-	for name, tt := range map[string]struct {
-		rules  func(int) string
-		dial   func(t *testing.T, e *env) net.Conn
-		target string
+	for _, tt := range []struct {
+		name string
+		body string
+		size int64
+		err  error
+		want error
 	}{
-		"endpoint": {endpointRules, dialEndpoint, ""},
-		"inspect":  {defaultRules, dialInspect, ""},
-		"plain":    {defaultRules, dialPlain, "http://" + testHost},
+		{"all bytes", "body", 4, context.Canceled, nil},
+		{"no bytes of an empty answer", "", 0, context.Canceled, nil},
+		{"a short answer", "body", 5, context.Canceled, context.Canceled},
+		{"no size", "body", -1, context.Canceled, context.Canceled},
+		{"all bytes and a failure of the host", "body", 4, io.ErrUnexpectedEOF, io.ErrUnexpectedEOF},
 	} {
-		synctest.Test(t, func(t *testing.T) {
-			e := newPipeEnv(
-				t,
-				withRules(tt.rules),
-				withLimits(slowLimits()),
-				withHandler(
-					func(http.ResponseWriter, *http.Request) { t.Errorf("%s: the host got the request", name) },
-				),
-			)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-			c := tt.dial(t, e)
-			send(t, c, "GET "+tt.target+"/v1/items HTTP/1.0\r\nHost: "+testHost+":"+portOf(e)+"\r\n\r\n")
+			body := io.MultiReader(strings.NewReader(tt.body), iotest.ErrReader(tt.err))
 
-			if got := <-statusLater(c); got != http.StatusHTTPVersionNotSupported {
-				t.Errorf("%s: HTTP/1.0 = %d, want 505", name, got)
-			}
+			r, stop := proxy.AnswerReaderForTest(io.NopCloser(body), tt.size, time.Minute)
+			defer stop()
 
-			synctest.Wait()
-
-			if recs := e.sink.requestRecords(); len(recs) != 1 || recs[0].Reason != proxy.ReasonBadRequest {
-				t.Errorf("%s: records = %+v, want one with the reason bad-request", name, recs)
+			got, err := io.ReadAll(r)
+			if string(got) != tt.body || !errors.Is(err, tt.want) {
+				t.Errorf("the answer = %q, %v; want %q, %v", got, err, tt.body, tt.want)
 			}
 		})
 	}
+}
+
+// TestAnswerThatTheWatchEnds checks that an answer with all bytes does not look
+// complete when the watch ended the request.
+//
+// Guard under test: the check of the watch in answerReader.Read.
+func TestAnswerThatTheWatchEnds(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		body := io.MultiReader(strings.NewReader("body"), iotest.ErrReader(context.Canceled))
+
+		r, stop := proxy.AnswerReaderForTest(io.NopCloser(body), 4, slowIdle)
+		defer stop()
+
+		if _, err := io.ReadFull(r, make([]byte, 4)); err != nil {
+			t.Fatal(err)
+		}
+
+		pause(t, 2*slowIdle)
+
+		if _, err := r.Read(make([]byte, 1)); !errors.Is(err, context.Canceled) {
+			t.Errorf("the end of the answer = %v, want the error of its body", err)
+		}
+	})
 }

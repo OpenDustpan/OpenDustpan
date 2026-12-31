@@ -1,6 +1,7 @@
 gate.approvers-count-above people:quantity
 gate.approvers-group-invalid
 gate.approvers-group-missing
+gate.approvers-machine-missing
 gate.approvers-unmet
 gate.approvers-user-invalid
 gate.approvers-user-missing
@@ -10,5 +11,8 @@ gate.invalid
 gate.limit
 gate.limit-group-reach
 gate.limit-membership
+gate.limit-principal
 gate.not-found
+gate.object-exists
+gate.not-in-error
 gate.version-conflict

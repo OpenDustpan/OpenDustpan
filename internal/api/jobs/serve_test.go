@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -78,5 +79,91 @@ func TestJobShowsNullRunAs(t *testing.T) {
 				t.Fatalf("job document = %d %s, want %s", rec.Code, rec.Body.String(), tt.want)
 			}
 		})
+	}
+}
+
+// TestJobShowsNoResultOfAnOpenStep proves that a step with no end shows
+// "exitCode": null, also when its phase ended, and that a step that ended shows its
+// code.
+//
+// Removal test: return the stored code for each step, and the first two rows show
+// the code 0 of a success.
+func TestJobShowsNoResultOfAnOpenStep(t *testing.T) {
+	t.Parallel()
+
+	ended := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	for _, tt := range []struct {
+		name     string
+		finished time.Time
+		exit     int
+		phaseEnd time.Time
+		want     string
+	}{
+		{"a step that runs", time.Time{}, 0, time.Time{}, `"exitCode":null`},
+		{"a step with no end in a phase that ended", time.Time{}, 0, ended, `"exitCode":null`},
+		{"a success", ended, 0, ended, `"exitCode":0`},
+		{"a failure", ended, 2, ended, `"exitCode":2`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			j := runningJob(t, testJob)
+			phase := &j.Phases[0]
+			phase.FinishedAt = tt.phaseEnd
+			phase.Steps[0].FinishedAt, phase.Steps[0].ExitCode = tt.finished, tt.exit
+
+			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tt.want) {
+				t.Fatalf("job document = %d %s, want %s", rec.Code, rec.Body.String(), tt.want)
+			}
+		})
+	}
+}
+
+// TestJobAnswerShowsTheExecution checks that the job answer names where the steps and the
+// time limits came from, each on its own, and that a write-back job shows none.
+func TestJobAnswerShowsTheExecution(t *testing.T) {
+	t.Parallel()
+
+	digest := "sha256:" + strings.Repeat("0a", 32)
+
+	fromProfile, err := job.NewExecution(job.DefaultOrigin(),
+		map[job.PhaseKind]time.Duration{job.PhasePlan: 90 * time.Minute}, job.ProfileOrigin("prf-1", 4, digest))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var none job.Execution
+
+	for name, tt := range map[string]struct {
+		executor  job.ExecutorKind
+		execution job.Execution
+		want      string
+	}{
+		"defaults": {
+			job.ExecutorRunner, none,
+			`"execution":{"stepsOrigin":{"source":"default"},"timeouts":{},"timeoutsOrigin":{"source":"default"}}`,
+		},
+		"profile": {
+			job.ExecutorRunner, fromProfile,
+			`"execution":{"stepsOrigin":{"source":"default"},"timeouts":{"plan":"1h30m0s"},` +
+				`"timeoutsOrigin":{"source":"profile","profile":"prf-1","revision":4,"digest":"` + digest + `"}}`,
+		},
+		"write-back": {job.ExecutorWriteBack, none, ""},
+	} {
+		j := runningJob(t, testJob)
+		j.Spec.Executor = tt.executor
+		j.Spec = j.Spec.WithExecution(tt.execution)
+
+		handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+		body := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken}).
+			Body.String()
+
+		if tt.want == "" && strings.Contains(body, `"execution"`) || !strings.Contains(body, tt.want) {
+			t.Errorf("%s: job document %s, want %q", name, body, tt.want)
+		}
 	}
 }

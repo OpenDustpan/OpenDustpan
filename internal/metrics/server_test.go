@@ -301,6 +301,33 @@ func TestServerBlobDeleteWaiting(t *testing.T) {
 	}
 }
 
+func TestServerSignInExchangeLimit(t *testing.T) {
+	t.Parallel()
+
+	m := metrics.NewServerMetrics("1.2.3", time.Time{})
+
+	m.IncSignInExchangeLimit(metrics.ExchangeLimitWaited)
+	m.IncSignInExchangeLimit(metrics.ExchangeLimitWaited)
+	m.IncSignInExchangeLimit(metrics.ExchangeLimitRefused)
+	m.IncSignInExchangeLimit("unknown")
+
+	got := scrapeServer(t, m)
+
+	for _, want := range []string{
+		"# TYPE dustpan_signin_exchange_limit_total counter",
+		`dustpan_signin_exchange_limit_total{result="waited"} 2`,
+		`dustpan_signin_exchange_limit_total{result="refused"} 1`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output misses %q:\n%s", want, got)
+		}
+	}
+
+	if strings.Contains(got, `result="unknown"`) {
+		t.Errorf("output holds an unknown result:\n%s", got)
+	}
+}
+
 func TestServerSignInCounterErrors(t *testing.T) {
 	t.Parallel()
 

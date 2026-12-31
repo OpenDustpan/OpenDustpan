@@ -37,7 +37,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/pgtest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -288,6 +290,26 @@ func (c *Cluster) RestoreDatabase(t *testing.T, i int) {
 	t.Helper()
 
 	c.instance(t, i, "restore the database of").db.resume()
+}
+
+// LoseAnswer makes one database connection of server i lose the answer to its
+// next statement, as a primary does that runs a COMMIT and then fails: the
+// database runs the statement, and the server sees a closed connection. client
+// is the local address of the connection in the server. Call LoseAnswer before
+// the server sends the statement, for example from a query tracer. It returns
+// false when server i does not run.
+func (c *Cluster) LoseAnswer(i int, client string) bool {
+	c.mu.Lock()
+	in := c.instances[i]
+	c.mu.Unlock()
+
+	if in == nil {
+		return false
+	}
+
+	in.db.loseAnswer(client)
+
+	return true
 }
 
 // authScheme returns the Authorization scheme of the API that serves path.
@@ -659,10 +681,6 @@ func (c *Cluster) stopAll(t *testing.T) {
 	}
 
 	c.transport.CloseIdleConnections()
-
-	if c.schemaURL != "" {
-		dropSchema(t, c.schemaURL)
-	}
 }
 
 // wait waits until Run of in returns, at most waitLimit, and returns its
@@ -735,36 +753,15 @@ func newSchema(t *testing.T, base string) string {
 		t.Fatalf("create schema: %v", execErr)
 	}
 
+	// The cleanup of the cluster is registered later, so it closes the stores
+	// before this cleanup drops the schema.
+	pgtest.DropSchemaAtCleanup(t, base, name)
+
 	q := u.Query()
 	q.Set("search_path", name)
 	u.RawQuery = q.Encode()
 
 	return u.String()
-}
-
-// dropSchema drops the schema that the search path of schemaURL names.
-func dropSchema(t *testing.T, schemaURL string) {
-	t.Helper()
-
-	u, err := url.Parse(schemaURL)
-	if err != nil {
-		t.Errorf("parse schema URL: %v", err)
-
-		return
-	}
-
-	name := u.Query().Get("search_path")
-	q := u.Query()
-	q.Del("search_path")
-	u.RawQuery = q.Encode()
-
-	// The store keeps its control tables in a second schema, <name>_control.
-	for _, schema := range []string{name, name + "_control"} {
-		drop := "DROP SCHEMA IF EXISTS " + pgx.Identifier{schema}.Sanitize() + " CASCADE"
-		if execErr := execSQL(context.WithoutCancel(t.Context()), u.String(), drop); execErr != nil {
-			t.Errorf("drop schema %s: %v", schema, execErr)
-		}
-	}
 }
 
 // execSQL runs one statement on a new connection to dbURL.
@@ -843,7 +840,8 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		dustpan.WithJobStore(store.Jobs()),
 		dustpan.WithJobTokenStore(store.JobTokens()),
 		dustpan.WithJobClaimer(func(g job.GateGuard) job.Claimer {
-			return job.NewClaimer(store.Jobs(), store.DurableOperationsPort(), store, g, job.WithClaimerLogger(logger))
+			return job.NewClaimer(store.Jobs(), store.DurableOperationsPort(), store, g,
+				job.WithClaimerLogger(logger), revisionCheck(store))
 		}),
 		dustpan.WithTriggerStore(store.Triggers(), store.TriggerLimits()),
 		dustpan.WithSavedViewStore(store.SavedViews()),
@@ -854,6 +852,7 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		dustpan.WithUnitSettingsStore(store.UnitSettings()),
 		dustpan.WithProfileStore(store.Profiles()),
 		dustpan.WithProfileSessions(store.ProfileSessions()),
+		dustpan.WithProfileAttachments(store.ProfileAttachments()),
 		dustpan.WithIssuerStore(store.Issuer()),
 		dustpan.WithIdempotencyStore(store.Idempotency(wrapper)),
 		dustpan.WithSelfServiceBlueprints(store.SelfServiceBlueprints()),
@@ -866,4 +865,16 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		),
 		dustpan.WithRegistry(store.Registry(), store.RegistryKeys()),
 	}
+}
+
+// revisionCheck gives the claimer the check of the profile revision of a job, as the
+// built-in store gives it.
+func revisionCheck(store *postgres.Store) job.ClaimerOption {
+	execution, err := unitsettingssvc.NewExecution(store.UnitSettings(), store.Profiles())
+	if err != nil {
+		// Without the check the claimer refuses each job that fixed a revision.
+		return job.WithRevisionCheck(nil)
+	}
+
+	return job.WithRevisionCheck(execution)
 }

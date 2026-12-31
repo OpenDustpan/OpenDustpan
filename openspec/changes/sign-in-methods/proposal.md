@@ -35,6 +35,7 @@ Evidence for the claims above:
 
 - Plain OAuth 2.0 takes the subject from `sub` only. The configurable subject claim goes away. A user-info answer without `sub` is refused with the audit reason `sign-in.subject-missing` (NEW code). The browser answer stays the generic answer of main (pull request 1).
 - CAS takes the subject from a named attribute only, and a CAS provider can be stored, listed and used for a browser sign-in (pull request 2).
+- `--cas-allowed-ranges` lets a connection reach a CAS server on a private network, in the same form as `--ldap-allowed-ranges`. The default allows public addresses only, and the provider API shows the effective ranges (pull request 2).
 - Trusted header keeps the `jwt` mode only: the `plain` mode goes away. It stays off by default, with a proxy list for each provider. A request from a peer outside the list gives 401 `sign-in.untrusted-proxy` and an audit entry with the TCP peer address. A header provider can be stored, listed and used for a browser sign-in (pull request 3).
 - Add the e2e matrix of the six methods, with MFA off (pull request 4).
 - Each create, change or delete of a sign-in provider (the claim mapping included) writes a WARN line with the injected logger after its audit entry. When the audit write fails, the change is refused with 500 and nothing changes (pull request 1).
@@ -76,7 +77,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - Neither adapter is wired: the provider settings refuse the modes, the store allows `oidc` and `oauth` only, and the build of a stored provider refuses the other modes. (`pkg/session/providerconfig.go:179-183`, `internal/store/sqlite/migrations/0168_baseline.sql:482`, `internal/store/postgres/migrations/0168_baseline.sql:1442`, `pkg/dustpan/storedproviders.go:217`)
 - A create, change or delete of a stored sign-in provider needs server:manage-sign-in and writes its audit entry in the same store write as the change. It writes no log line. (`internal/api/server/providers.go:159-183`, `pkg/session/provideradmin.go:339-399 (Delete, write)`)
 - The callback never fills the CAS ticket. (`internal/api/server/signin.go:544 (parseCallback)`)
-- The one-time IDs of these methods already have stores. The OAuth and OIDC state is a sign-in request that works once, with an expiry and a prune. (`internal/store/sqlite/migrations/0168_baseline.sql:386-394`, `pkg/session/service.go:257 (BeginRequest)`, `pkg/session/service.go:280 (TakeRequest)`, `pkg/session/service.go:291 (PruneRequests)`) A CAS ticket is recorded as used, with a one-hour life. (`internal/store/sqlite/migrations/0168_baseline.sql:1655-1662`, `pkg/session/usedtickets.go:14`, `pkg/session/usedtickets.go:24-33`) A failed take of the request, a store error included, refuses the callback. (`internal/api/server/signin.go:531-535`)
+- The one-time IDs of these methods already have a guard. The OAuth and OIDC request is in a sealed cookie with an expiry, and the identity provider accepts each code once. (`internal/api/server/signin.go (parseCallback)`, `pkg/session/service.go (MatchRequest)`) A CAS ticket is recorded as used, with a one-hour life. (`pkg/session/usedtickets.go (TicketStore)`) No production code writes or prunes these records yet. This change adds both.
 
 ## Owner decisions that apply
 
@@ -99,12 +100,21 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 321: LDAP, SAML, CAS, OAuth 2.0 groups and trusted-header sign-in** (not owner-tagged).
 
-- Decisions that apply: 29 (changed by the owner decision of 13 Nov 2026), 35 (current), 36 (changed by the owner decision of 13 Nov 2026), 37 (current).
-- Changed by: ADR 332 changes decisions 19, 30, 33 and 38; ADR 332 extends decisions 13, 14, 15 and 22. Chain to the end: ADR 332.
-- Current rule: this ADR, with ADR 332.
+- Decisions that apply: 29 (changed by ADR 397), 35 (current), 36 (changed by ADR 397), 37 (current).
+- Changed by: ADR 332 changes decisions 19, 30, 33 and 38; ADR 332 extends decisions 13, 14, 15 and 22; ADR 397 changes decisions 29 and 36; ADR 397 extends decision 7. Chain to the end: ADR 332, ADR 397.
+- Current rule: this ADR, with ADR 332 and ADR 397.
 - Quote: "Each header provider has its own list of proxies (PM)."
 - Effect: Each header provider has its own stored list. The list is a sensitive setting with an alert (ADR 70 decision 22). A refused header gets an audit entry (decision 37).
-- Conflict: decision 29 (PM) says "With no attribute, the subject is the CAS `user`", and decision 36 (PM) keeps a `plain` mode. The owner decision of 13 Nov 2026 (queue P20) refuses both: "CAS needs an attribute, no plain header mode". An owner decision wins over a PM decision, so this change follows the owner decision. The ADR 321 text waits for the owner, as the owner decision says.
+- Conflict: none. Decision 29 (PM) says "With no attribute, the subject is the CAS `user`", and decision 36 (PM) keeps a `plain` mode. ADR 397 changes both, and this change follows ADR 397.
+
+**ADR 397: Sign-in subjects never change, and the trusted header has no plain mode** (owner-tagged: decisions 1, 2, 3, 4 and 6).
+
+- Decisions that apply: 1, 2, 3, 5 (all current). Decision 4 (LDAP) is on main already.
+- Changed by: none.
+- Current rule: this ADR.
+- Quote: "The subject is the `sub` claim. The provider has no setting for another claim."
+- Effect: This change implements the ADR: the CAS subject attribute is required, the `plain` mode goes away, OAuth reads `sub` only, and a refusal of an unlisted peer records the TCP peer.
+- Conflict: none.
 
 **ADR 70: Act-as reach, identity provider groups and break-glass accounts** (not owner-tagged).
 
@@ -130,6 +140,7 @@ Questions considered and answered:
 - Does the matrix run with MFA on? No. With MFA off no fresh step applies (ADR 301 decision 12); the MFA path belongs to another change.
 - Does the browser answer name the missing `sub`? No. The answer stays the generic answer of main; the code `sign-in.subject-missing` goes to the audit entry only.
 - Which change adds the alert for a change of a sign-in provider or a claim mapping? This change, because it owns the sign-in provider routes (lead, 2026-12-08).
+- Can a CAS server have a private address? Yes, inside a range of `--cas-allowed-ranges` (lead, 2026-12-22). The setting has the same parse and the same denied addresses as `--ldap-allowed-ranges` and `--git-host-allowed-ranges`.
 - Does this change need a new one-time ID store? No. Main has the sign-in request store and the used-ticket store. SAML needs a store of assertion IDs, and SAML is out of scope.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

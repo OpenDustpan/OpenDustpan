@@ -3,9 +3,9 @@ package dustpan
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
@@ -19,7 +19,7 @@ const muxTestToken = "admin-token-for-the-mux-layer-test-of-the-server"
 func newMuxServer(t *testing.T, set Components, extra ...Option) *Server {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

@@ -35,7 +35,9 @@ func TestActorChannel(t *testing.T) {
 
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/x", http.NoBody)
 			if tc.session {
-				r = r.WithContext(sessionauth.WithSession(r.Context()))
+				var in sessionauth.SignIn
+
+				r = r.WithContext(sessionauth.WithSession(r.Context(), in))
 			}
 
 			if tc.header != "" {

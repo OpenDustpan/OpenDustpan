@@ -54,14 +54,14 @@ ADR 282 decision 4 (owner) puts the `dustpan-runner` binary and its coordinators
 
 | Part | Where | State |
 | --- | --- | --- |
-| `ProxyEnv`, probe, refusal of `process` (`internal/runnerroute`) | this repository | shipped |
+| `ProxyEnv`, probe, refusal of `process` (`pkg/runner/runneronly/sandboxroute`) | this repository | shipped (task 5.1) |
 | Proxy mode of `dustpan-launcher`, the `Opener` client, the docs page | this repository | shipped |
 | The probe rule: isolated only on a positive drop signal | this repository | shipped (#4985, #5113) |
 | The removal of the route value and of `Capability` | this repository | shipped (task 6.1) |
 | The Unix socket listener of the proxy mode, and the coordinator that names the socket, not `hostAddr` | this repository | shipped (tasks 6.2 and 6.3) |
 | The forwarder mode of `dustpan-launcher` over a Unix socket | this repository | shipped (task 6.4) |
-| The vsock port of the forwarder | this repository | open (task 6.4a) |
-| The export to `pkg/runner/runneronly/` | this repository | open (task 5.1) |
+| The vsock port of the forwarder | this repository | done (task 6.4a) |
+| The export of the coordinator to `pkg/runner/runneronly/` | this repository | open (task 5.1a, after task 6.7) |
 | The `gvisor` adapter of `runner.Sandbox` | `dustpan-runner` | follow-up (task 5.2) |
 | The `firecracker` adapter and the kernel build in CI | `dustpan-runner` | follow-up (tasks 5.2 and 5.4) |
 | The call site of the coordinator and of `ProxyEnv` | `dustpan-runner` | follow-up (task 5.2) |
@@ -71,7 +71,7 @@ Evidence that this repository has no runner binary and no adapter:
 
 - `git ls-tree --name-only origin/main cmd/` gives `clientgen`, `demo-seed`, `dustpan-launcher`, `opendustpan`, `release`, `s3bench`, `subtestcheck`, `zonegen`. No `dustpan-runner`.
 - `git grep -n 'NewCoordinator(' origin/main -- '*.go'` gives only `internal/runnerproxysvc/coordinator.go` and its tests.
-- `internal/runnerroute` and `internal/runnerproxysvc` are `internal/` packages. Go refuses an import of them from another module, so `dustpan-runner` cannot call `NewCoordinator` or `ProxyEnv` until they are in `pkg/`.
+- `internal/runnerproxysvc` is an `internal/` package. Go refuses an import of it from another module, so `dustpan-runner` cannot call `NewCoordinator` until it is in `pkg/`.
 
 ### The adapters
 
