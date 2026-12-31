@@ -58,6 +58,7 @@ func validRedaction() history.Redaction {
 		ItemKey:   secret.NewItemKeyID(),
 		AuditHash: "",
 		Blobs:     nil,
+		KeyBlobs:  nil,
 		Targets:   nil,
 	}
 }

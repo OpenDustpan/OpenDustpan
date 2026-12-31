@@ -1989,6 +1989,8 @@ CREATE TABLE redactions (
     audit_hash     TEXT    NOT NULL,
     -- The blob keys that the redaction deletes, as a JSON array of strings.
     blob_keys      TEXT    NOT NULL DEFAULT '[]',
+    -- The known blobs of the wrapped item key, as a JSON array of strings.
+    key_blobs      TEXT    NOT NULL DEFAULT '[]',
     redacted_at_ms INTEGER NOT NULL,
     UNIQUE (namespace_id, tool, unit_id, kind, item_id)
 ) STRICT;
@@ -2004,11 +2006,24 @@ CREATE TABLE redaction_targets (
     done_at_ms     INTEGER NOT NULL DEFAULT 0 CHECK (done_at_ms >= 0),
     attempts       INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     last_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (last_try_at_ms >= 0),
-    last_error     TEXT    NOT NULL DEFAULT '',
+    -- The earliest time of the next try, 0 for a target that is done or requeued.
+    next_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (next_try_at_ms >= 0),
+    -- Why the last try did not end the target.
+    reason         TEXT    NOT NULL DEFAULT '' CHECK (reason IN (
+        '', 'invalid-record', 'no-keys', 'no-erase', 'delete-refused', 'old-versions-remain', 'still-used',
+        'not-allowed', 'unreachable', 'backup-running', 'restore-running', 'time-limit', 'upload-window'
+    )),
+    failures       INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    -- The content keys that are gone, counted from the first one with no gap.
+    erased_count   INTEGER NOT NULL DEFAULT 0 CHECK (erased_count >= 0),
+    -- The try that can end the target. A later try and a requeue replace it.
+    try_id         TEXT    NOT NULL DEFAULT '',
     PRIMARY KEY (redaction_id, ordinal),
     UNIQUE (redaction_id, ref),
     CHECK ((kind = 'live') = (ref = '@live'))
 ) STRICT;
+
+CREATE INDEX redaction_targets_due ON redaction_targets (ref, state, next_try_at_ms, redaction_id);
 
 CREATE TABLE store_checks (
     id            TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 40),

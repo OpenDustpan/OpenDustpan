@@ -112,7 +112,7 @@ func (l *replacedLog) replace(t *testing.T, text string) string {
 		At: time.Now().UTC(), Item: item, ID: history.NewRedactionID(),
 		By:     history.Actor{Subject: redactionStoreSubject, TokenID: redactionStoreToken, JobID: ""},
 		Reason: "a token in the log", Cause: history.CauseRequest, ItemKey: old.ItemKey, AuditHash: "", Blobs: nil,
-		Targets: nil,
+		KeyBlobs: nil, Targets: nil,
 	}, nil, redactionStoreEntry(item), l.fence)
 	if err != nil {
 		t.Fatalf("Redact(%s) = %v", old.ID, err)
