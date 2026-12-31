@@ -48,79 +48,85 @@ func (s *Store) CreateUpdate(
 	defer cancel()
 
 	err := s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		stackID, err := placedStackIDFor(ctx, q, u.Ref)
-		if err != nil {
-			return err
-		}
-
-		// The reference names the stack that this transaction resolved, so
-		// a rename of the stack cannot give the key of the update to
-		// another stack.
-		item, keyErr := stack.UpdateItem(u.Ref.Namespace, stack.ID(stackID), u.ID)
-		if keyErr != nil {
-			return keyErr
-		}
-
-		// Defense in depth: the service prepares the key for the same update.
-		// This check stays so that a key of another item, or of a stack of the
-		// same name that was deleted, never commits with this row. It does not
-		// rely on the service.
-		if keyErr = key.CheckItem(item); keyErr != nil {
-			return fmt.Errorf("item key of update %s: %w", u.ID, keyErr)
-		}
-
-		row, rowErr := codec.ToUpdateRow(u, stack.ID(stackID))
-		if rowErr != nil {
-			return rowErr
-		}
-
-		err = q.CreateUpdate(ctx, db.CreateUpdateParams{
-			StackID:              row.StackID,
-			ID:                   row.ID,
-			Kind:                 row.Kind,
-			DryRun:               row.DryRun,
-			Status:               row.Status,
-			Version:              row.Version,
-			Revision:             row.Revision,
-			LeaseDigest:          row.LeaseDigest,
-			LeaseExpiresAtMs:     row.LeaseExpiresAtMs,
-			CreatedAtMs:          row.CreatedAtMs,
-			StartedAtMs:          row.StartedAtMs,
-			EndedAtMs:            row.EndedAtMs,
-			CreatedBy:            row.CreatedBy,
-			CreatedByPrincipalID: row.CreatedByPrincipalID,
-			RestoredFrom:         row.RestoredFrom,
-			TokenID:              row.TokenID,
-			JobID:                row.JobID,
-			JobOperation:         row.JobOperation,
-			JobClaim:             row.JobClaim,
-			JobFence:             row.JobFence,
-			GitHead:              row.GitHead,
-			CliVersion:           row.CLIVersion,
-			GateBasis:            row.GateBasis, EndReason: row.EndReason,
-		})
-		if err != nil {
-			if isForeignKeyViolation(err) {
-				// A concurrent DeleteStack removed the stack after the
-				// resolve above. The transaction holds the write lock from
-				// the start, so this cannot happen today, but the insert
-				// meets the missing stack here if it ever does.
-				return stack.ErrNotFound
-			}
-
-			return fmt.Errorf("insert update: %w", err)
-		}
-
-		// The record of the item key commits with the update row: a failed
-		// key write rolls the update back.
-		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).CreateItemKey(ctx, key); err != nil {
-			return fmt.Errorf("item key of update %s: %w", u.ID, err)
-		}
-
-		return attempt.beforeCommit()
+		return (itemKeyTx{q: q, fence: fence, attempt: attempt}).createUpdate(ctx, u, key)
 	})
 
 	return attempt.attemptError(parent, err)
+}
+
+// createUpdate persists u and the item key record of its events in the
+// transaction of t, and refuses an item key of another item or stack.
+func (t itemKeyTx) createUpdate(ctx context.Context, u stack.Update, key secret.PreparedItemKey) error {
+	stackID, err := placedStackIDFor(ctx, t.q, u.Ref)
+	if err != nil {
+		return err
+	}
+
+	// The reference names the stack that this transaction resolved, so
+	// a rename of the stack cannot give the key of the update to
+	// another stack.
+	item, keyErr := stack.UpdateItem(u.Ref.Namespace, stack.ID(stackID), u.ID)
+	if keyErr != nil {
+		return keyErr
+	}
+
+	// Defense in depth: the service prepares the key for the same update.
+	// This check stays so that a key of another item, or of a stack of the
+	// same name that was deleted, never commits with this row. It does not
+	// rely on the service.
+	if keyErr = key.CheckItem(item); keyErr != nil {
+		return fmt.Errorf("item key of update %s: %w", u.ID, keyErr)
+	}
+
+	row, rowErr := codec.ToUpdateRow(u, stack.ID(stackID))
+	if rowErr != nil {
+		return rowErr
+	}
+
+	err = t.q.CreateUpdate(ctx, db.CreateUpdateParams{
+		StackID:              row.StackID,
+		ID:                   row.ID,
+		Kind:                 row.Kind,
+		DryRun:               row.DryRun,
+		Status:               row.Status,
+		Version:              row.Version,
+		Revision:             row.Revision,
+		LeaseDigest:          row.LeaseDigest,
+		LeaseExpiresAtMs:     row.LeaseExpiresAtMs,
+		CreatedAtMs:          row.CreatedAtMs,
+		StartedAtMs:          row.StartedAtMs,
+		EndedAtMs:            row.EndedAtMs,
+		CreatedBy:            row.CreatedBy,
+		CreatedByPrincipalID: row.CreatedByPrincipalID,
+		RestoredFrom:         row.RestoredFrom,
+		TokenID:              row.TokenID,
+		JobID:                row.JobID,
+		JobOperation:         row.JobOperation,
+		JobClaim:             row.JobClaim,
+		JobFence:             row.JobFence,
+		GitHead:              row.GitHead,
+		CliVersion:           row.CLIVersion,
+		GateBasis:            row.GateBasis, EndReason: row.EndReason,
+	})
+	if err != nil {
+		if isForeignKeyViolation(err) {
+			// A concurrent DeleteStack removed the stack after the
+			// resolve above. The transaction holds the write lock from
+			// the start, so this cannot happen today, but the insert
+			// meets the missing stack here if it ever does.
+			return stack.ErrNotFound
+		}
+
+		return fmt.Errorf("insert update: %w", err)
+	}
+
+	// The record of the item key commits with the update row: a failed
+	// key write rolls the update back.
+	if _, err := t.CreateItemKey(ctx, key); err != nil {
+		return fmt.Errorf("item key of update %s: %w", u.ID, err)
+	}
+
+	return t.attempt.beforeCommit()
 }
 
 // GetUpdate implements stack.UpdateStore.
