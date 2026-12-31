@@ -13,6 +13,7 @@ Each SECURITY task has, for each guard, a removal test and a test of the denial 
 - [ ] 1.3 A step that left a file ends the phase: a test with two steps that change resources and `allowFailure`.
 - [ ] 1.4 The finish carries absent, `kept` or `lost`. A test for each failure of the upload shows `lost`.
 - [ ] 1.5 A test shows that no log holds the content or a path that the step chose.
+- [ ] 1.6 SECURITY. A test shows that the launcher refusal path records the loss reason, size and SHA-256 in the job record and never the content. Remove that write and show a failing test.
 
 ## 2. Server
 

@@ -213,6 +213,8 @@ StoreUnstoredState(ctx context.Context, f namespace.Fence, s StoreUnstored) (Wor
 `job_unstored_states`, in both dialects. The primary key is
 `(namespace_id, job_id, attempt_id, invocation_id)`. Preserve the identity
 independently of job cleanup. Index `expires_at_ms` for retention.
+The `timing` column holds `timely` or `late`: `late` maps to the boolean `late`
+in the API, and `timely` maps to `false`.
 
 | Column | PostgreSQL | SQLite | Empty when |
 | --- | --- | --- | --- |
