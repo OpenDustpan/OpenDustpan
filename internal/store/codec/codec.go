@@ -213,6 +213,9 @@ type RestoreRow struct {
 	CleanupWait string
 	// CleanupDeferrals is the number of cleanup tries that waited.
 	CleanupDeferrals int64
+	// DataUnchecked reports live data of the restore that did not pass its
+	// checks.
+	DataUnchecked bool
 }
 
 // ToRestoreRow converts a domain restore record into a row.
@@ -230,6 +233,7 @@ func ToRestoreRow(r backup.RestoreRecord) RestoreRow {
 
 		CleanupWait:      r.CleanupWait,
 		CleanupDeferrals: int64(r.CleanupDeferrals),
+		DataUnchecked:    r.DataUnchecked,
 	}
 }
 
@@ -279,6 +283,7 @@ func FromRestoreRow(row RestoreRow) (backup.RestoreRecord, error) {
 			DevReport:        report,
 			CleanupWait:      row.CleanupWait,
 			CleanupDeferrals: int(row.CleanupDeferrals),
+			DataUnchecked:    row.DataUnchecked,
 		}, nil
 	default:
 		return backup.RestoreRecord{}, fmt.Errorf("%w: unknown restore state %q", ErrCorruptRow, row.State)

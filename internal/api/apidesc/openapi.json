@@ -3812,6 +3812,7 @@
             "job.log-match-not-found": "#/components/schemas/JobLogMatchNotFoundError",
             "lock.locked": "#/components/schemas/LockLockedError",
             "maintenance.active-work": "#/components/schemas/MaintenanceActiveWorkError",
+            "maintenance.restore-unchecked": "#/components/schemas/MaintenanceRestoreUncheckedError",
             "mfa.passkey-limit": "#/components/schemas/MfaPasskeyLimitError",
             "password.too-short": "#/components/schemas/PasswordTooShortError",
             "preferences.field-invalid": "#/components/schemas/PreferencesFieldInvalidError",
@@ -3874,6 +3875,9 @@
           },
           {
             "$ref": "#/components/schemas/MaintenanceActiveWorkError"
+          },
+          {
+            "$ref": "#/components/schemas/MaintenanceRestoreUncheckedError"
           },
           {
             "$ref": "#/components/schemas/MfaPasskeyLimitError"
@@ -4165,6 +4169,8 @@
           "maintenance.held",
           "maintenance.in-maintenance",
           "maintenance.invalid-state",
+          "maintenance.no-unchecked-restore",
+          "maintenance.restore-unchecked",
           "maintenance.unavailable",
           "mfa.break-glass-reason-required",
           "mfa.ceremony-failed",
@@ -4310,6 +4316,7 @@
           "restore.blobs-missing",
           "restore.data-live",
           "restore.data-not-checked",
+          "restore.data-unchecked",
           "restore.ended",
           "restore.live-blobs-damaged",
           "restore.live-blobs-missing",
@@ -6134,6 +6141,12 @@
           "decision": {
             "$ref": "#/components/schemas/DecisionResponse"
           },
+          "earlierAttempts": {
+            "items": {
+              "$ref": "#/components/schemas/JobPhaseAttempt"
+            },
+            "type": "array"
+          },
           "executor": {
             "type": "string"
           },
@@ -6182,6 +6195,49 @@
           "gates",
           "kind",
           "refusals",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "JobPhaseAttempt": {
+        "properties": {
+          "claims": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "executor": {
+            "type": "string"
+          },
+          "finishedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "plan": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "replacedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "startedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "stateVersion": {
+            "type": "string"
+          },
+          "steps": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "claims",
+          "reason",
+          "replacedAt",
           "steps"
         ],
         "type": "object"
@@ -6866,6 +6922,15 @@
           "reason",
           "state"
         ],
+        "type": "object"
+      },
+      "LeaveMaintenanceRequest": {
+        "properties": {
+          "uncheckedRestore": {
+            "description": "If restore checks failed, supply the unchecked restore ID from the maintenance status. This explicit leave is an override that acknowledges the risk and does not validate the data. While checks run, no one can leave maintenance mode. Omit the ID for manual maintenance. With a backup target configured, repeating a successful leave with the same ID has no effect while the server remains in normal operation.",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "LeftOutJob": {
@@ -8018,10 +8083,54 @@
         ],
         "type": "object"
       },
+      "MaintenanceRestoreUncheckedError": {
+        "description": "The error answer with the code maintenance.restore-unchecked.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/MaintenanceRestoreUncheckedErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "maintenance.restore-unchecked"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "MaintenanceRestoreUncheckedErrorArgs": {
+        "description": "The arguments of the text of the error with the code maintenance.restore-unchecked.",
+        "properties": {
+          "restore": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "restore"
+        ],
+        "type": "object"
+      },
       "MaintenanceState": {
         "properties": {
           "state": {
             "type": "string"
+          },
+          "uncheckedRestore": {
+            "$ref": "#/components/schemas/UncheckedRestoreJSON"
           }
         },
         "required": [
@@ -14194,6 +14303,28 @@
         ],
         "type": "object"
       },
+      "UncheckedRestoreJSON": {
+        "properties": {
+          "failureCode": {
+            "description": "The error code of the restore. It starts with a lowercase letter, has at most 64 characters, and holds lowercase letters, digits, . and - only.",
+            "type": "string"
+          },
+          "id": {
+            "description": "The ID of the restore. It has 1 to 128 characters: letters, digits, _ . : and -.",
+            "type": "string"
+          },
+          "message": {
+            "description": "A fixed text of the server for a person. It has 1 to 1000 characters. It holds no part of the stored error.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "failureCode",
+          "id",
+          "message"
+        ],
+        "type": "object"
+      },
       "UnclaimedOperation": {
         "properties": {
           "id": {
@@ -18295,6 +18426,16 @@
     "/api/dustpan/v1/maintenance/leave": {
       "post": {
         "operationId": "leaveMaintenance",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LeaveMaintenanceRequest"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {

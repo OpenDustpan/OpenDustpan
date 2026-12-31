@@ -41,6 +41,7 @@ const (
 	pgColEndReason    = "end_reason"
 	pgColArrival      = "arrival"
 	pgColUnitID       = "unit_id"
+	pgColItem         = "item"
 	pgColUnitTool     = "unit_tool"
 	pgColRequestID    = "request_id"
 	pgColSecret       = "secret"
@@ -544,7 +545,7 @@ func pgRestoreColumns() []string {
 	return []string{
 		"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
 		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
-		"cleanup_deferrals", "cleanup_wait", "swap_tries",
+		"cleanup_deferrals", "cleanup_wait", "swap_tries", "data_unchecked",
 	}
 }
 
@@ -2877,6 +2878,15 @@ func pgCopyRemoteRunTables() []pgCopyTable {
 				"end_state", pgColReason, pgColEndedAtMs,
 			},
 			orderBy: []string{"id"},
+		},
+		{
+			table: "file_sets",
+			columns: []string{
+				pgColNamespaceID, pgColTool, pgColUnitID, pgColItem, "manifest", "tar_size",
+				"item_key_id", pgColCreatedBy, pgColCreatedAtMs, "tar_blob", "stored_size", "stored_md5",
+				"redacted_at_ms",
+			},
+			orderBy: []string{pgColNamespaceID, pgColTool, pgColUnitID, pgColItem},
 		},
 	}
 }

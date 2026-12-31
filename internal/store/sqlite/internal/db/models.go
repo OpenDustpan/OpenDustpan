@@ -434,6 +434,22 @@ type ExternalPrincipal struct {
 	OwnerID              string
 }
 
+type FileSet struct {
+	NamespaceID  string
+	Tool         string
+	UnitID       string
+	Item         string
+	Manifest     []byte
+	TarSize      int64
+	ItemKeyID    string
+	CreatedBy    string
+	CreatedAtMs  int64
+	TarBlob      string
+	StoredSize   int64
+	StoredMd5    []byte
+	RedactedAtMs int64
+}
+
 type FirstAdministrator struct {
 	ID          int64
 	PrincipalID string
@@ -1531,6 +1547,7 @@ type Restore struct {
 	CleanupDeferrals   int64
 	CleanupWait        string
 	SwapTries          int64
+	DataUnchecked      int64
 }
 
 type Role struct {

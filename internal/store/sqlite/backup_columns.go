@@ -685,20 +685,9 @@ func sqliteControlTables() []sqliteBackupTable {
 		{
 			table: backup.TableRestores,
 			columns: []string{
-				"id",
-				backupColState,
-				"backup_id",
-				"pre_backup_id",
-				"requested_by",
-				backupColStartedAtMs,
-				backupColEndedAtMs,
-				"error",
-				"dev_report",
-				"maintenance_entered",
-				"audit_events",
-				"cleanup_deferrals",
-				"cleanup_wait",
-				"swap_tries",
+				"id", backupColState, "backup_id", "pre_backup_id", "requested_by", backupColStartedAtMs,
+				backupColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
+				"cleanup_deferrals", "cleanup_wait", "swap_tries", "data_unchecked",
 			},
 		},
 		{
@@ -1392,6 +1381,14 @@ func sqliteRemoteRunBackupTables() []sqliteBackupTable {
 			columns: []string{
 				"id", backupColWorkspaceID, "configuration_version_id", backupColCreatedBy, backupColCreatedAtMs,
 				"message", "end_state", backupColReason, backupColEndedAtMs,
+			},
+		},
+		{
+			table: "file_sets",
+			columns: []string{
+				backupColNamespaceID, backupColTool, backupColUnitID, "item", "manifest", "tar_size",
+				"item_key_id", backupColCreatedBy, backupColCreatedAtMs, "tar_blob", "stored_size", "stored_md5",
+				"redacted_at_ms",
 			},
 		},
 	}

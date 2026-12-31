@@ -91,7 +91,7 @@ func TestNeededGroups(t *testing.T) {
 			p.Condition, p.Unless = tc.condition, tc.unless
 
 			schema := gate.Schema{
-				Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+				Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 				PathSets: nil,
 			}
 
@@ -133,7 +133,7 @@ func TestAnalysisOfUnknownFactsEnds(t *testing.T) {
 			p.Condition = strings.Repeat(part[0], depth) + plan + strings.Repeat(part[1], depth) + " && " + plan
 
 			schema := gate.Schema{
-				Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+				Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 				PathSets: nil,
 			}
 
@@ -168,7 +168,7 @@ func TestUncheckedNamesOnlyUnknownGroups(t *testing.T) {
 
 	for _, condition := range []string{
 		"context.plan.available && " + whole + ".destroy > 0",
-		"(context.cost.available || context.plan.available) && " + whole + ".available",
+		"(context.cost.available || context.plan.available) && context.plan.available && " + whole + ".available",
 	} {
 		answers, err := cedargo.New().Evaluate(t.Context(), knownCost(condition), []gate.Request{costRequest()})
 		if err != nil || len(answers) != 1 {
@@ -231,7 +231,7 @@ func TestEvaluateStopsBetweenTwoGates(t *testing.T) {
 }
 
 func plannedVersion() gate.SchemaVersion {
-	return gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0}
+	return gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1}
 }
 
 func knownCostID() gate.PolicyID {
@@ -268,7 +268,8 @@ func TestUncheckedNamesBothUnknownGroups(t *testing.T) {
 	t.Parallel()
 
 	const condition = "(!context.source.protected || context.plan.available || context.paths.available) && " +
-		"context.cost.available && (if context.cost.available then context.plan else context.plan).destroy > 0"
+		"context.cost.available && context.plan.available && " +
+		"(if context.cost.available then context.plan else context.plan).destroy > 0"
 
 	req := costRequest()
 	req.Facts.Cost.Available = false

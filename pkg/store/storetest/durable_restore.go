@@ -87,6 +87,58 @@ func testRestoreKeepsDurableOperations(t *testing.T, newStore RestoreFactory) {
 	}
 }
 
+// testRestoreKeepsAvoidedOwners proves that a live operation still goes to another
+// owner first after a restore. The owner that gave it back does not get it, and
+// another owner does.
+//
+// Removal test: remove the columns of the avoided owners from the copy of the live
+// operations.
+func testRestoreKeepsAvoidedOwners(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	src := newStore(t)
+	dst := newStore(t)
+
+	ps := portableRestoreStores(t, src, dst)
+	ctx := t.Context()
+
+	live := dst.DurableOperationsPort()
+	mustStartDurable(t, live, "live")
+
+	op := mustClaimDurable(t, live)
+	avoid := durable.Avoidance{Owners: []string{op.Claim.Owner}, For: time.Hour}
+
+	if err := live.ReleaseAvoiding(ctx, op.Claim, avoid); err != nil {
+		t.Fatalf("release that avoids the owner: %v", err)
+	}
+
+	seedBackupStore(t, ps.src)
+	sink, sum, files := exportPortable(t, ps.src)
+
+	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+		t.Fatalf("stage portable backup: %v", err)
+	}
+
+	if err := ps.dst.ApplyStaging(ctx); err != nil {
+		t.Fatalf("apply staged backup: %v", err)
+	}
+
+	claim := durable.ClaimRequest{
+		Owner: op.Claim.Owner, Kinds: []durable.Kind{durableRestoreKind}, MaxVersions: nil, Lease: time.Hour,
+		TakeCanceled: false,
+	}
+
+	kept := dst.DurableOperationsPort()
+	if _, err := kept.Claim(ctx, claim); !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("claim of the avoided owner after the restore: error = %v, want ErrNoWork", err)
+	}
+
+	claim.Owner = "instance-b"
+	if got, err := kept.Claim(ctx, claim); err != nil || got.ID != op.ID {
+		t.Fatalf("claim of another owner after the restore = %s, %v; want %s", got.ID, err, op.ID)
+	}
+}
+
 // checkKeptOperations fails t unless ops holds exactly the operations of
 // want, each with the claim token that it had before the restore.
 func checkKeptOperations(t *testing.T, ops, want []durable.Operation) {

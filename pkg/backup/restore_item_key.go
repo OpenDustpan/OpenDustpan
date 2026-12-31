@@ -113,9 +113,12 @@ func isLogOrPlan(kind secret.ItemKind) bool {
 	switch kind {
 	case secret.ItemKindState, secret.ItemKindPlan, secret.ItemKindJobLog:
 		return true
-	default:
+	case secret.ItemKindFileSet:
+		// The file set holds the uploaded source of a run.
 		return false
 	}
+
+	return false
 }
 
 // itemKeyFinder sorts the item keys of a backup by the lists of its manifest.

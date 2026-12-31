@@ -1006,6 +1006,30 @@ func classifyMaintenance(err error) (failure, bool) {
 		return failCoded(http.StatusInternalServerError, maintenance.ErrUnavailable.Error(),
 			errcode.MaintenanceUnavailable), true
 	default:
+		return classifyUncheckedRestore(err)
+	}
+}
+
+// classifyUncheckedRestore maps a leave that does not name the restore that
+// keeps maintenance mode, or that names one while none keeps it, to 409. No leave
+// ends the mode while the restore still checks its data, so the text then says
+// to wait.
+func classifyUncheckedRestore(err error) (failure, bool) {
+	unchecked, ok := errors.AsType[*maintenance.UncheckedRestoreError](err)
+
+	switch {
+	case ok && unchecked.Running:
+		return failCoded(http.StatusConflict, unchecked.Error(), errcode.MaintenanceRestoreUnchecked,
+			uncheckedArgs(err)...), true
+	case errors.Is(err, maintenance.ErrRestoreUnchecked):
+		return failCoded(http.StatusConflict, maintenance.ErrRestoreUnchecked.Error()+
+			": restore another backup whose data passes its checks, or name the restore with an "+
+			"acknowledged risk to leave maintenance mode",
+			errcode.MaintenanceRestoreUnchecked, uncheckedArgs(err)...), true
+	case errors.Is(err, maintenance.ErrNoUncheckedRestore):
+		return failCoded(http.StatusConflict, maintenance.ErrNoUncheckedRestore.Error()+
+			": leave maintenance mode with no restore", errcode.MaintenanceNoUncheckedRestore), true
+	default:
 		return fail(0, ""), false
 	}
 }
@@ -1035,6 +1059,17 @@ func belowMinimumText(err error) (string, []errcode.Value) {
 		errcode.Identifier("binaryVersion", below.BinaryVersion),
 		errcode.Identifier("minimumVersion", below.SchemaMinimum),
 	}
+}
+
+// uncheckedArgs returns the argument of maintenance.restore-unchecked: the
+// restore that keeps maintenance mode.
+func uncheckedArgs(err error) []errcode.Value {
+	unchecked, ok := errors.AsType[*maintenance.UncheckedRestoreError](err)
+	if !ok {
+		return nil
+	}
+
+	return []errcode.Value{errcode.Identifier("restore", unchecked.Restore)}
 }
 
 // activeWorkArgs returns the arguments of maintenance.active-work: the number
