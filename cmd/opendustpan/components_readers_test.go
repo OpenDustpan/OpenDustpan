@@ -94,7 +94,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"consoleHeaders": {"checkSettings": "api", "mountAPI": "api"},
 	"allowedOrigins": {
 		"buildMux": "all", "checkSettings": "api", "mountAPI": "api", "mountAgentAPI": "api",
-		"mountOpenTofuAPI": "api", "newSignIn": "api",
+		"mountOpenTofuAPI": "api", "newSignInServer": "api",
 	},
 	"publicURL": {
 		"checkSettings":         "api",
@@ -147,8 +147,8 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// provider of the configuration.
 		"setSignInFacts": "api",
 	},
-	"casAllowed":    {"newProviderAdmin": "api", "newSignIn": "api", "storedProvidersOf": "api"},
-	"headerAllowed": {"newProviderAdmin": "api", "newSignIn": "api", "storedProvidersOf": "api"},
+	"casAllowed":    {"newProviderAdmin": "api", "newSignInServer": "api", "storedProvidersOf": "api"},
+	"headerAllowed": {"newProviderAdmin": "api", "newSignInServer": "api", "storedProvidersOf": "api"},
 	"ldapProviders": {
 		"staticBinding":     "api",
 		"signInCondition":   "api",
