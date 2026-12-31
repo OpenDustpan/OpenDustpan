@@ -849,6 +849,7 @@ func issueRequest(t *testing.T, expiry time.Time) *jobtoken.IssueRequest {
 		ProxyLogs: nil, Refusals: nil, Waits: 0,
 		HeldToken: 0,
 		Decision:  nil,
+		Earlier:   nil,
 	}}
 	j.Current = 0
 

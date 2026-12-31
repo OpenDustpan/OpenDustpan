@@ -201,7 +201,7 @@ func (w *fetchWorld) connect(t *testing.T) {
 func (w *fetchWorld) newJob(t *testing.T, pool string) job.ID {
 	t.Helper()
 
-	w.dispatchJob(t, pool, w.unitObject(t, "network"))
+	w.dispatchJob(t, pool, w.networkUnit(t))
 
 	var f job.Filter
 

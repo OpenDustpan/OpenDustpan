@@ -15,7 +15,7 @@ func changePlanV1() Pack {
 	rule.OnError = gate.OnErrorFail
 
 	var missing gate.Facts
-	missing.Schema = gate.SchemaVersion{Subject: string(rule.DecisionPoint), Major: 1, Minor: 0}
+	missing.Schema = gate.SchemaVersion{Subject: string(rule.DecisionPoint), Major: 1, Minor: 1}
 	missing.Operation.Kind = gate.OperationApply
 	present := missing
 	present.Plan.Available = true

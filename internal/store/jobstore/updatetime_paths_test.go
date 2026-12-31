@@ -60,6 +60,7 @@ func testPhase(kind job.PhaseKind, op string) job.Phase {
 		Waits:     0,
 		HeldToken: 0,
 		Decision:  nil,
+		Earlier:   nil,
 	}
 }
 

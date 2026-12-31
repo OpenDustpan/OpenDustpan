@@ -179,7 +179,7 @@ func (s *ConfigService) storeOwnership(
 // change.planned, and returns the path sets that the entries read. The error
 // names the position of the entry.
 func (s *ConfigService) checkEntries(ctx context.Context, r OwnershipRule) ([]ID, error) {
-	version := SchemaVersion{Subject: string(PointChangePlanned), Major: 1, Minor: 0}
+	version := schemaOf(PointChangePlanned)
 
 	// Each name costs one more check of the engine, so the limit holds for the
 	// rule and not for each entry.
