@@ -114,6 +114,19 @@ func JobUnstoredStoreCommand(run RunFunc) Command {
 	return c
 }
 
+func unstoredDeclaredSettings(action string) []*Setting {
+	switch action {
+	case unstoredActionShow:
+		return JobUnstoredShowCommand(nil).Settings
+	case unstoredActionRead:
+		return JobUnstoredReadCommand(nil).Settings
+	case unstoredActionStore:
+		return JobUnstoredStoreCommand(nil).Settings
+	default:
+		return nil
+	}
+}
+
 type unstoredFlags struct {
 	fs          *flag.FlagSet
 	none        unstoredTarget
@@ -128,15 +141,7 @@ func newUnstoredFlags(action string, stderr io.Writer) *unstoredFlags {
 	f.command = jobUnstoredCommand + " " + action
 	f.fs = flag.NewFlagSet(f.command, flag.ContinueOnError)
 	f.fs.SetOutput(stderr)
-	var declared []*Setting
-	switch action {
-	case unstoredActionShow:
-		declared = JobUnstoredShowCommand(nil).Settings
-	case unstoredActionRead:
-		declared = JobUnstoredReadCommand(nil).Settings
-	case unstoredActionStore:
-		declared = JobUnstoredStoreCommand(nil).Settings
-	}
+	declared := unstoredDeclaredSettings(action)
 	f.fs.Usage = func() {
 		_, err := fmt.Fprintf(stderr, "Usage: opendustpan %s %s\n"+
 			"Set DUSTPAN_ADMIN_TOKEN to an access token with job:read and the unit rights.\n",
