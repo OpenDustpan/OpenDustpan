@@ -395,7 +395,6 @@ pkg/history: RedactionCursor is not reachable
 pkg/history: RedactionID is not reachable
 pkg/history: RedactionLog is not reachable
 pkg/history: Redactor is not reachable
-pkg/history: ShredFailure is not reachable
 pkg/history: ShredState is not reachable
 pkg/history: ShredTarget is not reachable
 pkg/history: Tombstone is not reachable

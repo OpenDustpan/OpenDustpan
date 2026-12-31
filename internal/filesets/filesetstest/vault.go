@@ -72,7 +72,7 @@ func redactionOf(rec filesets.Record, blobs []blob.Key) history.Redaction {
 	return history.Redaction{
 		At: redactedAt(), Item: rec.Ref.Item(), ID: history.NewRedactionID(),
 		By: history.Actor{Subject: uploader, TokenID: "tok-1", JobID: ""}, Reason: "a password in a file",
-		Cause: history.CauseRequest, ItemKey: rec.ItemKey, AuditHash: "", Blobs: blobs, Targets: nil,
+		Cause: history.CauseRequest, ItemKey: rec.ItemKey, AuditHash: "", Blobs: blobs, KeyBlobs: nil, Targets: nil,
 	}
 }
 

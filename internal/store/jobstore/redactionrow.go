@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/historyshredsvc"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -36,6 +37,7 @@ type RedactionRow struct {
 	ItemKeyID    string
 	AuditHash    string
 	BlobKeys     string
+	KeyBlobs     string
 	RedactedAtMs int64
 }
 
@@ -47,7 +49,11 @@ type RedactionTargetRow struct {
 	DoneAtMs    int64
 	Attempts    int64
 	LastTryAtMs int64
-	LastError   string
+	NextTryAtMs int64
+	Reason      string
+	Failures    int64
+	ErasedCount int64
+	TryID       string
 }
 
 // CheckNewRedaction checks a record, the names of its backup targets and the
@@ -77,7 +83,7 @@ func CheckNewRedaction(r history.Redaction, targets []string, fence namespace.Fe
 		}
 	}
 
-	for _, key := range r.Blobs {
+	for _, key := range slices.Concat(r.Blobs, r.KeyBlobs) {
 		if _, err := blob.ParseKey(string(key)); err != nil {
 			return fmt.Errorf("append redaction: %w: %w", history.ErrInvalidRedaction, err)
 		}
@@ -112,23 +118,16 @@ func CheckRedactionPage(limit int) error {
 }
 
 // PendingTargets returns the shred targets of a new record: LiveTarget, then
-// each name in targets, all pending.
-func PendingTargets(targets []string) []history.ShredTarget {
+// each name in targets. All are pending, and their next try is due at the time at.
+func PendingTargets(targets []string, at time.Time) []history.ShredTarget {
 	out := make([]history.ShredTarget, 0, len(targets)+1)
-	out = append(out, pendingTarget(history.LiveTarget))
+	out = append(out, historyshredsvc.PendingTarget(history.LiveTarget, at))
 
 	for _, name := range targets {
-		out = append(out, pendingTarget(name))
+		out = append(out, historyshredsvc.PendingTarget(name, at))
 	}
 
 	return out
-}
-
-func pendingTarget(name string) history.ShredTarget {
-	return history.ShredTarget{
-		DoneAt: time.Time{}, LastTryAt: time.Time{}, Target: name, State: history.ShredPending,
-		LastError: "", Attempts: 0,
-	}
 }
 
 // TargetKind returns the column kind of a shred target: "live" or "backup".
@@ -140,16 +139,53 @@ func TargetKind(name string) string {
 	return "backup"
 }
 
-// ToRedactionRow converts r to its row.
-func ToRedactionRow(r history.Redaction) (RedactionRow, error) {
-	keys := make([]string, 0, len(r.Blobs))
-	for _, key := range r.Blobs {
-		keys = append(keys, string(key))
+// encodeKeys returns keys as a JSON array of strings, "[]" for none.
+func encodeKeys(keys []blob.Key) (string, error) {
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, string(key))
 	}
 
-	raw, err := json.Marshal(keys)
+	raw, err := json.Marshal(out)
 	if err != nil {
-		return RedactionRow{}, fmt.Errorf("encode blob keys: %w", err)
+		return "", fmt.Errorf("encode blob keys: %w", err)
+	}
+
+	return string(raw), nil
+}
+
+// decodeKeys reads a JSON array of blob keys of the redaction id. It refuses a
+// key that is not valid: the database of another version is untrusted.
+func decodeKeys(id, raw string) ([]blob.Key, error) {
+	var keys []string
+	if err := json.Unmarshal([]byte(raw), &keys); err != nil {
+		return nil, fmt.Errorf("decode blob keys of redaction %s: %w", id, err)
+	}
+
+	var out []blob.Key
+
+	for _, k := range keys {
+		key, err := blob.ParseKey(k)
+		if err != nil {
+			return nil, fmt.Errorf("decode blob keys of redaction %s: %w", id, err)
+		}
+
+		out = append(out, key)
+	}
+
+	return out, nil
+}
+
+// ToRedactionRow converts r to its row.
+func ToRedactionRow(r history.Redaction) (RedactionRow, error) {
+	blobs, err := encodeKeys(r.Blobs)
+	if err != nil {
+		return RedactionRow{}, err
+	}
+
+	keyBlobs, err := encodeKeys(r.KeyBlobs)
+	if err != nil {
+		return RedactionRow{}, err
 	}
 
 	return RedactionRow{
@@ -166,7 +202,8 @@ func ToRedactionRow(r history.Redaction) (RedactionRow, error) {
 		ActorJobID:   r.By.JobID,
 		ItemKeyID:    string(r.ItemKey),
 		AuditHash:    r.AuditHash,
-		BlobKeys:     string(raw),
+		BlobKeys:     blobs,
+		KeyBlobs:     keyBlobs,
 		RedactedAtMs: r.At.UnixMilli(),
 	}, nil
 }
@@ -175,20 +212,14 @@ func ToRedactionRow(r history.Redaction) (RedactionRow, error) {
 // row that holds a blob key that is not valid: the database of another version
 // is untrusted.
 func FromRedactionRow(row RedactionRow, targets []history.ShredTarget) (history.Redaction, error) {
-	var keys []string
-	if err := json.Unmarshal([]byte(row.BlobKeys), &keys); err != nil {
-		return history.Redaction{}, fmt.Errorf("decode blob keys of redaction %s: %w", row.ID, err)
+	blobs, err := decodeKeys(row.ID, row.BlobKeys)
+	if err != nil {
+		return history.Redaction{}, err
 	}
 
-	var blobs []blob.Key
-
-	for _, k := range keys {
-		key, err := blob.ParseKey(k)
-		if err != nil {
-			return history.Redaction{}, fmt.Errorf("decode blob keys of redaction %s: %w", row.ID, err)
-		}
-
-		blobs = append(blobs, key)
+	keyBlobs, err := decodeKeys(row.ID, row.KeyBlobs)
+	if err != nil {
+		return history.Redaction{}, err
 	}
 
 	return history.Redaction{
@@ -205,11 +236,14 @@ func FromRedactionRow(row RedactionRow, targets []history.ShredTarget) (history.
 		ItemKey:   secret.ItemKeyID(row.ItemKeyID),
 		AuditHash: row.AuditHash,
 		Blobs:     blobs,
+		KeyBlobs:  keyBlobs,
 		Targets:   targets,
 	}, nil
 }
 
-// FromRedactionTargetRow converts a row to a shred target.
+// FromRedactionTargetRow converts a row to a shred target. It refuses a state
+// and a reason that this version does not know, a number that no store writes,
+// and fields that contradict the state.
 func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error) {
 	state := history.ShredState(row.State)
 	if state != history.ShredPending && state != history.ShredDone {
@@ -217,18 +251,98 @@ func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error)
 			history.ErrInvalidRedaction, row.State)
 	}
 
-	out := pendingTarget(row.Ref)
+	reason := historyshredsvc.Reason(row.Reason)
+	if reason != "" && !reason.Valid() {
+		return history.ShredTarget{}, fmt.Errorf("%w: decode shred target: unknown reason",
+			history.ErrInvalidRedaction)
+	}
+
+	if err := checkShredCounts(row); err != nil {
+		return history.ShredTarget{}, err
+	}
+
+	if err := checkShredStateFields(row, state, reason); err != nil {
+		return history.ShredTarget{}, err
+	}
+
+	// A pending target with a zero next try is due at once: a requeue writes
+	// it that way. A pending target with a reason always has a next try.
+	out := historyshredsvc.PendingTarget(row.Ref, timeOfMillis(row.NextTryAtMs))
 	out.State = state
+	out.Reason = string(reason)
 	out.Attempts = int(row.Attempts)
-	out.LastError = row.LastError
-
-	if row.DoneAtMs != 0 {
-		out.DoneAt = time.UnixMilli(row.DoneAtMs).UTC()
-	}
-
-	if row.LastTryAtMs != 0 {
-		out.LastTryAt = time.UnixMilli(row.LastTryAtMs).UTC()
-	}
+	out.Failures = int(row.Failures)
+	out.Erased = int(row.ErasedCount)
+	out.TryID = row.TryID
+	out.DoneAt = timeOfMillis(row.DoneAtMs)
+	out.LastTryAt = timeOfMillis(row.LastTryAtMs)
 
 	return out, nil
+}
+
+// checkShredCounts refuses a negative count in a row of another version.
+//
+// Defense in depth: the database checks the columns too. This check stays so
+// that a row of another version cannot give a negative position in the list of
+// the blobs or a negative pause.
+func checkShredCounts(row RedactionTargetRow) error {
+	if row.Failures < 0 || row.ErasedCount < 0 || row.Attempts < 0 {
+		return fmt.Errorf("%w: decode shred target: a count is out of range", history.ErrInvalidRedaction)
+	}
+
+	return nil
+}
+
+// checkShredStateFields refuses fields that contradict the state.
+func checkShredStateFields(row RedactionTargetRow, state history.ShredState, reason historyshredsvc.Reason) error {
+	if state == history.ShredPending {
+		if row.DoneAtMs != 0 {
+			return fmt.Errorf("%w: decode shred target: pending with a done time", history.ErrInvalidRedaction)
+		}
+
+		if reason != "" && row.NextTryAtMs == 0 {
+			return fmt.Errorf("%w: decode shred target: pending with a reason and no next try",
+				history.ErrInvalidRedaction)
+		}
+
+		return nil
+	}
+
+	if row.DoneAtMs <= 0 {
+		return fmt.Errorf("%w: decode shred target: done without a time", history.ErrInvalidRedaction)
+	}
+
+	if row.NextTryAtMs != 0 || reason != "" || row.Failures != 0 || row.TryID != "" {
+		return fmt.Errorf("%w: decode shred target: done with pending fields", history.ErrInvalidRedaction)
+	}
+
+	return nil
+}
+
+// ToRedactionTargetRow converts the target at the position ordinal to its row.
+func ToRedactionTargetRow(ordinal int64, t history.ShredTarget) RedactionTargetRow {
+	return RedactionTargetRow{
+		Ordinal: ordinal, Ref: t.Target, State: string(t.State), DoneAtMs: millisOf(t.DoneAt),
+		Attempts: int64(t.Attempts), LastTryAtMs: millisOf(t.LastTryAt), NextTryAtMs: millisOf(t.NextTryAt),
+		Reason: t.Reason, Failures: int64(t.Failures), ErasedCount: int64(t.Erased),
+		TryID: t.TryID,
+	}
+}
+
+// timeOfMillis returns the time of a column, and the zero time for 0.
+func timeOfMillis(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
+	}
+
+	return time.UnixMilli(ms).UTC()
+}
+
+// millisOf returns the column of a time, and 0 for the zero time.
+func millisOf(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+
+	return t.UnixMilli()
 }
