@@ -62,7 +62,7 @@ Where the path still costs the person time or surprises them:
 
 ## ADR check
 
-- ADR 330 decision 5 and ADR 353 require proxy-only exports. ADR 451 gives no proxy authority for `outputs/opendustpan`. Keep that source unavailable even through imports, pending RFC 150 (#5929). No new output permission.
+- ADR 330 decision 5 and ADR 353 require proxy-only exports. ADR 484 (owner) changes ADR 451 decision 1 and extends decisions 2 to 4. Use the live proxy claim for `outputs/opendustpan` inside one namespace. Recheck each open under ADR 203 decision 4 and ADR 273 decision 5 as amended by ADRs 451 and 484. Share only the source version pin with the launcher. Keep the route disabled until the consumer and tests in section 5 exist and pass.
 
 
 - **ADR 330** (owner). Current rule: this ADR, with ADR 353 and ADR 430.

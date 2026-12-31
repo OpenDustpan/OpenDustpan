@@ -6317,6 +6317,7 @@ func pkg/session/sessiontest.RunNoSessionAtRest(t *testing.T, _ func(t *testing.
 func pkg/session/sessiontest.RunPasswordMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.PasswordFixture)
 func pkg/session/sessiontest.RunPrincipalStateStore(t *testing.T, newStore pkg/session/sessiontest.StateFactory)
 func pkg/session/sessiontest.RunProofVerifier(t *testing.T, _ func(t *testing.T) pkg/session.ProofVerifier)
+func pkg/session/sessiontest.RunProviderAuditRollback(t *testing.T, s pkg/session/sessiontest.Store, breakAppends func() error)
 func pkg/session/sessiontest.RunRedirectMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.RedirectFixture)
 func pkg/session/sessiontest.RunRequestMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.RequestFixture)
 func pkg/session/sessiontest.RunTicketStore(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.TicketStoreHarness)

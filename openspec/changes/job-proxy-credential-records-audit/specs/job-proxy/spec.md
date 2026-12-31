@@ -130,3 +130,17 @@ references only.
 #### Scenario: An attached profile supplies the credential
 - **WHEN** a live proxy session of the authorized job requests an allowed service
 - **THEN** the proxy injects the credential, the tool gets a placeholder and no value reaches the launcher, logs, records or audit
+
+### Requirement: Both consumers use the same state version
+
+For profile output reads inside one namespace the server SHALL derive the
+job and namespace from the live session claim and authorize each open.
+It SHALL pin the first state version per job attempt and source.
+
+#### Scenario: Both sessions read one source
+- **WHEN** the launcher and proxy open profiles for the same attempt and source, even concurrently
+- **THEN** each gets only its own exports from the same state version and each read has a separate audit entry with consumer and version
+
+#### Scenario: The pinned version becomes inaccessible
+- **WHEN** the second open cannot read that version under current rules
+- **THEN** the server refuses the open, releases no value and requests a new attempt
