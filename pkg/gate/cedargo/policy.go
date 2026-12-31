@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -238,6 +237,10 @@ func buildLimit(ts *typedSchema, p *gate.Policy) (*xast.Policy, error) {
 		return nil, fmt.Errorf("%w: an access limit has the effect forbid", errPolicy)
 	}
 
+	if err := checkWholeContext(policies[0]); err != nil {
+		return nil, err
+	}
+
 	return policies[0], nil
 }
 
@@ -288,12 +291,12 @@ func forEachNode(p *xast.Policy, fn func(xast.IsNode)) {
 }
 
 // checkReads refuses the has operator, and a read of a field of a group
-// with the flag available that does not read the flag. It checks each
-// clause on its own: a clause that reads a field of such a group reads the
-// flag of the group itself, and the flag in the other clause does not count.
+// with the flag available that the flag does not guard on the evaluated
+// branch. It checks each clause on its own: a flag in the other clause does
+// not guard a read.
 func checkReads(p *xast.Policy) error {
 	for _, c := range p.Conditions {
-		if err := checkClauseReads(xast.NewNode(c.Body)); err != nil {
+		if err := checkClauseReads(c.Body); err != nil {
 			return err
 		}
 
@@ -305,13 +308,9 @@ func checkReads(p *xast.Policy) error {
 	return nil
 }
 
-// checkWholeContext refuses a gate that uses context and does not name a fact or a
-// group of it at the same place. A gate that puts the whole context in an if, a
-// record, a set or a comparison can read a fact in a form that checkReads does not
-// see. The gate then reads an unknown count as 0.
-//
-// An access limit does not need this rule: its schema has no group with the flag
-// available and no path set.
+// checkWholeContext requires gates and access limits to name a fact or group
+// directly after context. A record, set, comparison or conditional can hide
+// reads from the checks of individual fields.
 func checkWholeContext(p *xast.Policy) error {
 	contexts, named := 0, 0
 
@@ -328,37 +327,25 @@ func checkWholeContext(p *xast.Policy) error {
 	// Each named fact holds one context, so a greater count is a context with no name.
 	if contexts > named {
 		return fmt.Errorf(
-			"%w: write the name of a fact directly after context, for example context.plan.available", errPolicy,
+			"%w: name one fact or group directly after context, for example context.principal", errPolicy,
 		)
 	}
 
 	return nil
 }
 
-// checkClauseReads applies the rules of checkReads to one clause.
-func checkClauseReads(body xast.Node) error {
-	var (
-		hasUsed bool
-		whole   = map[gate.Group]int{}
-		fields  = map[gate.Group][]string{}
-	)
+// checkClauseReads applies the rules of checkReads to one clause. It refuses
+// has on an attribute of the schema, and it requires the flag available of a
+// group to guard each read of another field of that group on the branch that
+// evaluates the read. The guard follows short-circuit and, or, if and not. A
+// flag in another branch or in another clause does not count. So an
+// unavailable value cannot make a negative membership test pass.
+func checkClauseReads(body xast.IsNode) error {
+	var hasUsed bool
 
-	xast.Inspect(body, func(n xast.IsNode) bool {
+	xast.Inspect(xast.NewNode(body), func(n xast.IsNode) bool {
 		if _, ok := n.(xast.NodeTypeHas); ok {
 			hasUsed = true
-
-			return true
-		}
-
-		acc, ok := n.(xast.NodeTypeAccess)
-		if !ok {
-			return true
-		}
-
-		if g, ok := contextGroup(acc); ok {
-			whole[g]++
-		} else if g, ok := contextGroup(acc.Arg); ok {
-			fields[g] = append(fields[g], string(acc.Value))
 		}
 
 		return true
@@ -371,24 +358,279 @@ func checkClauseReads(body xast.Node) error {
 		)
 	}
 
-	for g, n := range whole {
-		if !g.HasAvailable() {
-			continue
-		}
-
-		reads := fields[g]
-		flagged := slices.Contains(reads, "available")
-		other := slices.DeleteFunc(slices.Clone(reads), func(f string) bool { return f == "available" })
-
-		if (len(other) > 0 || n > len(reads)) && !flagged {
-			return fmt.Errorf(
-				"%w: each clause that reads context.%s must read context.%s.available",
-				errPolicy, g, g,
-			)
-		}
+	if g, ok := unguardedGroup(body); ok {
+		return fmt.Errorf(
+			"%w: each clause that reads context.%s must guard the read with context.%s.available "+
+				"on the branch that evaluates it",
+			errPolicy, g, g,
+		)
 	}
 
 	return nil
+}
+
+// unguardedGroup returns the first group with a flag that this clause reads
+// without its flag on the evaluated branch.
+func unguardedGroup(body xast.IsNode) (gate.Group, bool) {
+	var bad gate.Group
+
+	walkClause(body, nil, func(n xast.IsNode, path []guard) {
+		if bad != "" {
+			return
+		}
+
+		if g, ok := unguardedRead(n, path); ok {
+			bad = g
+		}
+	})
+
+	return bad, bad != ""
+}
+
+// unguardedRead returns the group g when n reads g without its flag on path.
+func unguardedRead(n xast.IsNode, path []guard) (gate.Group, bool) {
+	acc, isAccess := n.(xast.NodeTypeAccess)
+	if !isAccess {
+		return "", false
+	}
+
+	// context.g is the whole group. context.g.field reads one field of it.
+	if g, isGroup := contextGroup(acc); isGroup {
+		return g, g.HasAvailable() && !guardedBy(path, g)
+	}
+
+	g, isGroup := contextGroup(acc.Arg)
+	if !isGroup || !g.HasAvailable() || string(acc.Value) == flagAvailable {
+		return "", false
+	}
+
+	return g, !guardedBy(path, g)
+}
+
+// guard is one truth value that a short-circuit, if or negation branch needs
+// for the node inside it to be evaluated.
+type guard struct {
+	node xast.IsNode
+	want bool
+}
+
+// walkClause visits every node of one clause with the branch guards that hold
+// when the node is evaluated. A node that a && reaches is evaluated only when
+// the left side is true; a node that a || reaches only when the left side is
+// false; each branch of an if only when its condition has its value. A not
+// changes the result of the expression, not whether its inside is evaluated.
+func walkClause(n xast.IsNode, path []guard, visit func(xast.IsNode, []guard)) {
+	if n == nil {
+		return
+	}
+
+	visit(n, path)
+
+	switch v := n.(type) {
+	case xast.NodeTypeIfThenElse:
+		walkClause(v.If, path, visit)
+		walkClause(v.Then, withGuard(path, v.If, true), visit)
+		walkClause(v.Else, withGuard(path, v.If, false), visit)
+	case xast.NodeTypeAnd:
+		walkClause(v.Left, path, visit)
+		walkClause(v.Right, withGuard(path, v.Left, true), visit)
+	case xast.NodeTypeOr:
+		walkClause(v.Left, path, visit)
+		walkClause(v.Right, withGuard(path, v.Left, false), visit)
+	case xast.NodeTypeNot:
+		walkClause(v.Arg, path, visit)
+	case xast.NodeTypeAccess:
+		// A direct field access of a group is checked above. Its base
+		// context.g is not a separate read.
+		if _, ok := contextGroup(v.Arg); ok {
+			return
+		}
+
+		walkClause(v.Arg, path, visit)
+	default:
+		for _, child := range directChildren(n) {
+			walkClause(child, path, visit)
+		}
+	}
+}
+
+// withGuard returns a copy of path with one more guard.
+func withGuard(path []guard, node xast.IsNode, want bool) []guard {
+	out := make([]guard, len(path)+1)
+	copy(out, path)
+	out[len(path)] = guard{node: node, want: want}
+
+	return out
+}
+
+// directChildren returns the direct child nodes of n.
+func directChildren(n xast.IsNode) []xast.IsNode {
+	var out []xast.IsNode
+
+	first := true
+
+	xast.Inspect(xast.NewNode(n), func(child xast.IsNode) bool {
+		if first {
+			first = false
+
+			return true
+		}
+
+		out = append(out, child)
+
+		return false
+	})
+
+	return out
+}
+
+// guardedBy reports whether path requires g.available to be true on every way
+// that reaches the read. Under the assumption g.available is false, a guard
+// that is forced to the opposite of the value its branch needs can never hold,
+// so that path does not reach the read.
+func guardedBy(path []guard, g gate.Group) bool {
+	for _, guard := range path {
+		got := evalWhenUnavailable(guard.node, g)
+		if guard.want && got == triFalse || !guard.want && got == triTrue {
+			return true
+		}
+	}
+
+	return false
+}
+
+// tri is the value of a boolean expression when g.available is false: true,
+// false or unknown for a value of another fact.
+type tri int
+
+const (
+	triFalse tri = iota
+	triTrue
+	triUnknown
+)
+
+func (t tri) not() tri {
+	if t == triFalse {
+		return triTrue
+	}
+
+	if t == triTrue {
+		return triFalse
+	}
+
+	return triUnknown
+}
+
+func (t tri) and(other tri) tri {
+	if t == triFalse || other == triFalse {
+		return triFalse
+	}
+
+	if t == triTrue && other == triTrue {
+		return triTrue
+	}
+
+	return triUnknown
+}
+
+func (t tri) or(other tri) tri {
+	if t == triTrue || other == triTrue {
+		return triTrue
+	}
+
+	if t == triFalse && other == triFalse {
+		return triFalse
+	}
+
+	return triUnknown
+}
+
+// evalWhenUnavailable evaluates n when g.available is false and every other
+// fact is unknown. It returns triUnknown when the value depends on another
+// fact.
+func evalWhenUnavailable(n xast.IsNode, g gate.Group) tri {
+	if value, ok := n.(xast.NodeValue); ok {
+		return boolValue(value.Value)
+	}
+
+	if not, ok := n.(xast.NodeTypeNot); ok {
+		return evalWhenUnavailable(not.Arg, g).not()
+	}
+
+	if and, ok := n.(xast.NodeTypeAnd); ok {
+		return evalWhenUnavailable(and.Left, g).and(evalWhenUnavailable(and.Right, g))
+	}
+
+	if or, ok := n.(xast.NodeTypeOr); ok {
+		return evalWhenUnavailable(or.Left, g).or(evalWhenUnavailable(or.Right, g))
+	}
+
+	if branch, ok := n.(xast.NodeTypeIfThenElse); ok {
+		return evalIfUnavailable(branch, g)
+	}
+
+	if eq, ok := n.(xast.NodeTypeEquals); ok {
+		return evalEquals(eq.Left, eq.Right, g)
+	}
+
+	if ne, ok := n.(xast.NodeTypeNotEquals); ok {
+		return evalEquals(ne.Left, ne.Right, g).not()
+	}
+
+	if acc, ok := n.(xast.NodeTypeAccess); ok {
+		if group, ok := contextGroup(acc.Arg); ok && group == g && string(acc.Value) == flagAvailable {
+			return triFalse
+		}
+	}
+
+	return triUnknown
+}
+
+// boolValue returns the tri value of a Cedar value when it is a boolean.
+func boolValue(v types.Value) tri {
+	switch v {
+	case types.Value(types.True):
+		return triTrue
+	case types.Value(types.False):
+		return triFalse
+	default:
+		return triUnknown
+	}
+}
+
+// evalIfUnavailable evaluates an if when g.available is false.
+func evalIfUnavailable(branch xast.NodeTypeIfThenElse, g gate.Group) tri {
+	cond := evalWhenUnavailable(branch.If, g)
+
+	switch cond {
+	case triTrue:
+		return evalWhenUnavailable(branch.Then, g)
+	case triFalse:
+		return evalWhenUnavailable(branch.Else, g)
+	case triUnknown:
+		then, other := evalWhenUnavailable(branch.Then, g), evalWhenUnavailable(branch.Else, g)
+		if then == other {
+			return then
+		}
+
+		return triUnknown
+	default:
+		return triUnknown
+	}
+}
+
+// evalEquals evaluates left == right.
+func evalEquals(left, right xast.IsNode, g gate.Group) tri {
+	l, r := evalWhenUnavailable(left, g), evalWhenUnavailable(right, g)
+	if l == triUnknown || r == triUnknown {
+		return triUnknown
+	}
+
+	if l == r {
+		return triTrue
+	}
+
+	return triFalse
 }
 
 // checkPathSetReads refuses a clause that uses touches or only as a whole

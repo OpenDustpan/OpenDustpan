@@ -129,7 +129,7 @@ func TestPathFactsReachTheGate(t *testing.T) {
 	acme := gate.NamespaceScope("acme")
 	sets := []gate.PathSet{pathSet(acme, "network", "modules/net/**"), pathSet(acme, "docs", "docs/**")}
 	schema := gate.Schema{
-		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 		PathSets: []gate.ID{"network", "docs"},
 	}
 
@@ -138,7 +138,12 @@ func TestPathFactsReachTheGate(t *testing.T) {
 	notDocs := planGate("true", `context.paths.available && context.paths.only["docs"]`)
 	notDocs.ID = "not-docs"
 
-	set := gate.PolicySet{Schema: schema, Policies: []gate.Policy{plannedPolicy(review), plannedPolicy(notDocs)}}
+	docsFile := planGate(`context.paths.available && context.paths.changed.contains("docs/a.md")`, "")
+	docsFile.ID = "docs-file"
+	set := gate.PolicySet{
+		Schema:   schema,
+		Policies: []gate.Policy{plannedPolicy(review), plannedPolicy(notDocs), plannedPolicy(docsFile)},
+	}
 
 	for name, tt := range map[string]struct {
 		paths     []string
@@ -146,8 +151,8 @@ func TestPathFactsReachTheGate(t *testing.T) {
 		want      []string
 	}{
 		"network file":     {[]string{"modules/net/main.tf"}, false, []string{"network-review", "not-docs"}},
-		"docs only":        {[]string{"docs/a.md"}, false, nil},
-		"docs and network": {[]string{"docs/a.md", "modules/net/main.tf"}, false, []string{"network-review", "not-docs"}},
+		"docs only":        {[]string{"docs/a.md"}, false, []string{"docs-file"}},
+		"docs and network": {[]string{"docs/a.md", "modules/net/main.tf"}, false, []string{"docs-file", "network-review", "not-docs"}},
 		"truncated list":   {[]string{"docs/a.md"}, true, []string{"network-review", "not-docs"}},
 		"missing list":     {nil, true, []string{"network-review", "not-docs"}},
 	} {
