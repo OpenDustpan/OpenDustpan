@@ -351,6 +351,38 @@ namespace").
 
 The check takes no `Idempotency-Key`. A retry is safe.
 
+### A person cannot change the repository of a workspace
+
+A person can manage one stack or workspace and have no right on the Git host
+connections. When that person sets another repository in the settings, the
+answer is 403 with the code `access.denied`:
+
+```text
+forbidden: you need the action namespace:use-git-host-connection on this namespace for the field codeLocation.repository: ask a person with the action namespace:manage-access on the namespace, for example an administrator, to grant it to you
+```
+
+The connection of the namespace decides which repositories the server can read,
+and the write-back uses the branch. So a change of the repository, the
+connection or only the branch needs the right to use a connection, also when
+the settings name no connection and when the namespace has none yet. A reset of
+the settings that clears a connection, a repository or a branch needs the right
+too. A change of only the directory or the runner pool needs no such right, and
+a reset of settings that name none of the three fields needs no such right. The
+answer names the field that needs the action and no connection that the request
+names.
+
+Do one of these steps:
+
+- An administrator of the namespace makes the change. The person can then
+  change the directory without the action. A request with an `Idempotency-Key`
+  still needs the action when its body has a repository, a connection or a
+  branch.
+- An administrator gives the person a role on the namespace that has
+  `namespace:use-git-host-connection`. The built-in role `maintainer` has it,
+  with the other actions of that role on the whole namespace. To give only this
+  action, an administrator of the installation first makes a role with it. See
+  [Roles and grants](roles-and-grants.md).
+
 ## Safety rules
 
 - No answer holds a private key, an event secret or a token.

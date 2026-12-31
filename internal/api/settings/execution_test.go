@@ -240,6 +240,7 @@ func TestSettingsSourceActionsDeniedAudit(t *testing.T) {
 					preMergeApply:        false,
 					collection:           nil,
 					withoutCollections:   false,
+					withoutConnections:   false,
 					serviceAuthorizer:    allowAll{},
 				}, fullAccess()...)
 				rec := w.send(t, route, func() { route.authz.revoke(check) })
@@ -251,6 +252,7 @@ func TestSettingsSourceActionsDeniedAudit(t *testing.T) {
 					preMergeApply:        false,
 					collection:           nil,
 					withoutCollections:   false,
+					withoutConnections:   false,
 					serviceAuthorizer:    inner,
 				}, fullAccess()...)
 				rec = w.send(t, service, func() { inner.revoke(check) })

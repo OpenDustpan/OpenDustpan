@@ -386,6 +386,7 @@ func TestKeyOnAServerWithNoReplayRecordsIsRefused(t *testing.T) {
 			preMergeApply:        false,
 			collection:           nil,
 			withoutCollections:   false,
+			withoutConnections:   false,
 		},
 		fullAccess()...,
 	)
