@@ -694,8 +694,14 @@ func checkServerDeniedTargets(t *testing.T, e *env) {
 func checkServerTunnelClose(t *testing.T, e *env) {
 	t.Helper()
 
-	if err := e.p.Close(); !errors.Is(err, proxy.ErrRecordsLost) ||
-		!strings.Contains(err.Error(), "confirm: 3") {
+	err := e.p.Close()
+	if err == nil {
+		t.Fatal("Close = nil, want an error")
+		return
+	}
+
+	text := err.Error()
+	if !errors.Is(err, proxy.ErrRecordsLost) || !strings.Contains(text, "confirm: 3") {
 		t.Errorf("Close = %v, want %v with the count 3", err, proxy.ErrRecordsLost)
 	}
 }
