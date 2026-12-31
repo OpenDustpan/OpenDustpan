@@ -49,7 +49,10 @@ window after release. Never extend the lease or give state write access.
 Within the window an identical retry returns the original receipt status.
 Different bytes conflict. Mark the first receipt late if the lease ended
 or a person already released the hold. A late file serves only as evidence.
-Record the origin, time and outcome of each request without file content.
+A file received before the lease ends is timely: a person may store it once
+the job ends. A file received after the lease ends is late: no person can
+store it, even though the server accepted it in the late window. Record the
+origin, time and outcome of each request without file content.
 
 ### Hold and release
 

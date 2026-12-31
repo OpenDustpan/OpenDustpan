@@ -22,6 +22,7 @@ it without the action of a person.
 #### Scenario: Lost claim
 - **WHEN** the claim ended before the upload and the late window is open
 - **THEN** the server takes the file from the session of that claim only
+- **AND** the file is late evidence: a person can read it but cannot store it
 
 #### Scenario: Link in place of the file
 - **WHEN** `errored.tfstate` is a link, a pipe, a directory or a file of another user
@@ -106,6 +107,11 @@ overlaps that claim. The job SHALL keep its recorded result. The server SHALL se
 - **THEN** the outcome is unknown and the file remains evidence only
 - **AND** the server refuses a store with 409 even if the original whole-workspace hold remains active
 
+#### Scenario: Store and release race
+- **WHEN** a store and a release run at the same time on one whole-workspace hold
+- **THEN** they serialize in the store transaction
+- **AND** a release that commits first makes the store answer 409, while a store that commits first writes the version and the release still ends the hold
+
 #### Scenario: Automatic apply after a lost state
 - **WHEN** a schedule or a merge starts an apply of that workspace
 - **THEN** the server refuses it with a text that names the first job
@@ -138,6 +144,7 @@ audit success and denial and require a new lineage for whole-workspace release.
 #### Scenario: Release after reconciliation
 - **WHEN** the operator verifies real resources even without a file and meets all release conditions
 - **THEN** the server releases the whole workspace with a new lineage and records the file disposition
+- **AND** when no file exists, the release reason records the reconciliation; no store action exists
 
 #### Scenario: Missing right
 - **WHEN** the caller has only `unit:manage` or uses a job token
