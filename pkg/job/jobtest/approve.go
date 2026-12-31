@@ -3,9 +3,11 @@ package jobtest
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -23,6 +25,7 @@ func approveCases() []suiteCase {
 			testApprovalSeveralGates,
 		},
 		{"approval: a named machine keeps its marks, and another machine is refused", testMachineApproval},
+		{"approval: a failed audit append rolls back a machine verdict", testMachineAuditRollback},
 		{"approval: a machine never approves its own job", testMachineStarter},
 		{"approval: a disabled machine approves nothing", testDisabledMachineApproval},
 		{"approval: unit owners keep the scope of the default after a reload", testApprovalOwnerScope},
@@ -487,6 +490,59 @@ func testMachineApproval(t *testing.T, h Harness) {
 	ap := got.Phases[1].Approvals[0]
 	if !ap.Machine() || ap.MachineID != ids[bot] || ap.Subject != bot {
 		t.Fatalf("stored approval = %+v, want the marks of the machine", ap)
+	}
+}
+
+// testMachineAuditRollback checks the stored job after the audit append
+// fails inside the transaction that recorded a named machine's approval.
+func testMachineAuditRollback(t *testing.T, h Harness) {
+	t.Helper()
+
+	if h.FailAudit == nil {
+		t.Skip("the harness cannot make the audit append fail")
+	}
+
+	const bot = "deploy-bot"
+
+	f := setUp(t, h)
+	id := serviceID(t, h, bot)
+	gates := severalGates()
+	gates[0].Approvals = 1
+	gates[0].MachineIDs = []string{id}
+	j := awaitingApprovalWith(t, h, f, approvalSpec{op: job.OperationApply, key: "", gates: gates})
+
+	c := verdictFor(&j, bot, job.EventApprovalRecorded, gates[0].Name)
+	c.Approval.Credential, c.Approval.MachineID = identity.CredentialAccessToken, id
+
+	before, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
+	if err != nil {
+		t.Fatalf("audit before approval: %v", err)
+	}
+
+	h.FailAudit(t)
+
+	_, err = h.Jobs.Apply(t.Context(), c, f.fence, []audit.Entry{entry(f.unit, job.ActionJobApprove)})
+	if err == nil || !strings.Contains(err.Error(), "forced audit failure") {
+		t.Fatalf("Apply = %v, want the injected audit failure", err)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil {
+		t.Fatalf("read job after failed approval: %v", err)
+	}
+
+	if got.Version != j.Version || got.Current != j.Current || got.State != j.State {
+		t.Fatalf("job = version %d, phase %d, state %s, want %d, %d, %s",
+			got.Version, got.Current, got.State, j.Version, j.Current, j.State)
+	}
+
+	if n := len(got.Phases[got.Current].Approvals); n != 0 {
+		t.Fatalf("stored approvals after failed audit = %d, want none", n)
+	}
+
+	after, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("audit entries after failed approval = %d, %v, want %d", len(after), err, len(before))
 	}
 }
 
