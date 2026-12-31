@@ -4,6 +4,7 @@ Status: accepted · 2026-10-15. The `server:` action names superseded in part by
 
 Changed by:
 
+- ADR 465 changes decision 1: the use of a `login/opendustpan` block is an act-as edge.
 - ADR 142 changes decision 26: the review after use of a break-glass session.
 - ADR 142 extends decision 13: server:review-break-glass is a sensitive
   action.
