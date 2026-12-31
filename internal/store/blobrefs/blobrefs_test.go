@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"syscall"
@@ -572,9 +574,31 @@ func fastestCollect(t *testing.T, n int) time.Duration {
 
 // TestCollectorScales catches a scan of all earlier keys for each chunk by
 // comparing CPU time for two input sizes in the same process.
-//
-//nolint:paralleltest // Process CPU time includes every test in this binary.
 func TestCollectorScales(t *testing.T) {
+	t.Parallel()
+
+	// Process CPU time includes every running test. Run only this test in
+	// a fresh copy of the binary so other tests cannot affect either sample.
+	const child = "BLOBREFS_SCALE_CHILD"
+	if os.Getenv(child) != "1" {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatalf("find test executable: %v", err)
+		}
+
+		cmd := &exec.Cmd{
+			Path: self, Args: []string{self, "-test.v", "-test.run=^" + t.Name() + "$"},
+			Env: append(os.Environ(), child+"=1"),
+		}
+
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" ") {
+			t.Fatalf("isolated collector scale test: %v\n%s", err, out)
+		}
+
+		return
+	}
+
 	small := fastestCollect(t, manyChunks/4)
 	large := fastestCollect(t, manyChunks)
 
