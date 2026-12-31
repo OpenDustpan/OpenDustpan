@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/history/historytest"
+	"opendustpan.org/opendustpan/internal/historyshredsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -262,65 +264,91 @@ func (m *mem) ListRedactions(
 	return out[:min(limit, len(out))], nil
 }
 
-func (m *mem) ListPendingShreds(_ context.Context, after history.RedactionID, limit int) ([]history.Redaction, error) {
+// DueShreds implements historyshredsvc.Log.
+func (m *mem) DueShreds(
+	_ context.Context, target string, now time.Time, limit int,
+) ([]historyshredsvc.Due, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	var out []history.Redaction
+	type due struct {
+		historyshredsvc.Due
+
+		next time.Time
+	}
+
+	var found []due
 
 	for id := range m.redactions {
 		r := m.redactions[id]
-		if id > after && r.Pending() {
-			out = append(out, r)
+		for i := range r.Targets {
+			t := r.Targets[i]
+			if t.Target == target && t.State == history.ShredPending && !t.NextTryAt.After(now) {
+				found = append(found, due{
+					ID: id, Namespace: r.Item.Unit.Namespace, next: t.NextTryAt,
+				})
+			}
 		}
 	}
 
-	slices.SortFunc(out, func(a, b history.Redaction) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(found, func(a, b due) int { return cmp.Or(a.next.Compare(b.next), cmp.Compare(a.ID, b.ID)) })
+
+	out := make([]historyshredsvc.Due, 0, len(found))
+	for i := range found {
+		out = append(out, found[i].Due)
+	}
 
 	return out[:min(limit, len(out))], nil
 }
 
-func (m *mem) FinishShred(
-	_ context.Context,
-	id history.RedactionID,
-	name string,
-	at time.Time,
-	f namespace.Fence,
-) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+// StartShred implements historyshredsvc.Log.
+func (m *mem) StartShred(
+	_ context.Context, s historyshredsvc.Start, e audit.Entry, f namespace.Fence,
+) (historyshredsvc.Try, error) {
+	if err := s.Validate(); err != nil {
+		return historyshredsvc.Try{}, err
+	}
 
-	r, i, err := m.target(id, name, f)
+	var try historyshredsvc.Try
+
+	err := m.changeShred(shredWrite{at: s.At, id: s.ID, target: s.Target, keys: s.KeyBlobs}, e, f,
+		func(t history.ShredTarget) (history.ShredTarget, bool, error) {
+			next, started, err := historyshredsvc.StartTry(t, s.At, s.TryID)
+			try = started
+
+			return next, true, err
+		})
 	if err != nil {
-		return err
+		return historyshredsvc.Try{}, err
 	}
 
-	if r.Targets[i].State != history.ShredDone {
-		r.Targets[i].State = history.ShredDone
-		r.Targets[i].DoneAt = at
-		m.redactions[id] = r
-	}
-
-	return nil
+	return try, nil
 }
 
-func (m *mem) NoteShredFailure(_ context.Context, sf history.ShredFailure, f namespace.Fence) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	r, i, err := m.target(sf.ID, sf.Target, f)
-	if err != nil {
+// FinishShred implements historyshredsvc.Log.
+func (m *mem) FinishShred(
+	_ context.Context, sf historyshredsvc.Finish, e audit.Entry, f namespace.Fence,
+) error {
+	if err := sf.Validate(); err != nil {
 		return err
 	}
 
-	if r.Targets[i].State != history.ShredDone {
-		r.Targets[i].Attempts++
-		r.Targets[i].LastError = sf.Text
-		r.Targets[i].LastTryAt = sf.At
-		m.redactions[sf.ID] = r
+	return m.changeShred(shredWrite{at: sf.At, id: sf.ID, target: sf.Target, keys: nil}, e, f,
+		func(t history.ShredTarget) (history.ShredTarget, bool, error) {
+			return historyshredsvc.FinishTry(t, sf.TryID, sf.At)
+		})
+}
+
+// NoteShredFailure implements historyshredsvc.Log.
+func (m *mem) NoteShredFailure(
+	_ context.Context, sf historyshredsvc.Failure, e audit.Entry, f namespace.Fence,
+) error {
+	if err := sf.Validate(); err != nil {
+		return err
 	}
 
-	return nil
+	return m.changeShred(shredWrite{at: sf.At, id: sf.ID, target: sf.Target, keys: nil}, e, f,
+		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return historyshredsvc.FailTry(t, sf) })
 }
 
 func (m *mem) RequeueShreds(_ context.Context, names []string, f namespace.Fence) error {
@@ -355,8 +383,7 @@ func requeue(targets []history.ShredTarget, names []string) []history.ShredTarge
 
 	for i := range out {
 		if slices.Contains(names, out[i].Target) {
-			out[i].State = history.ShredPending
-			out[i].DoneAt = time.Time{}
+			out[i] = historyshredsvc.Requeue(out[i])
 		}
 	}
 
@@ -381,7 +408,7 @@ func (m *mem) AppendTombstone(
 		return stored, history.ErrPurged
 	}
 
-	tb.Targets = newTargets(targets)
+	tb.Targets = newTargets(targets, tb.At)
 	m.tombstones[tb.ID] = tb
 
 	return tb, nil
@@ -694,7 +721,7 @@ func (m *mem) appendLocked(r history.Redaction, targets []string) (history.Redac
 		return stored, history.ErrRedacted
 	}
 
-	r.Targets = newTargets(targets)
+	r.Targets = newTargets(targets, r.At)
 	m.redactions[r.ID] = r
 
 	return r, nil
@@ -724,18 +751,11 @@ func (m *mem) target(id history.RedactionID, name string, f namespace.Fence) (hi
 
 // newTargets returns a pending shred target for LiveTarget, then one for
 // each name in targets.
-func newTargets(targets []string) []history.ShredTarget {
+func newTargets(targets []string, at time.Time) []history.ShredTarget {
 	out := make([]history.ShredTarget, 0, len(targets)+1)
 
 	for _, name := range slices.Concat([]string{history.LiveTarget}, targets) {
-		out = append(out, history.ShredTarget{
-			DoneAt:    time.Time{},
-			LastTryAt: time.Time{},
-			Target:    name,
-			State:     history.ShredPending,
-			LastError: "",
-			Attempts:  0,
-		})
+		out = append(out, historyshredsvc.PendingTarget(name, at))
 	}
 
 	return out
@@ -790,4 +810,64 @@ func pageTombstones(
 	slices.SortFunc(out, func(a, b history.Tombstone) int { return cmp.Compare(a.ID, b.ID) })
 
 	return out[:min(limit, len(out))]
+}
+
+// shredWrite names the target of one write of a try, its time and the key blobs
+// that it adds to the record.
+type shredWrite struct {
+	keys   []blob.Key
+	at     time.Time
+	id     history.RedactionID
+	target string
+}
+
+// changeShred stores the result of change on one target, and the audit entry e
+// with the time of w when change asks for it.
+func (m *mem) changeShred(
+	w shredWrite, e audit.Entry, f namespace.Fence,
+	change func(history.ShredTarget) (history.ShredTarget, bool, error),
+) error {
+	e.At = w.at
+
+	if err := e.Validate(); err != nil {
+		return err
+	}
+
+	if e.Namespace != f.Namespace {
+		return audit.ErrInvalidEntry
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	r, i, err := m.target(w.id, w.target, f)
+	if err != nil {
+		return err
+	}
+
+	next, audited, err := change(r.Targets[i])
+	if err != nil {
+		return err
+	}
+
+	before := slices.Clone(r.KeyBlobs)
+
+	for _, key := range w.keys {
+		if !slices.Contains(r.KeyBlobs, key) {
+			r.KeyBlobs = append(slices.Clone(r.KeyBlobs), key)
+		}
+	}
+
+	if !slices.Equal(before, r.KeyBlobs) {
+		slices.Sort(r.KeyBlobs)
+	}
+
+	r.Targets[i] = next
+	m.redactions[w.id] = r
+
+	if audited {
+		m.appendEntryLocked(e, f)
+	}
+
+	return nil
 }

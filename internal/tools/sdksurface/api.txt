@@ -7417,15 +7417,14 @@ type pkg/history.ExpirerConfig struct{Redactor pkg/history.Redactor; Housekeepin
 type pkg/history.Gaps struct{}
 type pkg/history.ItemRef struct{Unit pkg/history.Unit; Kind pkg/secret.ItemKind; Item string}
 type pkg/history.LedgerRecord struct{ID pkg/history.RedactionID "json:\"id\""; Cause pkg/history.Cause "json:\"cause\""; Namespace pkg/namespace.Name "json:\"namespace\""; Tool string "json:\"tool\""; UnitID string "json:\"unitID\""; Kind pkg/secret.ItemKind "json:\"kind\""; Item string "json:\"item\""; ItemKey pkg/secret.ItemKeyID "json:\"itemKey\""; AuditHash string "json:\"auditHash\""; Blobs []pkg/blob.Key "json:\"blobs\""; AtMs int64 "json:\"atMs\""}
-type pkg/history.Redaction struct{At time.Time; Item pkg/history.ItemRef; ID pkg/history.RedactionID; By pkg/history.Actor; Reason string; Cause pkg/history.Cause; ItemKey pkg/secret.ItemKeyID; AuditHash string; Blobs []pkg/blob.Key; Targets []pkg/history.ShredTarget}
+type pkg/history.Redaction struct{At time.Time; Item pkg/history.ItemRef; ID pkg/history.RedactionID; By pkg/history.Actor; Reason string; Cause pkg/history.Cause; ItemKey pkg/secret.ItemKeyID; AuditHash string; Blobs []pkg/blob.Key; KeyBlobs []pkg/blob.Key; Targets []pkg/history.ShredTarget}
 type pkg/history.RedactionCursor struct{At time.Time; ID pkg/history.RedactionID}
 type pkg/history.RedactionID string
-type pkg/history.RedactionLog interface{AppendRedaction(ctx context.Context, r pkg/history.Redaction, targets []string, fence pkg/namespace.Fence) (pkg/history.Redaction, error); FinishShred(ctx context.Context, id pkg/history.RedactionID, target string, at time.Time, fence pkg/namespace.Fence) error; GetRedaction(ctx context.Context, ns pkg/namespace.Name, id pkg/history.RedactionID) (pkg/history.Redaction, error); ListPendingShreds(ctx context.Context, after pkg/history.RedactionID, limit int) ([]pkg/history.Redaction, error); ListRedactions(ctx context.Context, unit pkg/history.Unit, after *pkg/history.RedactionCursor, limit int) ([]pkg/history.Redaction, error); NoteShredFailure(ctx context.Context, f pkg/history.ShredFailure, fence pkg/namespace.Fence) error; RedactionOf(ctx context.Context, item pkg/history.ItemRef) (pkg/history.Redaction, error); RequeueShreds(ctx context.Context, names []string, fence pkg/namespace.Fence) error}
+type pkg/history.RedactionLog interface{AppendRedaction(ctx context.Context, r pkg/history.Redaction, targets []string, fence pkg/namespace.Fence) (pkg/history.Redaction, error); GetRedaction(ctx context.Context, ns pkg/namespace.Name, id pkg/history.RedactionID) (pkg/history.Redaction, error); ListRedactions(ctx context.Context, unit pkg/history.Unit, after *pkg/history.RedactionCursor, limit int) ([]pkg/history.Redaction, error); RedactionOf(ctx context.Context, item pkg/history.ItemRef) (pkg/history.Redaction, error)}
 type pkg/history.Redactor interface{Redact(ctx context.Context, r pkg/history.Redaction, targets []string, e pkg/audit.Entry, fence pkg/namespace.Fence) (pkg/history.Redaction, error)}
 type pkg/history.RetentionSettings struct{Plan time.Duration; JobLog time.Duration}
-type pkg/history.ShredFailure struct{At time.Time; ID pkg/history.RedactionID; Target string; Text string}
 type pkg/history.ShredState string
-type pkg/history.ShredTarget struct{DoneAt time.Time; LastTryAt time.Time; Target string; State pkg/history.ShredState; LastError string; Attempts int}
+type pkg/history.ShredTarget struct{DoneAt time.Time; LastTryAt time.Time; NextTryAt time.Time; Target string; State pkg/history.ShredState; LastError string; Reason string; Attempts int; Failures int; Erased int; TryID string}
 type pkg/history.Tombstone struct{At time.Time; Unit pkg/history.Unit; ID pkg/history.TombstoneID; By pkg/history.Actor; AuditHash string; ItemKeys []pkg/secret.ItemKeyID; Prefixes []string; Targets []pkg/history.ShredTarget}
 type pkg/history.TombstoneFailure struct{At time.Time; ID pkg/history.TombstoneID; Target string; Text string}
 type pkg/history.TombstoneID string
@@ -8923,7 +8922,7 @@ type pkg/store/storetest.IssuerPorts struct{Store pkg/profile.IssuerStore}
 type pkg/store/storetest.IssuerSeeder interface{IssuerPorts() pkg/store/storetest.IssuerPorts}
 type pkg/store/storetest.ItemKeyBackupFactory func(t *testing.T, in pkg/store/storetest.ItemKeyBackupInput) *pkg/store/storetest.ItemKeyBackupRig
 type pkg/store/storetest.ItemKeyBackupInput struct{Key pkg/secret.Wrapper; Target pkg/blob.Store}
-type pkg/store/storetest.ItemKeyBackupRig struct{Store interface{pkg/secret.KeyStore; pkg/secret/secrettest.ItemKeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Live pkg/blob.Store}
+type pkg/store/storetest.ItemKeyBackupRig struct{Store interface{pkg/secret.KeyStore; pkg/secret/secrettest.ItemKeyStore; pkg/history.RedactionLog}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Live pkg/blob.Store}
 type pkg/store/storetest.JobBackup struct{Store pkg/store/storetest.JobInventoryStore; Jobs pkg/job.Store; Domain pkg/job/jobtest.Domain; Namespaces pkg/job.NamespaceReader}
 type pkg/store/storetest.JobClaimEndFactory func(t *testing.T) pkg/store/storetest.JobClaimEndWorld
 type pkg/store/storetest.JobClaimEndWorld struct{Claims pkg/workspace.ClaimStore; Jobs pkg/job.Store; Durable pkg/durable.Store; Fence pkg/namespace.Fence; Unit pkg/identity.Object}

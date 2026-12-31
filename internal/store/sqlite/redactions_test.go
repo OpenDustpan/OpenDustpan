@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/history/historytest"
+	"opendustpan.org/opendustpan/internal/historyshredsvc"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -20,7 +21,9 @@ func TestRedactionConformance(t *testing.T) {
 	historytest.RunRedactions(t, func(t *testing.T) historytest.RedactionStore {
 		t.Helper()
 
-		return open(t)
+		s := open(t)
+
+		return &redactionStoreFixture{Store: s, jobs: s.Jobs()}
 	})
 }
 
@@ -79,7 +82,7 @@ func TestRedactionRefusesHostileInput(t *testing.T) {
 		r := history.Redaction{
 			At: at, Item: item, ID: history.NewRedactionID(), By: history.Actor{Subject: "ana", TokenID: "", JobID: ""},
 			Reason: "a password in a plain attribute", Cause: history.CauseRequest, ItemKey: secret.NewItemKeyID(),
-			AuditHash: "", Blobs: tc.blobs, Targets: nil,
+			AuditHash: "", Blobs: tc.blobs, KeyBlobs: nil, Targets: nil,
 		}
 
 		_, err := s.AppendRedaction(t.Context(), r, tc.targets, tc.fence)
@@ -99,27 +102,53 @@ func TestRedactionRefusesHostileInput(t *testing.T) {
 		},
 		ID: history.NewRedactionID(), By: history.Actor{Subject: "ana", TokenID: "", JobID: ""},
 		Reason: "a password in a plain attribute", Cause: history.CauseRequest, ItemKey: secret.NewItemKeyID(),
-		AuditHash: "", Blobs: nil, Targets: nil,
+		AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}, []string{"dir:/backups"}, acme)
 	if err != nil {
 		t.Fatalf("append for the finish case: %v", err)
 	}
 
-	err = s.FinishShred(t.Context(), stored.ID, history.LiveTarget, at.Add(time.Hour), other)
-	if !errors.Is(err, history.ErrRedactionNotFound) {
-		t.Fatalf("finish under another namespace err = %v, want ErrRedactionNotFound", err)
+	for name, shredErr := range foreignShreds(t, s, stored, at.Add(time.Hour), other) {
+		if !errors.Is(shredErr, history.ErrRedactionNotFound) {
+			t.Errorf("%s under another namespace err = %v, want ErrRedactionNotFound", name, shredErr)
+		}
 	}
 
 	got, err := s.GetRedaction(t.Context(), "acme", stored.ID)
-	if err != nil || !got.Pending() {
-		t.Fatalf("the target after a finish under another namespace = %+v, %v, want pending", got, err)
+	if err != nil || len(got.Targets) != 2 || got.Targets[0] != historyshredsvc.PendingTarget(history.LiveTarget, at) {
+		t.Fatalf("the record after a try under another namespace = %+v, %v, want no change", got, err)
 	}
 }
 
-// TestRedactionRefusesBadPagesAndTimes sends a page size outside the limits and
-// a zero time directly to the adapter. A refused write leaves the target
-// pending with no try.
-func TestRedactionRefusesBadPagesAndTimes(t *testing.T) {
+// foreignShreds calls each write of a try on the record r under the fence of
+// another namespace, with a valid entry of that namespace.
+func foreignShreds(
+	t *testing.T, s historyshredsvc.Log, r history.Redaction, at time.Time, other namespace.Fence,
+) map[string]error {
+	t.Helper()
+
+	e := historytest.ShredEntry(r)
+	e.Namespace = other.Namespace
+
+	start := historyshredsvc.Start{At: at, ID: r.ID, Target: history.LiveTarget, KeyBlobs: nil, TryID: ""}
+	_, startErr := s.StartShred(t.Context(), start, e, other)
+
+	finish := historyshredsvc.Finish{At: at, ID: r.ID, Target: history.LiveTarget, TryID: "sht-1"}
+	failure := historyshredsvc.Failure{
+		At: at, NextTry: time.Time{}, ID: r.ID, Target: history.LiveTarget, Reason: historyshredsvc.Unreachable,
+		TryID: "", Erased: 0, Started: false,
+	}
+
+	return map[string]error{
+		"start":   startErr,
+		"finish":  s.FinishShred(t.Context(), finish, e, other),
+		"failure": s.NoteShredFailure(t.Context(), failure, e, other),
+	}
+}
+
+// TestRedactionRefusesBadPages sends a page size outside the limits directly to
+// the adapter. A refused read leaves the target pending with no try.
+func TestRedactionRefusesBadPages(t *testing.T) {
 	t.Parallel()
 
 	s := open(t)
@@ -131,7 +160,7 @@ func TestRedactionRefusesBadPagesAndTimes(t *testing.T) {
 		At: at, Item: history.ItemRef{Unit: unit, Kind: secret.ItemKindState, Item: "sv-1"},
 		ID: history.NewRedactionID(), By: history.Actor{Subject: "ana", TokenID: "", JobID: ""},
 		Reason: "a password in a plain attribute", Cause: history.CauseRequest, ItemKey: secret.NewItemKeyID(),
-		AuditHash: "", Blobs: nil, Targets: nil,
+		AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}, nil, acme)
 	if err != nil {
 		t.Fatalf("append: %v", err)
@@ -143,21 +172,27 @@ func TestRedactionRefusesBadPagesAndTimes(t *testing.T) {
 			t.Errorf("ListRedactions limit %d err = %v, want ErrInvalidRedaction", limit, listErr)
 		}
 
-		_, pendingErr := s.ListPendingShreds(t.Context(), "", limit)
+		_, pendingErr := s.DueShreds(t.Context(), history.LiveTarget, at, limit)
 		if !errors.Is(pendingErr, history.ErrInvalidRedaction) {
-			t.Errorf("ListPendingShreds limit %d err = %v, want ErrInvalidRedaction", limit, pendingErr)
+			t.Errorf("DueShreds limit %d err = %v, want ErrInvalidRedaction", limit, pendingErr)
 		}
 	}
 
-	err = s.FinishShred(t.Context(), stored.ID, history.LiveTarget, time.Time{}, acme)
-	if !errors.Is(err, history.ErrInvalidRedaction) {
-		t.Errorf("FinishShred with a zero time err = %v, want ErrInvalidRedaction", err)
+	// Defense in depth: the adapter checks the time before the transaction,
+	// so a zero time gives the domain error and not a driver or fence error.
+	finish := historyshredsvc.Finish{At: time.Time{}, ID: stored.ID, Target: history.LiveTarget, TryID: "sht-1"}
+	finishErr := s.FinishShred(t.Context(), finish, historytest.ShredEntry(stored), acme)
+	if !errors.Is(finishErr, history.ErrInvalidRedaction) {
+		t.Errorf("FinishShred with a zero time err = %v, want ErrInvalidRedaction", finishErr)
 	}
 
-	err = s.NoteShredFailure(t.Context(),
-		history.ShredFailure{At: time.Time{}, ID: stored.ID, Target: history.LiveTarget, Text: "x"}, acme)
-	if !errors.Is(err, history.ErrInvalidRedaction) {
-		t.Errorf("NoteShredFailure with a zero time err = %v, want ErrInvalidRedaction", err)
+	failure := historyshredsvc.Failure{
+		At: time.Time{}, NextTry: time.Time{}, ID: stored.ID, Target: history.LiveTarget,
+		Reason: historyshredsvc.Unreachable, TryID: "", Erased: 0, Started: false,
+	}
+	failureErr := s.NoteShredFailure(t.Context(), failure, historytest.ShredEntry(stored), acme)
+	if !errors.Is(failureErr, history.ErrInvalidRedaction) {
+		t.Errorf("NoteShredFailure with a zero time err = %v, want ErrInvalidRedaction", failureErr)
 	}
 
 	got, err := s.GetRedaction(t.Context(), "acme", stored.ID)
