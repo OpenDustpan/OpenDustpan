@@ -1,13 +1,14 @@
 ---
 rfc: 150
 title: How the server knows the job when a proxy session opens a profile
-status: draft
+status: accepted
+adr: 484
 created: 2026-12-22
 ---
 
 # RFC 150. How the server knows the job when a proxy session opens a profile
 
-Status: draft. Nobody needs the answer today. The question is here so that the change that needs it finds it.
+Status: accepted. The owner selected option A with one state version per source and job attempt (ADR 484).
 
 ## Problem
 
@@ -61,13 +62,13 @@ open refuses it too.
 ADR 451 stays as it is. The open refuses the block when a proxy session asks for it. The person sees the error at the start of the job proxy and
 not at the save.
 
-## Proposal
+## Original proposal
 
 Option A, when the first user needs it. Until then option C is enough, because no route opens a profile for a
 proxy session. The change that adds this route decides between A and B first, so that option C does not become
 the behavior of a release without a decision.
 
-## Open questions
+## Questions at review
 
 1. Does the owner accept option A for a proxy session?
 2. With option A, must both opens of one job give the same value? If yes, the first open has to fix the ID of
@@ -79,4 +80,8 @@ the behavior of a release without a decision.
 
 ## Outcome
 
-Empty until the RFC is accepted (link the ADR) or dropped (say why).
+On 31 December 2026 the owner accepted option A and answered yes to both questions.
+[ADR 484](../adr/0484-the-job-of-a-profile-open-through-a-proxy-session.md)
+requires each open to pass current checks and use the first state version for that source and attempt.
+If the version is inaccessible, refuse and request a new attempt. The route stays disabled until a real
+consumer and passing tests exist.

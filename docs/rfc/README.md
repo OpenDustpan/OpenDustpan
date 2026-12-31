@@ -194,6 +194,6 @@ both together.
 | [147](0147-profile-entries-api.md) | An entries API to edit one value of a profile | draft |
 | [148](0148-the-job-id-of-a-profile-open.md) | How the server knows the job when a job session opens a profile | accepted (ADR 451) |
 | [149](0149-a-rotation-of-signing-keys-and-the-subscriptions.md) | A rotation of signing keys and the subscriptions | accepted (ADR 444) |
-| [150](0150-the-job-of-a-profile-open-through-a-proxy-session.md) | How the server knows the job when a proxy session opens a profile | draft |
+| [150](0150-the-job-of-a-profile-open-through-a-proxy-session.md) | How the server knows the job when a proxy session opens a profile | accepted (ADR 484) |
 | [152](0152-the-digest-of-an-uploaded-file-set.md) | The digest of an uploaded file set confirms a guess of a small secret | accepted (ADR 475) |
 | [155](0155-the-serial-under-a-whole-workspace-claim.md) | Which serial to store under a whole-workspace claim | accepted (ADR 478) |

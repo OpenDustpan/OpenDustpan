@@ -5208,3 +5208,15 @@ decisions:
   accepted_artifact: "docs/adr/0478-the-serial-under-a-whole-workspace-claim.md"
   evidence:
   - "docs/adr/0478-the-serial-under-a-whole-workspace-claim.md"
+- id: "adr-0484"
+  title: "ADR 484: A proxy session takes the job from its live claim and shares the output version with the launcher"
+  decision: "1. **Identity (owner).** The route verifies the session kind and proof of its key. It derives the consumer `job-proxy` from the proxy session (ADR 353). It passes only the claim as evidence of the job. The `Checker` reads the live claim and its job again to derive the job, attempt and namespace. A caller cannot select any of them.\n2. **Each open (owner).** Apply the job rules to each open, including renewals. Check the live claim, job and operation before the read and again before release. Refuse an unprotected ref. Check the current sharing rule, attachment reference and grants of the attachment authority on each read, including through imports. Never reuse an earlier authorization. Resolve only the exports for this consumer. Only the job proxy gets the referenced fields of `exports.proxy` (ADR 330 decision 5). It gets no launcher exports.\n3. **One version (owner).** For each job attempt and stable output source ID, the first authorized read fixes the state version ID. Record it atomically before release. Both consumers use that record across sessions and server instances. Concurrent first reads must use the same version or refuse the open. The record grants no access to history (ADR 273 decisions 1 and 7). If the server cannot read that exact version under current rules, refuse the open and request a new attempt. Never substitute another version.\n4. **Audit (owner).** Keep the audit rules of ADR 273. Record each read separately with its consumer and source version ID, even when both use the same version. Record denials without output values."
+  reason: "The launcher and the job proxy can need different fields from one source through `outputs/opendustpan`. The source can change between opens. The two sessions need the same state version, but each must prove its own right to read."
+  scope:
+  - "docs/adr/0484-the-job-of-a-profile-open-through-a-proxy-session.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-31"
+  accepted_artifact: "docs/adr/0484-the-job-of-a-profile-open-through-a-proxy-session.md"
+  evidence:
+  - "docs/adr/0484-the-job-of-a-profile-open-through-a-proxy-session.md"
