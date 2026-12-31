@@ -668,7 +668,7 @@ func (e swEnv) putRule(t *testing.T) {
 			GroupIDs:   nil,
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
 		},
 		Count:            2,
 		AuthorMayApprove: false,

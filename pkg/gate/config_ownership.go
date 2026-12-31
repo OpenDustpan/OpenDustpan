@@ -91,7 +91,7 @@ func (s *ConfigService) PutOwnershipRule(
 
 	r.Reads = reads
 
-	r.Approvers, err = s.checkApprovers(ctx, r.Approvers, r.Count, r.FreshAuth)
+	r.Approvers, err = s.checkApprovers(ctx, OwnersRequirement(r.ID), r.Approvers, r.Count, r.FreshAuth)
 	if err != nil {
 		return OwnershipRule{}, err
 	}

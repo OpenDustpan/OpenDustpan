@@ -215,10 +215,13 @@ const pkg/backup.BlobsNotBackedText untyped string = "backup is incomplete: the 
 const pkg/backup.CodeActiveWork pkg/backup.RestoreErrorCode = "maintenance.active-work"
 const pkg/backup.CodeBlobsNotBacked pkg/backup.RestoreErrorCode = "restore.blobs-missing"
 const pkg/backup.CodeBreakGlassPassword pkg/backup.RestoreErrorCode = "principal.break-glass-password"
+const pkg/backup.CodeDataLive pkg/backup.RestoreErrorCode = "restore.data-live"
+const pkg/backup.CodeDataNotChecked pkg/backup.RestoreErrorCode = "restore.data-not-checked"
 const pkg/backup.CodeLiveBlobsDamaged pkg/backup.RestoreErrorCode = "restore.live-blobs-damaged"
 const pkg/backup.CodeLiveBlobsMissing pkg/backup.RestoreErrorCode = "restore.live-blobs-missing"
 const pkg/backup.CodeNoWorkingBreakGlass pkg/backup.RestoreErrorCode = "principal.no-working-break-glass"
 const pkg/backup.CodePreBackupForeign pkg/backup.RestoreErrorCode = "restore.pre-backup-foreign"
+const pkg/backup.CodeStuckStep pkg/backup.RestoreErrorCode = "restore.stuck-step"
 const pkg/backup.CopyHeld pkg/backup.CopyState = "held"
 const pkg/backup.CopyNotHeld pkg/backup.CopyState = "not-held"
 const pkg/backup.DamageMismatch pkg/backup.DamageState = "damaged"
@@ -351,6 +354,7 @@ const pkg/backup.TableBackups untyped string = "backups"
 const pkg/backup.TableBlobDeleteLeases untyped string = "blob_delete_leases"
 const pkg/backup.TableBootstrapTokenHashing untyped string = "bootstrap_token_hashing"
 const pkg/backup.TableBootstrapTokens untyped string = "bootstrap_tokens"
+const pkg/backup.TableDurableExpiries untyped string = "durable_expiries"
 const pkg/backup.TableDurableHeartbeats untyped string = "durable_heartbeats"
 const pkg/backup.TableDurableOperations untyped string = "durable_operations"
 const pkg/backup.TableDurableSchedules untyped string = "durable_schedules"
@@ -541,6 +545,8 @@ const pkg/durable.StateFailed pkg/durable.State = "failed"
 const pkg/durable.StatePending pkg/durable.State = "pending"
 const pkg/durable.StateRunning pkg/durable.State = "running"
 const pkg/durable.StateSucceeded pkg/durable.State = "succeeded"
+const pkg/durable.StepFailed untyped string = "failed"
+const pkg/durable.StuckStepLimit untyped int = 20
 const pkg/dustpan.ComponentAPI pkg/dustpan.Component = "api"
 const pkg/dustpan.ComponentWorker pkg/dustpan.Component = "worker"
 const pkg/dustpan.ConsoleHeaderOff untyped string = "off"
@@ -681,6 +687,7 @@ const pkg/gate.AccessRefusalWindow time.Duration = 60000000000
 const pkg/gate.ApproversCountAbove pkg/gate.ApproversReason = 4
 const pkg/gate.ApproversGroupInvalid pkg/gate.ApproversReason = 1
 const pkg/gate.ApproversGroupMissing pkg/gate.ApproversReason = 2
+const pkg/gate.ApproversMachineMissing pkg/gate.ApproversReason = 6
 const pkg/gate.ApproversUserInvalid pkg/gate.ApproversReason = 3
 const pkg/gate.ApproversUserMissing pkg/gate.ApproversReason = 5
 const pkg/gate.AuditDeleteAccessLimit untyped string = "namespace:delete-access-limit"
@@ -3019,7 +3026,7 @@ func (*pkg/backup.Service).Run(ctx context.Context, id pkg/backup.ID) (pkg/backu
 func (*pkg/backup.Service).RunBeforeRestore(ctx context.Context, id pkg/backup.ID, restore pkg/backup.RestoreID) error
 func (*pkg/backup.Service).Start(ctx context.Context, id pkg/backup.ID) error
 func (*pkg/backup.Service).StartedForRestore(ctx context.Context, id pkg/backup.ID) (pkg/backup.RestoreID, error)
-func (*pkg/backup.Service).Status(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, int64, error)
+func (*pkg/backup.Service).Status(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, pkg/durable.ExpiryCounts, error)
 func (*pkg/backup.Service).UnverifiedKeyLimit() int
 func (*pkg/backup.Service).Work(ctx context.Context)
 func (*pkg/backup.TableWriter).Close() (pkg/backup.PortableFile, error)
@@ -4177,6 +4184,7 @@ func (pkg/drift.Transition).Changed() bool
 func (pkg/drift.Transition).Cleared() bool
 func (pkg/durable.Avoidance).Validate() error
 func (pkg/durable.Backoff).Delay(attempt int, rnd func() float64) time.Duration
+func (pkg/durable.Backoff).RandomDelay(attempt int) time.Duration
 func (pkg/durable.Claim).Step(name string) pkg/durable.StepFence
 func (pkg/durable.ClaimRequest).Allows(kind pkg/durable.Kind, version int) bool
 func (pkg/durable.ClaimRequest).Holds(required map[string]string) bool
@@ -4192,6 +4200,9 @@ func (pkg/durable.StartRequest).Labels() map[string]string
 func (pkg/durable.StartRequest).Validate() error
 func (pkg/durable.StartRequest).WithLabels(labels map[string]string) pkg/durable.StartRequest
 func (pkg/durable.State).Terminal() bool
+func (pkg/durable.StuckStepError).Error() string
+func (pkg/durable.StuckStepError).Unwrap() error
+func (pkg/durable.StuckStepError).Validate() error
 func (pkg/durable/durabletest.Hooks).Run(h func() error) error
 func (pkg/dustpan.Components).Has(name pkg/dustpan.Component) bool
 func (pkg/dustpan.Components).Names() []pkg/dustpan.Component
@@ -4413,13 +4424,17 @@ func (pkg/ipallow.List).Strings() []string
 func (pkg/job.AgentMode).Valid() bool
 func (pkg/job.AgentRef).IsZero() bool
 func (pkg/job.Approval).Clone() pkg/job.Approval
+func (pkg/job.Approval).Machine() bool
 func (pkg/job.CleanupState).Valid() bool
 func (pkg/job.ConfirmAuth).Valid() bool
 func (pkg/job.ExecutorKind).Valid() bool
 func (pkg/job.Freeze).ActiveAt(t time.Time) bool
 func (pkg/job.Freeze).Validate() error
 func (pkg/job.FreezePage).Validate() error
+func (pkg/job.Gate).AcceptsMachine(id string) bool
 func (pkg/job.Gate).AcceptsStep(auth pkg/job.ConfirmAuth, authAt time.Time, at time.Time) bool
+func (pkg/job.Gate).MachinesOnly() bool
+func (pkg/job.Gate).NamesMachine(id string) bool
 func (pkg/job.Gate).Status(approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) pkg/job.GateStatus
 func (pkg/job.Location).IsZero() bool
 func (pkg/job.Location).Validate() error
@@ -5022,10 +5037,12 @@ func pkg/backup.RegistryFileBlobKey(namespaceID string, hash string) (string, er
 func pkg/backup.RegistryFileReportOf(sections map[string]pkg/backup.RegistryFileSection) pkg/backup.RegistryFileReport
 func pkg/backup.RegistryFilesOf(entries map[string][]pkg/backup.RegistryFileEntry) map[string]pkg/backup.RegistryFileSection
 func pkg/backup.RestoreAccessSettingDeclarations() []pkg/setting.Declaration
+func pkg/backup.RestoreAuditResult(entries []pkg/audit.Entry) []byte
 func pkg/backup.RestoreErrorCodes() []pkg/backup.RestoreErrorCode
 func pkg/backup.RestoreOperationKey(id pkg/backup.RestoreID) string
 func pkg/backup.RestoreSteps() []string
 func pkg/backup.SortRegistryFileEntries(entries []pkg/backup.RegistryFileEntry) []pkg/backup.RegistryFileEntry
+func pkg/backup.StoppedRestoreEnd(op pkg/durable.Operation) (string, *pkg/backup.DevStripReport)
 func pkg/backup.TablesCopy() []string
 func pkg/backup.ValidAttempt(attempt string) error
 func pkg/backup.ValidRegistryFileHash(hash string) bool
@@ -5120,6 +5137,7 @@ func pkg/durable.TickKey(name string, dueAt time.Time) string
 func pkg/durable/durabletest.NewMem() *pkg/durable/durabletest.Mem
 func pkg/durable/durabletest.NewMemAt(now func() time.Time) *pkg/durable/durabletest.Mem
 func pkg/durable/durabletest.Run(t *testing.T, newHarness pkg/durable/durabletest.Factory)
+func pkg/durable/durabletest.RunExpiryInGap(t *testing.T, newHarness pkg/durable/durabletest.Factory)
 func pkg/durable/durabletest.RunHeartbeats(t *testing.T, newHarness pkg/durable/durabletest.HeartbeatFactory)
 func pkg/durable/durabletest.RunSchedules(t *testing.T, newHarness pkg/durable/durabletest.ScheduleFactory)
 func pkg/dustpan.AllComponents() pkg/dustpan.Components
@@ -5506,6 +5524,8 @@ func pkg/job.AbandonedJob(key string) (pkg/job.ID, bool)
 func pkg/job.AfterLostClaim(steps []pkg/job.Step, records []pkg/job.StepRecord, ev pkg/job.Event) (pkg/job.Event, string)
 func pkg/job.AfterOperationEnded(o *pkg/job.Orphan) (pkg/job.Event, string, error)
 func pkg/job.AllowsEnd(ev pkg/job.Event) bool
+func pkg/job.ApprovesAsMachine(p pkg/identity.Principal) bool
+func pkg/job.ApprovesAsPerson(p pkg/identity.Principal) bool
 func pkg/job.ArtifactBlobFamily() internal/scopeaudit.Family
 func pkg/job.BeginCommitRecord(j *pkg/job.Job, k pkg/job.StepKey, in pkg/job.DeliveryIntent, now time.Time) (bool, error)
 func pkg/job.BeginStepRecord(j *pkg/job.Job, k pkg/job.StepKey, now time.Time) (bool, error)
@@ -5555,6 +5575,7 @@ func pkg/job.LogChunkAttemptKey(id pkg/job.ID, version string, seq int, attempt 
 func pkg/job.LogItem(unit pkg/history.Unit, version string) pkg/history.ItemRef
 func pkg/job.LogVersionOf(j *pkg/job.Job, version string) *pkg/job.LogRef
 func pkg/job.LostClaim(j *pkg/job.Job) error
+func pkg/job.MachineRefusal(id string, gates []pkg/job.Gate, unit pkg/identity.Object) error
 func pkg/job.MarkCustomSteps(steps []pkg/job.Step) []pkg/job.Step
 func pkg/job.MarkProxyLogRecord(j *pkg/job.Job, k pkg/job.StepKey, session string, m pkg/job.ProxyLogMark) (bool, error)
 func pkg/job.NeedsCommitLookup(p *pkg/job.Phase) bool
@@ -6295,6 +6316,7 @@ func pkg/session/sessiontest.RunNoSessionAtRest(t *testing.T, _ func(t *testing.
 func pkg/session/sessiontest.RunPasswordMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.PasswordFixture)
 func pkg/session/sessiontest.RunPrincipalStateStore(t *testing.T, newStore pkg/session/sessiontest.StateFactory)
 func pkg/session/sessiontest.RunProofVerifier(t *testing.T, _ func(t *testing.T) pkg/session.ProofVerifier)
+func pkg/session/sessiontest.RunProviderAuditRollback(t *testing.T, s pkg/session/sessiontest.Store, breakAppends func() error)
 func pkg/session/sessiontest.RunRedirectMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.RedirectFixture)
 func pkg/session/sessiontest.RunRequestMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.RequestFixture)
 func pkg/session/sessiontest.RunTicketStore(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.TicketStoreHarness)
@@ -6487,6 +6509,7 @@ func pkg/store/storetest.RunStoredBlobBackupRegistryMissing(t *testing.T, newRig
 func pkg/store/storetest.RunStoredBlobBackupUnverified(t *testing.T, newRig pkg/store/storetest.StoredBlobBackupFactory)
 func pkg/store/storetest.RunSupersededSweep(t *testing.T, newStore pkg/store/storetest.BlobDeleteFactory)
 func pkg/store/storetest.RunSweepPrincipal(t *testing.T, newStore pkg/store/storetest.SweepPrincipalFactory)
+func pkg/store/storetest.RunTwoSweeps(t *testing.T, newStore pkg/store/storetest.BlobDeleteFactory)
 func pkg/store/storetest.RunUnitQuery(t *testing.T, newStore pkg/store/storetest.UnitQueryFactory, writeLabel func(t *testing.T, s pkg/store/storetest.UnitQueryStore, ns pkg/namespace.Name, unitID string, key string, value string))
 func pkg/store/storetest.RunUpdateHistory(t *testing.T, newStore pkg/store/storetest.HistoryFactory)
 func pkg/store/storetest.RunUpdateJobClaim(t *testing.T, newWorld pkg/store/storetest.UpdateJobClaimFactory)
@@ -6893,9 +6916,9 @@ type pkg/backup.RegistryFileEntry struct{SHA256 string "json:\"sha256\""; Size i
 type pkg/backup.RegistryFileReport struct{Count int "json:\"count\""; TotalBytes int64 "json:\"totalBytes\""}
 type pkg/backup.RegistryFileSection struct{Version int "json:\"version\""; Files []pkg/backup.RegistryFileEntry "json:\"files\""}
 type pkg/backup.RegistryFilesTooLargeError struct{Release string; Version string; Size int64; Max int64}
-type pkg/backup.RegistryReader interface{GetBackup(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, error); GetBackupStatus(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, int64, error); ListBackups(ctx context.Context) ([]pkg/backup.Record, error)}
+type pkg/backup.RegistryReader interface{GetBackup(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, error); GetBackupStatus(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, pkg/durable.ExpiryCounts, error); ListBackups(ctx context.Context) ([]pkg/backup.Record, error)}
 type pkg/backup.RestoreConfig struct{Live pkg/backup.RestoreLive; Operations pkg/durable.Store; Backups *pkg/backup.Service; Maintenance pkg/backup.RestoreMaintenance; Blobs pkg/blob.Store; Leases pkg/backup/blobguard.Leases; Target pkg/blob.Store; Key pkg/secret.Wrapper; Installation string; AfterApply func(ctx context.Context) error; Admit func(ctx context.Context) error; AllowDevBackups bool; AllowDevHint string; Owner string; Lease time.Duration; CleanupLockWait time.Duration; RetryBase time.Duration; Now func() time.Time; Logger *log/slog.Logger; AccessSetting func(ctx context.Context) (string, error); AccessSettingStatic func(ctx context.Context) (bool, error); Guard pkg/setting.Guard}
-type pkg/backup.RestoreEnd struct{ID pkg/backup.RestoreID; State pkg/backup.RestoreState; Error string; EndedAt time.Time; DevReport *pkg/backup.DevStripReport; LeaveMaintenance bool; LiveUnchanged bool}
+type pkg/backup.RestoreEnd struct{ID pkg/backup.RestoreID; State pkg/backup.RestoreState; Error string; EndedAt time.Time; DevReport *pkg/backup.DevStripReport; LeaveMaintenance bool; Audit []pkg/audit.Entry; LiveUnchanged bool}
 type pkg/backup.RestoreErrorCode string
 type pkg/backup.RestoreID string
 type pkg/backup.RestoreLive interface{pkg/installation.MinimumChecker; pkg/backup.PortableExporter; pkg/backup.KeyPeeker; pkg/backup.KindReader; pkg/backup.Fencer; pkg/backup.RestoreOperations; pkg/backup.RestoreStaging}
@@ -7028,13 +7051,14 @@ type pkg/durable.Beat struct{Owner string; At time.Time; Lease time.Duration; No
 type pkg/durable.Claim struct{Operation pkg/durable.ID; Owner string; Token int64; ExpiresAt time.Time}
 type pkg/durable.ClaimRequest struct{Owner string; Kinds []pkg/durable.Kind; MaxVersions map[pkg/durable.Kind]int; Lease time.Duration; TakeCanceled bool}
 type pkg/durable.EnsuredSchedule struct{Schedule pkg/durable.Schedule; Replaced time.Duration}
+type pkg/durable.ExpiryCounts struct{Expiries int; Living int}
 type pkg/durable.Failure struct{Message string; Final bool; RetryAfter time.Duration}
 type pkg/durable.Filter struct{Kind pkg/durable.Kind; States []pkg/durable.State; Limit int}
 type pkg/durable.HeartbeatStore interface{Beat(ctx context.Context, owner string, lease time.Duration) error; LastBeat(ctx context.Context) (pkg/durable.Beat, error)}
 type pkg/durable.ID string
 type pkg/durable.Kind string
-type pkg/durable.KindSpec struct{Kind pkg/durable.Kind; Version int; MinVersion int; Steps []pkg/durable.Step}
-type pkg/durable.Operation struct{ID pkg/durable.ID; Key string; Kind pkg/durable.Kind; Version int; Input []byte; State pkg/durable.State; Steps []pkg/durable.StepRecord; Attempt int; Failures int; Expiries int; DeadlineReleases int; LastError string; Claim pkg/durable.Claim; CancelRequested bool; NotBefore time.Time; CreatedAt time.Time; UpdatedAt time.Time}
+type pkg/durable.KindSpec struct{Kind pkg/durable.Kind; Version int; MinVersion int; Steps []pkg/durable.Step; EndStuck func(ctx context.Context, sc pkg/durable.StepContext, cause error) error}
+type pkg/durable.Operation struct{ID pkg/durable.ID; Key string; Kind pkg/durable.Kind; Version int; Input []byte; State pkg/durable.State; Steps []pkg/durable.StepRecord; Attempt int; Failures int; Expiries int; LivingExpiries int; DeadlineReleases int; LastError string; Claim pkg/durable.Claim; CancelRequested bool; NotBefore time.Time; CreatedAt time.Time; UpdatedAt time.Time}
 type pkg/durable.Runner struct{}
 type pkg/durable.RunnerConfig struct{Store pkg/durable.Store; Owner string; Kinds []pkg/durable.KindSpec; Lease time.Duration; RenewEvery time.Duration; PollEvery time.Duration; MaxAttempts int; ExpiryLimit int; DeadlineReleaseLimit int; Backoff pkg/durable.Backoff; ClaimBackoff pkg/durable.Backoff; WriteTimeout time.Duration; Deferred func(err error) bool; StopOnRenewalError bool; Logger *log/slog.Logger; Rand func() float64}
 type pkg/durable.Schedule struct{Name string; Interval time.Duration; NextRunAt time.Time; LastClaimedAt time.Time; Now time.Time}
@@ -7052,7 +7076,8 @@ type pkg/durable.StepContext struct{Operation pkg/durable.Operation; Fence pkg/d
 type pkg/durable.StepFence struct{Operation pkg/durable.ID; Token int64; Step string}
 type pkg/durable.StepFunc func(ctx context.Context, sc pkg/durable.StepContext) ([]byte, error)
 type pkg/durable.StepRecord struct{Name string; Result []byte; DoneAt time.Time}
-type pkg/durable.Store interface{Cancel(ctx context.Context, id pkg/durable.ID) error; Claim(ctx context.Context, req pkg/durable.ClaimRequest) (pkg/durable.Operation, error); Complete(ctx context.Context, c pkg/durable.Claim) error; CountClaimable(ctx context.Context, req pkg/durable.ClaimRequest, limit int) (int64, error); Extend(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Fail(ctx context.Context, c pkg/durable.Claim, f pkg/durable.Failure) error; Get(ctx context.Context, id pkg/durable.ID) (pkg/durable.Operation, error); GiveBack(ctx context.Context, c pkg/durable.Claim) error; List(ctx context.Context, f pkg/durable.Filter) ([]pkg/durable.Operation, error); RecordStep(ctx context.Context, f pkg/durable.StepFence, result []byte) error; Release(ctx context.Context, c pkg/durable.Claim) error; ReleaseAtDeadline(ctx context.Context, c pkg/durable.Claim) error; ReleaseAvoiding(ctx context.Context, c pkg/durable.Claim, a pkg/durable.Avoidance) error; Start(ctx context.Context, req pkg/durable.StartRequest) (op pkg/durable.Operation, created bool, err error)}
+type pkg/durable.Store interface{Cancel(ctx context.Context, id pkg/durable.ID) error; Claim(ctx context.Context, req pkg/durable.ClaimRequest) (pkg/durable.Operation, error); Complete(ctx context.Context, c pkg/durable.Claim) error; CountClaimable(ctx context.Context, req pkg/durable.ClaimRequest, limit int) (int64, error); Extend(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Fail(ctx context.Context, c pkg/durable.Claim, f pkg/durable.Failure) error; FailStuck(ctx context.Context, c pkg/durable.Claim, stuck pkg/durable.StuckStepError) error; Get(ctx context.Context, id pkg/durable.ID) (pkg/durable.Operation, error); GiveBack(ctx context.Context, c pkg/durable.Claim) error; List(ctx context.Context, f pkg/durable.Filter) ([]pkg/durable.Operation, error); RecheckExpiries(ctx context.Context, c pkg/durable.Claim) (pkg/durable.ExpiryCounts, error); RecordStep(ctx context.Context, f pkg/durable.StepFence, result []byte) error; Release(ctx context.Context, c pkg/durable.Claim) error; ReleaseAtDeadline(ctx context.Context, c pkg/durable.Claim) error; ReleaseAvoiding(ctx context.Context, c pkg/durable.Claim, a pkg/durable.Avoidance) error; Start(ctx context.Context, req pkg/durable.StartRequest) (op pkg/durable.Operation, created bool, err error)}
+type pkg/durable.StuckStepError struct{Step string; Expiries int}
 type pkg/durable.Tick struct{Operation pkg/durable.Operation; Schedule pkg/durable.Schedule}
 type pkg/durable/durabletest.Domain interface{BumpFences(ctx context.Context) error; CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); StartWith(ctx context.Context, req pkg/durable.StartRequest, value string, hooks pkg/durable/durabletest.Hooks) (pkg/durable.Operation, error); Values(ctx context.Context) ([]string, error); WriteStep(ctx context.Context, f pkg/durable.StepFence, ns pkg/namespace.Fence, value string, hooks pkg/durable/durabletest.Hooks) error}
 type pkg/durable/durabletest.Factory func(t *testing.T) pkg/durable/durabletest.Harness
@@ -7220,7 +7245,7 @@ type pkg/gate.ApprovalDefault struct{Scope pkg/gate.Scope; Version int64; Count 
 type pkg/gate.ApprovalRule struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Approvers pkg/gate.Approvers; Count int; AuthorMayApprove bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration}
 type pkg/gate.ApproverDirectory interface{GroupByID(ctx context.Context, id string) (pkg/gate.GroupRef, pkg/gate.MemberCounts, error); pkg/gate.GroupResolver}
 type pkg/gate.ApproverPolicy struct{Production bool "json:\"-\""; IsDev pkg/gate.DevSubjectMatcher "json:\"-\""}
-type pkg/gate.Approvers struct{Groups []string "json:\"groups\""; GroupIDs []string "json:\"groupIds\""; Users []string "json:\"users\""; UserIDs []string "json:\"userIds\""; UnitOwners bool "json:\"unitOwners\""}
+type pkg/gate.Approvers struct{Groups []string "json:\"groups\""; GroupIDs []string "json:\"groupIds\""; Users []string "json:\"users\""; UserIDs []string "json:\"userIds\""; MachineIDs []string "json:\"machineIds\""; HumansOnly bool "json:\"humansOnly,omitempty\""; UnitOwners bool "json:\"unitOwners\""}
 type pkg/gate.ApproversError struct{Reason pkg/gate.ApproversReason; Count int64; People int64}
 type pkg/gate.ApproversReason int
 type pkg/gate.BlueprintVersion struct{Name string; Version int}
@@ -7333,7 +7358,7 @@ type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; UnitID st
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
 type pkg/gate.UnrecordedRefusalError struct{Refusal *pkg/gate.RefusalError; Err error}
 type pkg/gate.UserRef struct{ID string; Name string; Person bool}
-type pkg/gate.UserResolver interface{ResolveUser(ctx context.Context, name string) (pkg/gate.UserRef, error)}
+type pkg/gate.UserResolver interface{ResolveMachine(ctx context.Context, id string) (pkg/gate.UserRef, error); ResolveUser(ctx context.Context, name string) (pkg/gate.UserRef, error)}
 type pkg/gate/approverdirectorytest.Factory func(t *testing.T) pkg/gate/approverdirectorytest.Fixture
 type pkg/gate/approverdirectorytest.Fixture struct{Directory pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Group func(t *testing.T, name string) string; Member func(t *testing.T, group string, subject string, kind pkg/principal.Kind, disabled bool) string; Remove func(t *testing.T, group string, id string); Delete func(t *testing.T, id string); Rename func(t *testing.T, id string, name string)}
 type pkg/gate/cedargo.Engine struct{}
@@ -7488,7 +7513,7 @@ type pkg/inventory.Names struct{AtTime string; Current string}
 type pkg/inventory.Reader interface{GetUnit(ctx context.Context, unitID string) (pkg/inventory.Entry, error); ListUnits(ctx context.Context, ns pkg/namespace.Name) ([]pkg/inventory.Entry, error); pkg/inventory.UnitQuerier}
 type pkg/inventory.State string
 type pkg/inventory.StateSince struct{Since time.Time; State pkg/inventory.State}
-type pkg/inventory.SweepLocker interface{TryLockSweep(ctx context.Context) (release func(), err error)}
+type pkg/inventory.SweepLocker interface{TryLockSweep(ctx context.Context) (check func(ctx context.Context) error, release func(), err error)}
 type pkg/inventory.SweepResult struct{Purged []pkg/inventory.DeletedEntry; Failed int; Skipped int; FinishedBlobPurges int; PendingBlobPurges int; WaitingBlobPurges int; WaitingFor string}
 type pkg/inventory.SweepTool interface{DeletePurgedBlobs(ctx context.Context, ns pkg/namespace.ID, unitID string) error; PurgeExpired(ctx context.Context, ns pkg/namespace.Name, unitID string, dueBy time.Time, e pkg/audit.Entry) error}
 type pkg/inventory.Sweeper struct{}
@@ -7513,7 +7538,7 @@ type pkg/job.AgentRef string
 type pkg/job.ApplyClaimGate interface{ApplyClaimHeld(ctx context.Context, c pkg/job.PhaseClaim) error}
 type pkg/job.ApplyClaimerConfig struct{Jobs pkg/job.Store; Operations pkg/durable.Store; Namespaces pkg/job.NamespaceReader; Gates pkg/job.GateGuard; Gate pkg/job.ApplyClaimGate; Denials pkg/job.DenialAuditor}
 type pkg/job.ApplyDenialError struct{Code string; ClaimState string; Blocker string; Err error}
-type pkg/job.Approval struct{Gate pkg/job.GateType; For []string; Subject string; Agent string; Verdict pkg/job.Verdict; Comment string; Plan *pkg/job.PlanBinding; At time.Time; Auth pkg/job.ConfirmAuth; AuthAt time.Time}
+type pkg/job.Approval struct{Gate pkg/job.GateType; For []string; Subject string; Credential pkg/identity.Credential; MachineID string; Agent string; Verdict pkg/job.Verdict; Comment string; Plan *pkg/job.PlanBinding; At time.Time; Auth pkg/job.ConfirmAuth; AuthAt time.Time}
 type pkg/job.ArtifactBlob struct{Rel string; ModifiedAt time.Time}
 type pkg/job.ArtifactBlobs struct{}
 type pkg/job.ArtifactKey struct{Plan string; Kind pkg/job.OutputKind; Version string; Seq int}
@@ -7582,7 +7607,7 @@ type pkg/job.FreezeCursor struct{StartsAt time.Time; ID string}
 type pkg/job.FreezePage struct{After pkg/job.FreezeCursor; Limit int}
 type pkg/job.FreezeStore interface{CreateFreeze(ctx context.Context, f pkg/job.Freeze, fence pkg/namespace.Fence, e pkg/audit.Entry) error; EndFreeze(ctx context.Context, id string, by string, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListFreezes(ctx context.Context, ns pkg/namespace.Name, since time.Time, page pkg/job.FreezePage) ([]pkg/job.Freeze, error)}
 type pkg/job.FrozenError struct{Freeze string}
-type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration; BindPlan bool}
+type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; MachineIDs []string; HumansOnly bool; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration; BindPlan bool}
 type pkg/job.GateError struct{Gates []pkg/job.EnforcedGate}
 type pkg/job.GateGuard interface{Enforced(ctx context.Context, unit pkg/identity.Object) ([]pkg/job.EnforcedGate, error); MissingParts() error}
 type pkg/job.GateStatus string
@@ -9299,6 +9324,7 @@ var pkg/backup.ErrRegistryFilesTooLarge error
 var pkg/backup.ErrRestoreAccessMismatch error
 var pkg/backup.ErrRestoreAccessSetting error
 var pkg/backup.ErrRestoreBusy error
+var pkg/backup.ErrRestoreDataNotChecked error
 var pkg/backup.ErrRestoreDeferralInvalid error
 var pkg/backup.ErrRestoreEventInvalid error
 var pkg/backup.ErrRestoreExists error
@@ -9308,6 +9334,7 @@ var pkg/backup.ErrRestoreNotRunning error
 var pkg/backup.ErrRestoreRunning error
 var pkg/backup.ErrRestoreSwapTryInvalid error
 var pkg/backup.ErrRestoreSwapped error
+var pkg/backup.ErrRestoredDataLive error
 var pkg/backup.ErrSchemaBeforeBaseline error
 var pkg/backup.ErrSchemaMismatch error
 var pkg/backup.ErrSchemaRead error
@@ -9399,6 +9426,7 @@ var pkg/durable.ErrClaimLost error
 var pkg/durable.ErrDeadlineReleaseLimit error
 var pkg/durable.ErrDeferred error
 var pkg/durable.ErrExpiryLimit error
+var pkg/durable.ErrFailureRecorded error
 var pkg/durable.ErrFinished error
 var pkg/durable.ErrInvalid error
 var pkg/durable.ErrKeyConflict error
@@ -9408,6 +9436,7 @@ var pkg/durable.ErrNotFound error
 var pkg/durable.ErrOlderVersion error
 var pkg/durable.ErrStepDone error
 var pkg/durable.ErrStepPanic error
+var pkg/durable.ErrStuckStep error
 var pkg/durable.ErrUnknownStep error
 var pkg/durable/durabletest.ErrInjected error
 var pkg/dustpan.ErrCheckpointsNeedChain error
@@ -9567,6 +9596,7 @@ var pkg/ipallow.ErrTooManyLists error
 var pkg/job.ErrAgentDenied error
 var pkg/job.ErrAlreadyApproved error
 var pkg/job.ErrApplyClaimRequired error
+var pkg/job.ErrApproverCredential error
 var pkg/job.ErrAuthStale error
 var pkg/job.ErrAuthorizerFailed error
 var pkg/job.ErrCanceled error
@@ -9583,6 +9613,7 @@ var pkg/job.ErrFreezeDamaged error
 var pkg/job.ErrFrozen error
 var pkg/job.ErrGateEnforced error
 var pkg/job.ErrHashMismatch error
+var pkg/job.ErrHumansOnly error
 var pkg/job.ErrInvalid error
 var pkg/job.ErrKeyConflict error
 var pkg/job.ErrLateRequest error
@@ -9590,6 +9621,8 @@ var pkg/job.ErrLimit error
 var pkg/job.ErrLimitsUnknown error
 var pkg/job.ErrLocked error
 var pkg/job.ErrLogDiffers error
+var pkg/job.ErrMachineNotNamed error
+var pkg/job.ErrMachineWindow error
 var pkg/job.ErrNoActiveFreeze error
 var pkg/job.ErrNoFreezeStore error
 var pkg/job.ErrNoPlan error

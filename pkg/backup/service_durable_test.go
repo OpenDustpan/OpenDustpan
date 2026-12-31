@@ -122,12 +122,26 @@ func (d durableSetup) service(
 ) *backup.Service {
 	t.Helper()
 
-	svc, err := backup.NewService(backup.Config{
+	cfg := d.config(d.reg, exporter)
+	cfg.Operations, cfg.Owner, cfg.Lease = ops, owner, lease
+
+	svc, err := backup.NewService(cfg)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	return svc
+}
+
+// config returns the config of an instance over the shared target, with the
+// registry reg and the default lease.
+func (d durableSetup) config(reg backup.Registry, exporter backup.PortableExporter) backup.Config {
+	return backup.Config{
 		Jobs:        jobcheck.Checker{},
 		Exporter:    exporter,
 		Kinds:       fixedKind(installation.KindProduction),
-		Registry:    d.reg,
-		Operations:  ops,
+		Registry:    reg,
+		Operations:  d.reg.ops,
 		Blobs:       d.source,
 		StateOpener: nil,
 		Target:      d.target,
@@ -135,15 +149,10 @@ func (d durableSetup) service(
 		Now:         time.Now,
 		Version:     "test-1.0",
 		MaxSQLBytes: 0,
-		Owner:       owner,
-		Lease:       lease,
+		Owner:       "",
+		Lease:       0,
 		Logger:      nil,
-	})
-	if err != nil {
-		t.Fatalf("new service: %v", err)
 	}
-
-	return svc
 }
 
 // worker runs svc.Work until stop is called. stop cancels the context and

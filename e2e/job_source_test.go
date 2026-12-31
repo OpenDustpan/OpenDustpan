@@ -261,24 +261,60 @@ func (w *jobSourceWorld) plansPinnedCommit(t *testing.T) {
 	id := w.start(t)
 
 	// No runner is there yet, so the push comes before any step.
-	second := w.commit(t, "code-after-the-start")
+	w.commit(t, "code-after-the-start")
 	w.wantCommit(t, id, first)
 
 	w.runner = w.env.StartMachineRunner(t.Context(), t, w.config)
 	realRunWait(t, w.env, id)
 	w.wantCommit(t, id, first)
 
-	log := realRunLog(t, w.env, id)
-	if !strings.Contains(log, "1 to add, 0 to change, 0 to destroy") || !strings.Contains(log, "code-of-the-start") ||
-		strings.Contains(log, "code-after-the-start") || strings.Contains(log, jobSourceRoot) {
-		t.Fatalf(
-			"the plan did not read %s of the commit %s of the start (the branch has %s now):\n%s",
-			jobSourceDir,
-			first,
-			second,
-			log,
-		)
+	w.wantPlanInput(t, id, "code-of-the-start")
+}
+
+type jobSourceChange struct {
+	Address string                 `json:"address"`
+	Kind    string                 `json:"kind"`
+	Values  []jobSourceValueChange `json:"values"`
+}
+
+type jobSourceValueChange struct {
+	Path  string         `json:"path"`
+	After jobSourceValue `json:"after"`
+}
+
+type jobSourceValue struct {
+	Value json.RawMessage `json:"value"`
+}
+
+// wantPlanInput checks the stored plan. The launcher's bounded wait for
+// output can leave the log without the last lines of the plan.
+func (w *jobSourceWorld) wantPlanInput(t *testing.T, id, input string) {
+	t.Helper()
+
+	var plan struct {
+		Counts  map[string]int    `json:"counts"`
+		Changes []jobSourceChange `json:"changes"`
 	}
+
+	w.env.APIStepA(t.Context(), t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "job source: read the stored plan", Method: http.MethodGet,
+		Path: jobPath(e2e.Namespace, id) + "/plan/summary", Body: "", Want: http.StatusOK, Scheme: "token",
+		Check: func(body string) error { return json.Unmarshal([]byte(body), &plan) },
+	})
+
+	if plan.Counts["create"] != 1 || plan.Counts["update"] != 0 || plan.Counts["delete"] != 0 ||
+		len(plan.Changes) != 1 || plan.Changes[0].Kind != "create" ||
+		plan.Changes[0].Address != "module.net.terraform_data.net" {
+		t.Fatalf("plan of %s: got %+v, want one creation in module.net", id, plan)
+	}
+
+	for _, v := range plan.Changes[0].Values {
+		if v.Path == "/input" && string(v.After.Value) == fmt.Sprintf("%q", input) {
+			return
+		}
+	}
+
+	t.Fatalf("plan of %s did not read input %q from %s", id, input, jobSourceDir)
 }
 
 // checksDrift proves that a drift check fixes its commit in the same way, and that
@@ -393,7 +429,5 @@ func (w *jobSourceWorld) runsNoStepAfterRestore(t *testing.T) {
 	again := w.start(t)
 	w.wantCommit(t, again, commit)
 	realRunWait(t, w.env, again)
-	if !strings.Contains(realRunLog(t, w.env, again), input) {
-		t.Fatalf("the new plan did not read the code of commit %s", commit)
-	}
+	w.wantPlanInput(t, again, input)
 }

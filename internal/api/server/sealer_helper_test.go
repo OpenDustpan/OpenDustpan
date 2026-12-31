@@ -26,6 +26,12 @@ func testStateSealer() sessionkeysvc.RingStateSealer { return testRing().StateSe
 // testRing returns a loaded session key ring over a store in memory. It panics on an error: a test
 // helper with no *testing.T cannot fail a test.
 func testRing() *sessionkeysvc.Ring {
+	return testRingOver(sessionkeytest.NewMemKeyStore())
+}
+
+// testRingOver shares the version that authenticates a redirect with the
+// session store that checks it when the provider exchange ends.
+func testRingOver(store session.KeyStore) *sessionkeysvc.Ring {
 	key := make([]byte, testKeyBytes)
 	_, _ = rand.Read(key)
 
@@ -35,7 +41,7 @@ func testRing() *sessionkeysvc.Ring {
 	}
 
 	ring, err := sessionkeysvc.NewRing(context.Background(), sessionkeysvc.RingConfig{
-		Store: sessionkeytest.NewMemKeyStore(), Wrapper: w, Clock: time.Now,
+		Store: store, Wrapper: w, Clock: time.Now,
 		Setting: func(context.Context) (sessionkeysvc.RotationSetting, error) {
 			return sessionkeysvc.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
 		},

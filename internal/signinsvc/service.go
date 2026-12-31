@@ -880,6 +880,12 @@ func (s *Service) started(ctx context.Context, req *Request, idpSubject string, 
 			Session: out.sess, Secret: out.secret, Method: req.Assertion.Method, ChangeRequired: false,
 			BreakGlass: false, AuthTimeKnown: req.Assertion.AuthTimeKnown,
 		}, nil
+	case errors.Is(out.err, session.ErrRequestBinding):
+		return none, s.refuse(
+			ctx,
+			req,
+			&refusal{reason: ReasonBinding, answer: AnswerFailed, idpSubject: "", cause: session.ErrRequestBinding},
+		)
 	case errors.Is(out.err, session.ErrProviderDisabled), errors.Is(out.err, session.ErrProviderNotFound):
 		// The provider was disabled or deleted after the lookup of this
 		// callback. The adapter answers as for an unknown provider.

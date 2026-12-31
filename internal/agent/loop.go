@@ -132,6 +132,7 @@ func TurnKind(d TurnDeps) durable.KindSpec {
 			d.step(StepTools, d.Handler.Tools),
 			d.step(StepAdvance, d.Handler.Advance),
 		},
+		EndStuck: nil,
 	}
 }
 

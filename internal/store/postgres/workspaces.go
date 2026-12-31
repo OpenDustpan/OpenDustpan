@@ -1142,8 +1142,11 @@ func passStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionR
 		return fmt.Errorf("read the strict claim of the workspace: %w", err)
 	}
 
-	// The job of the claim writes its own state.
-	if codec.SameJob(held.JobID, row.OriginJob) {
+	// Defense in depth: the service selects the claim path before reading
+	// the body. An exclusive claim that arrived later must also require
+	// the parent check and the touch of all addresses.
+	if workspace.StrictCase(held.StrictCase) != workspace.StrictWholeWorkspace &&
+		codec.SameJob(held.JobID, row.OriginJob) {
 		serials := codec.ClaimSerialRow{
 			ClaimID: held.ID, Client: row.Serial, Last: held.LastClientSerial, Base: -1, Force: force,
 		}
