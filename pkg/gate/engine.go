@@ -108,11 +108,9 @@ type Answer struct {
 	Unchecked map[PolicyID][]Group
 }
 
-// Engine is the policy engine port: the linked Cedar adapter and the
-// adapter of an external Cedar service implement it. Access limits always
-// use the linked adapter, so an outage of the service never refuses every
-// call.
-type Engine interface {
+// PolicyChecker is the part of the Engine port that type-checks policies and
+// answers what they need.
+type PolicyChecker interface {
 	// Version names the engine and its version, for example
 	// "cedar-go/1.2.3". A gate stores the version that it passed at save
 	// (CheckedWith), so the Service checks it again after an upgrade.
@@ -143,6 +141,11 @@ type Engine interface {
 	// false. It returns nil when it cannot tell, and ErrInvalid for a policy that
 	// Check refuses. The answer decides nothing: a save warns with it.
 	NeededGroups(ctx context.Context, schema Schema, p Policy) ([]Group, error)
+}
+
+// LimitNamer is the part of the Engine port that reads the names in the
+// text of an access limit.
+type LimitNamer interface {
 	// LimitPrincipals returns the stable IDs of the principals that the text of
 	// an access limit names, in its scope and in its clauses. The list is
 	// sorted and holds each ID once. The save uses it to ask whether the limit
@@ -158,6 +161,10 @@ type Engine interface {
 	// pattern of like and an ID do not count. It returns an error for a text
 	// that does not parse.
 	LimitNamesServer(ctx context.Context, text string) (bool, error)
+}
+
+// Evaluator is the part of the Engine port that evaluates a policy set.
+type Evaluator interface {
 	// Evaluate evaluates set for each request, and returns one answer for
 	// each request in request order. An error of one policy, also a policy
 	// that does not compile, is a diagnostic of each answer, never an error
@@ -170,6 +177,16 @@ type Engine interface {
 	// only for a schema that it cannot use, a request that fails
 	// Request.Validate, or a set that holds two policies with one ID.
 	Evaluate(ctx context.Context, set PolicySet, requests []Request) ([]Answer, error)
+}
+
+// Engine is the policy engine port: the linked Cedar adapter and the
+// adapter of an external Cedar service implement it. Access limits always
+// use the linked adapter, so an outage of the service never refuses every
+// call.
+type Engine interface {
+	PolicyChecker
+	LimitNamer
+	Evaluator
 }
 
 // CheckError is the error that the Service gives for a save whose policies
