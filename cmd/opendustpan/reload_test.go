@@ -102,10 +102,23 @@ type reloadFixture struct {
 	logs    *lockedBuffer
 }
 
-// newReloadFixture resolves the serve settings as serve does at start, with
-// the configuration file text, the arguments args and the variables env,
-// and answers a reloader on them.
+// newReloadFixture is uncheckedReloadFixture with the checks of the start. They
+// mark the values that the log can show.
 func newReloadFixture(t *testing.T, text string, env map[string]string, args ...string) *reloadFixture {
+	t.Helper()
+
+	fx := uncheckedReloadFixture(t, text, env, args...)
+	if err := fx.r.flags.check(); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+
+	return fx
+}
+
+// uncheckedReloadFixture resolves the serve settings as serve does at start,
+// with the configuration file text, the arguments args and the variables env,
+// and answers a reloader on them.
+func uncheckedReloadFixture(t *testing.T, text string, env map[string]string, args ...string) *reloadFixture {
 	t.Helper()
 
 	path := writeConfig(t, text)
@@ -186,7 +199,7 @@ func (fx *reloadFixture) write(t *testing.T, text string) {
 func (fx *reloadFixture) installation() string {
 	for _, r := range fx.r.current {
 		if r.Setting.Name() == "installation" {
-			return r.Value
+			return r.Shown()
 		}
 	}
 
@@ -490,7 +503,7 @@ func TestResolveReloadKeepsTheStartFlags(t *testing.T) {
 
 	got := map[string]string{}
 	for _, r := range resolved {
-		got[r.Setting.Name()] = r.Value + "@" + string(r.Source)
+		got[r.Setting.Name()] = r.Shown() + "@" + string(r.Source)
 	}
 
 	if got["listen"] != ":7000@flag" || got["log-level"] != "debug@env" {

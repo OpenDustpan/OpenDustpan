@@ -22,18 +22,19 @@ func logCapture() (*slog.Logger, *bytes.Buffer) {
 }
 
 // With the opt-out, Open starts on a wide database file, logs one warning for
-// each wide file with its path and mode, and changes no mode.
+// each wide file with its name and mode and no path, and changes no mode.
 func TestOpenAllowWideFileModeStartsAndWarns(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]struct {
 		file string
+		name string
 		mode os.FileMode
 	}{
-		"database 0644": {"", 0o644},
-		"database 0660": {"", 0o660},
-		"wal 0644":      {"-wal", 0o644},
-		"shm 0604":      {"-shm", 0o604},
+		"database 0644": {"", "database file", 0o644},
+		"database 0660": {"", "database file", 0o660},
+		"wal 0644":      {"-wal", "-wal file", 0o644},
+		"shm 0604":      {"-shm", "-shm file", 0o604},
 	}
 
 	for name, tc := range cases {
@@ -60,9 +61,9 @@ func TestOpenAllowWideFileModeStartsAndWarns(t *testing.T) {
 
 			text := logs.String()
 			if !strings.Contains(text, "allows group or other access") ||
-				!strings.Contains(text, db+tc.file) ||
-				!strings.Contains(text, fmt.Sprintf("mode=%04o", tc.mode)) {
-				t.Fatalf("log = %q, want a warning with the file %q and mode %04o", text, db+tc.file, tc.mode)
+				!strings.Contains(text, fmt.Sprintf("file=%q mode=%04o", tc.name, tc.mode)) ||
+				strings.Contains(text, filepath.Dir(db)) {
+				t.Fatalf("log = %q, want a warning with the %s, mode %04o and no path", text, tc.name, tc.mode)
 			}
 
 			// SQLite recreates -wal and -shm with the mode of the database file,
@@ -231,7 +232,7 @@ func TestCheckFileModeAllowWide(t *testing.T) {
 
 // A database file alone, with mode 0644, gets a -wal and a -shm file from
 // SQLite when it connects, with the same mode. Open warns for each of the three
-// files, once for each path, though no sidecar file existed before Open.
+// files, once for each file, though no sidecar file existed before Open.
 func TestOpenAllowWideFileModeWarnsForSidecarFilesThatSQLiteMakes(t *testing.T) {
 	t.Parallel()
 
@@ -251,8 +252,8 @@ func TestOpenAllowWideFileModeWarnsForSidecarFilesThatSQLiteMakes(t *testing.T) 
 
 	text := logs.String()
 
-	for _, name := range []string{db, db + "-wal", db + "-shm"} {
-		if got := strings.Count(text, "file="+name+" "); got != 1 {
+	for _, name := range []string{"database file", "-wal file", "-shm file"} {
+		if got := strings.Count(text, "file="+strconv.Quote(name)+" "); got != 1 {
 			t.Fatalf("log has %d warnings for %s, want 1:\n%s", got, name, text)
 		}
 	}

@@ -78,6 +78,9 @@ func dynamicEnvReadsAllowed() map[string]siteAllowance {
 			"the layered lookup of the settings; its name comes from the Settings table",
 			1,
 		},
+		"internal/cli/refusal.go#Setting.SourceIn": {
+			reason: "the name comes from the declaration, and only the presence of the value is used", sites: 1,
+		},
 		"internal/cli/setting.go#EnvInt": {
 			"the layered lookup of the settings; its name comes from the Settings table",
 			1,
@@ -187,7 +190,7 @@ func envReaderValuesAllowed() map[string]valueUse {
 			reason: "the log sink reader reads the secrets of the log sinks",
 			vars:   sinkVars(),
 		},
-		"cmd/opendustpan/main.go#serveFlags.run": {
+		"cmd/opendustpan/admintoken.go#serveFlags.adminAuthenticator": {
 			sites:  1,
 			reason: "the admin token loader reads the token variables through the layered lookup of the settings",
 			vars: append([]string{

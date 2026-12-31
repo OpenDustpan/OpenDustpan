@@ -43,7 +43,7 @@ func remoteChecks(
 ) []checkResult {
 	const rerun = "run opendustpan doctor again"
 
-	if err := cli.ByFlag("server").CheckURL(server); err != nil {
+	if err := cli.CheckServer(d.source("server"), server); err != nil {
 		return []checkResult{{statusFail, nameServerKind, err.Error()}}
 	}
 

@@ -27,7 +27,10 @@ func TestFingerprintNeverPrints(t *testing.T) {
 		t.Errorf("String() = %q, want empty", got)
 	}
 
-	resolved := []Resolved{{Setting: nil, Source: SourceFile, Value: "set", Layers: nil, fingerprint: fp}}
+	resolved := []Resolved{{
+		Setting: nil, Source: SourceFile, Layers: nil, layersEqual: false, value: nil, empty: false, checked: false,
+		fingerprint: fp,
+	}}
 
 	for _, verb := range []string{"%v", "%+v", "%#v"} {
 		text := fmt.Sprintf(verb, resolved)

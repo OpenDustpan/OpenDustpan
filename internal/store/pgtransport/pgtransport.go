@@ -18,7 +18,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Mode is the effective transport of one host of a PostgreSQL connection.
@@ -105,7 +104,7 @@ func (e *FallbackError) Unwrap() error { return ErrFallback }
 // (sslrootcert, sslcert, sslkey) during the parse. The parse error of pgx
 // hides the password of the URL.
 func Parse(url string) (Transport, error) {
-	cfg, err := pgxpool.ParseConfig(url)
+	cfg, err := ParseConfig(url)
 	if err != nil {
 		return Transport{}, fmt.Errorf("parse the database URL: %w", err)
 	}

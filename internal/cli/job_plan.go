@@ -163,7 +163,7 @@ func parseJobPlan(ctx context.Context, args []string, stderr io.Writer) (jobPlan
 			return
 		}
 
-		fs.PrintDefaults()
+		PrintDefaults(fs, JobPlanCommand(nil).Settings)
 	}
 
 	tls12Err := server.register(fs)
@@ -174,7 +174,7 @@ func parseJobPlan(ctx context.Context, args []string, stderr io.Writer) (jobPlan
 		return none, fmt.Errorf("read settings: %w", tls12Err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := Parse(fs, args); err != nil {
 		return none, fmt.Errorf("parse flags: %w", err)
 	}
 

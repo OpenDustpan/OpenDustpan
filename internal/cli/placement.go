@@ -75,6 +75,8 @@ type placementAddFlags struct {
 // It returns the error of the server flags, so the command stops before it
 // sends a request.
 func (p *placementAddFlags) registerAll(fs *flag.FlagSet, server *serverFlags) error {
+	fs.Usage = func() { PrintUsage(fs, PlacementAddCommand(nil).Settings) }
+
 	p.register(fs)
 
 	return server.register(fs)
@@ -135,21 +137,19 @@ func (p *placementAddFlags) body(fs *flag.FlagSet, command, usage string) (place
 
 func (p *placementAddFlags) check() error {
 	if p.tool != collection.ToolPulumi && p.tool != collection.ToolOpenTofu {
-		return fmt.Errorf(
-			"--tool %q is not valid: %w: use pulumi or opentofu", p.tool, collection.ErrInvalidPlacementTool,
-		)
+		return ByFlag("tool").Refuse(SourceFlag, errToolCode, collection.ErrInvalidPlacementTool)
 	}
 	if _, err := collection.ParsePattern(p.project); err != nil {
-		return fmt.Errorf("--project is not valid: %w", err)
+		return ByFlag("project").Refuse(SourceFlag, errUnitPattern, err)
 	}
 	if _, err := collection.ParsePattern(p.stack); err != nil {
-		return fmt.Errorf("--stack is not valid: %w", err)
+		return ByFlag("stack").Refuse(SourceFlag, errUnitPattern, err)
 	}
 	// The collection is a stable ID or a name that the command resolves once
 	// against the collection list.
 	if !validCollectionID(p.collection) {
 		if _, err := collection.ParseName(p.collection); err != nil {
-			return fmt.Errorf("--collection is not valid: %w", err)
+			return ByFlag("collection").Refuse(SourceFlag, errCollection, err)
 		}
 	}
 	return nil
@@ -223,7 +223,7 @@ func PlacementAdd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -353,12 +353,13 @@ func PlacementList(ctx context.Context, args []string, stdout, stderr io.Writer)
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, PlacementListCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -425,12 +426,13 @@ func PlacementDelete(ctx context.Context, args []string, stdout, stderr io.Write
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, PlacementDeleteCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 

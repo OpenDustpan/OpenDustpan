@@ -50,7 +50,18 @@ Each security test below sends hostile input to one layer, as if the other layer
 ## 5. Pull request 4: e2e matrix and definition of done
 
 - [x] 5.1 Make the matrix of task 1.10 pass with the NEW test identity providers in e2e/signin.go. It uses the existing routes `GET /api/server/sign-in/{}` and `GET /api/server/sign-in/{}/callback` with a session cookie, `POST /api/dustpan/v1/sign-in/passkey/begin` and `POST /api/dustpan/v1/sign-in/passkey/finish` with a passkey credential, and `POST /api/dustpan/v1/me/tokens` with the session cookie for a personal access token. Check: `go test -tags e2e ./e2e/ -run '^TestSignInMatrix$' -count=1` passes on sqlite and postgres.
-- [ ] 5.2 SECURITY. The Opus security review (rev2) covers the exact head of each code pull request of this change. A new push needs a new verdict. Do not queue the pull request before the review says CLEAN on the exact head. Check: the review comment names the head sha and the verdict CLEAN, and lists each layer with its test.
+- [ ] 5.2 SECURITY. The Opus security review (rev2) covers the exact head of each code pull request of this change. A new push needs a new verdict. Do not queue the pull request before the review says CLEAN on the exact head. Check: the review comment names the head sha and the verdict CLEAN, and lists each layer with its test. **Historical deviation: this pre-queue review was missed for #5732, #6109, #6149, #6174 and #6175. It is not recorded as met. See `deviations.md` and the replacement acceptance gate in section 6.**
 - [x] 5.3 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request.
 - [x] 5.4 Not applicable: ADR 397, which this change implements, and its lines in `docs/adr/INDEX.md` are on main already. This change adds no ADR.
-- [ ] 5.5 Route actions, docs pages, usability walk. Check: `make check` has zero findings. Confirmed by: CI (the agent runs the fast checks only)
+- [x] 5.5 Route actions, docs pages, usability walk. Check: `make check` has zero findings. Confirmed by: CI (the agent runs the fast checks only)
+
+
+## 6. Replacement acceptance gate (owner decision, 31 December 2026)
+
+The owner accepted a replacement acceptance procedure for this change on
+31 December 2026. It replaces neither the historical record nor task 5.2.
+- [x] 6.1 Independent security review of the integrated sign-in implementation. Verdict at `16d05e9ae`: no blocking defect in the reviewed CAS/header paths; OIDC/OAuth egress is deferred under ADR 321 Consequences and recorded in `deviations.md`.
+- [x] 6.2 All six authentication methods run through the real server binary on SQLite and PostgreSQL, including CAS and trusted headers. 35 pass, 0 skip at `fca821731bab3bf845900573b788411a8a2d4adc` (merged as `16d05e9ae`); see `deviations.md`.
+- [x] 6.3 Negative cases and audit attribution through the real binary on both stores. `TestCASSignIn`, `TestHeaderSignInRefusals`, `TestSignInBinaryRefusals` and `TestSignInProvidersUnavailable` passed in the same final-head binary run; see `deviations.md`.
+- [x] 6.4 Multi-instance coverage on PostgreSQL. `E2E_INSTANCES=2 ... TestSignInAcrossInstances` passed 1/1 on the final head; see `deviations.md`.
+- [x] 6.5 Minimal anonymous health probes with no sign-in provider read; ordinary authenticated requests fail closed. The binary probe test sends no Authorization header, checks minimal bodies and cold fail-closed 503; see `deviations.md`.

@@ -45,9 +45,11 @@ func TestDatabaseAllowWideFileModeSetting(t *testing.T) {
 				t.Fatalf("Resolve: %v", err)
 			}
 
+			cli.MarkDeclared(resolved, []string{cli.ComponentAPI})
+
 			got := resolvedFor(t, resolved, key)
-			if got.Value != tc.wantValue || got.Source != tc.wantSource {
-				t.Fatalf("%s = %q from %q, want %q from %q", key, got.Value, got.Source, tc.wantValue, tc.wantSource)
+			if got.Shown() != tc.wantValue || got.Source != tc.wantSource {
+				t.Fatalf("%s = %q from %q, want %q from %q", key, got.Shown(), got.Source, tc.wantValue, tc.wantSource)
 			}
 		})
 	}

@@ -325,6 +325,10 @@ func TestCollectionCommandsRejectUnsafeTokens(t *testing.T) {
 			if got.Error == "" || got.Output != "" {
 				t.Fatal("unsafe token did not stop the command")
 			}
+
+			if source == "public file" && !strings.Contains(got.Error, "set by the variable") {
+				t.Errorf("token file refusal %q does not name the variable source", got.Error)
+			}
 		})
 	}
 }

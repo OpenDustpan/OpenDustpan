@@ -71,7 +71,12 @@ func readDevKey(path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w: the first line is not the line of dev", path, errDevKeyFile)
 	}
 
-	return decodeKey(path, rest)
+	key, err := decodeKey(rest)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
+	return key, nil
 }
 
 // devTokenSource says where the administrator token of dev comes from.
@@ -165,7 +170,7 @@ func readDevTokenFile(path string) (devToken, error) {
 		return devToken{}, checkErr
 	}
 
-	tokens, err := client.ReadAdminTokenFile(path)
+	tokens, err := client.ReadAdminTokenFile(path, cli.SourceFlag)
 	if err != nil {
 		return devToken{}, err
 	}

@@ -35,7 +35,7 @@ revision of the resource. Each item has these fields:
 | `key` | The name of the setting. |
 | `scope` | The scope that declares the setting. |
 | `kind` | The kind of the value: `string`, `int` or `bool`. |
-| `value` | The effective value. It is `null` for a secret. |
+| `value` | The effective value. It is `null` for a secret and `set` for a setting that holds a file path. It is `set` for a text that the server did not check, for example `--oidc-provider` in a process with only the worker component. |
 | `default` | The value that the setting has when no other layer sets it. It is `null` for a secret. |
 | `source` | The layer that gives the value: `default`, `database`, `file`, `env` or `flag`. |
 | `locked` | `true` when the static layer sets the key. A locked key shows `lockedBy`. |

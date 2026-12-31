@@ -11,14 +11,14 @@ import (
 // each resolved setting with its key, its effective value as the new value,
 // and its layer. A start entry records values, not a change, so Old stays
 // nil.
-// Resolve already replaced the value of a sensitive setting with set or not
-// set, so no sensitive value reaches the entry (decision 6).
+// Shown hides a sensitive value and a value that this process did not check.
 func AuditSettings(resolved []Resolved) []audit.Change {
 	out := make([]audit.Change, 0, len(resolved))
 
-	for _, r := range resolved {
+	for i := range resolved {
+		r := &resolved[i]
 		out = append(out, audit.Change{
-			Key: r.Setting.Name(), Old: nil, New: r.Value, Layer: string(r.Source), TakesEffect: "",
+			Key: r.Setting.Name(), Old: nil, New: r.Shown(), Layer: string(r.Source), TakesEffect: "",
 		})
 	}
 

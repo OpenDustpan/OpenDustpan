@@ -624,7 +624,10 @@ The action is `server:manage-settings`, and the kind is `change`.
   difference between two start entries. The entry does not show a value that
   the database holds: such a setting has the layer `default` as a database
   default in the entry. The [settings API](../reference/settings-api.md) shows
-  the effective value and its source.
+  the effective value and its source. The entry holds every declared serve
+  setting, including the six direct secret variables and the six variables
+  that name their files. The entry follows the rules of the start log: a value shows only after a check of the process, a losing override
+  shows `set`, and an unknown or invalid value shows `set` or is refused.
 - When a reload of the configuration file changes a value, the server
   writes one entry with the channel `config-file`. Its `changes` hold each
   changed setting with its `old` and its `new` value, and `takesEffect`.
@@ -648,10 +651,11 @@ gives the action that the read needs.
 A sensitive setting (the database URL and each secret) shows only `set` or
 `not set`, never the value. The same applies to a setting that holds a file
 path, for example the path of the admin tokens, the key-encryption key, the
-signing key of the checkpoints, a sign-in secret or a sink secret. An entry
-never holds raw rejected input, a secret fragment or a hash of a secret. When
-the server cannot write the start entry, the start stops. When it cannot write
-the entry of a reload, it keeps the old configuration and the reload fails.
+signing key of the checkpoints, a sign-in secret or a sink secret. A setting
+that the process did not check shows `set` too. An entry never holds raw
+rejected input, a secret fragment or a hash of a secret. When the server cannot
+write the start entry, the start stops. When it cannot write the entry of a
+reload, it keeps the old configuration and the reload fails.
 
 ## Schedule interval entries
 

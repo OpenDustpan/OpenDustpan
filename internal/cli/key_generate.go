@@ -50,9 +50,10 @@ func runKeyGenerate(_ context.Context, args []string, stdout, stderr io.Writer) 
 
 	fs := flag.NewFlagSet("key generate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, KeyGenerateCommand().Settings) }
 	ByFlag("out").String(fs, &out)
 
-	if err := fs.Parse(args); err != nil {
+	if err := Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -67,10 +68,10 @@ func runKeyGenerate(_ context.Context, args []string, stdout, stderr io.Writer) 
 
 	if writeErr := writeNewKey(path); writeErr != nil {
 		if errors.Is(writeErr, ErrKeyFileExists) {
-			return fmt.Errorf("%w: %s: set --out to a new path", ErrKeyFileExists, path)
+			return ByFlag("out").Refuse(SourceFlag, errKeyExists, ErrKeyFileExists)
 		}
 
-		return fmt.Errorf("make the key file %s: %w", path, writeErr)
+		return ByFlag("out").Refuse(SourceFlag, errKeyWrite, writeErr)
 	}
 
 	_, err = fmt.Fprintf(stdout, "key file: %s\n"+

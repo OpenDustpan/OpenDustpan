@@ -79,6 +79,9 @@ func RunnerPoolsListCommand(run RunFunc) Command {
 
 // runnerPoolsFlags holds the parsed flags of the runner pools list command.
 type runnerPoolsFlags struct {
+	// fs is the flag set of the command. A refusal reads the source of a value
+	// from it.
+	fs         *flag.FlagSet
 	server     string
 	caFile     string
 	allowTLS12 bool
@@ -91,9 +94,11 @@ type runnerPoolsFlags struct {
 func parseRunnerPoolsFlags(args []string, stderr io.Writer) (runnerPoolsFlags, string, error) {
 	fs := flag.NewFlagSet(runnerPoolsCommand, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, RunnerPoolsListCommand(nil).Settings) }
 
 	var f runnerPoolsFlags
 
+	f.fs = fs
 	ByFlag("server").String(fs, &f.server)
 	ByFlag("ca-file").String(fs, &f.caFile)
 	tls12Err := ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
@@ -104,7 +109,7 @@ func parseRunnerPoolsFlags(args []string, stderr io.Writer) (runnerPoolsFlags, s
 		return f, "", fmt.Errorf("read settings: %w", tls12Err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := Parse(fs, args); err != nil {
 		return f, "", fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -147,7 +152,7 @@ func RunnerPoolsList(ctx context.Context, args []string, stdout, stderr io.Write
 		)
 	}
 
-	if checkErr := ByFlag("server").CheckURL(server); checkErr != nil {
+	if checkErr := CheckServer(ByFlag("server").SourceIn(f.fs), server); checkErr != nil {
 		return checkErr
 	}
 
