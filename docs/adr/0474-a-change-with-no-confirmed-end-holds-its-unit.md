@@ -7,7 +7,10 @@ Changes:
 - Extends ADR 439 decisions 1 and 16: a stored hold on the unit is the fence, and a restore keeps it and its release.
 - Extends ADR 368 decision 4: the held address set is a hold with a scope, and the whole unit is an interim state.
 - Extends ADR 28 decision 6: one more route releases a hold, because the tools cannot send a reason.
-- Changes ADR 481 decision 1: a signed result ends the hold only when the server has the durable final state of the attempt. A missing or refused final state keeps the hold, even after an exit code of the tool.
+
+Changed by:
+
+- ADR 481 changes decision 2: a signed result ends the hold only when the server has the durable final state of the attempt. A missing or refused final state keeps the hold, even after an exit code of the tool.
 
 ## Context
 

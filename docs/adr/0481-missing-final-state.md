@@ -5,6 +5,7 @@ Status: accepted · 2026-12-31. The project owner decided the three options of [
 Changes:
 
 - Changes ADR 439 decisions 1 and 16: a signed finish cannot clear a hold for a missing final state. A person reconciles the resources before release.
+- Changes ADR 474 decision 2: a signed result ends the hold only when the server has the durable final state of the attempt. A refresh cannot clear it.
 - Changes ADR 368 decision 4: a refresh cannot clear this hold. A person needs forced write access to release it.
 - Changes ADR 133 decision 11: the session can send the recovery file before the finish in the same late window.
 - Extends ADR 26 decision 3: a whole-workspace hold can take the place of the lock for a manual recovery write.

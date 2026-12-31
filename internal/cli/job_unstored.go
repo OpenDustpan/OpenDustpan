@@ -278,7 +278,9 @@ func runUnstoredRead(ctx context.Context, target unstoredTarget, basePath, comma
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: %s: server answered %d", ErrInventoryRequest, command, resp.StatusCode)
+		refused := decodeInventoryError(resp)
+		return fmt.Errorf("%w: %s: %s", ErrInventoryRequest, command,
+			inventoryAnswerText(resp.StatusCode, refused.text, command))
 	}
 	file, err := os.OpenFile(target.out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
