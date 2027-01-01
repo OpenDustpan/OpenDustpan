@@ -253,7 +253,7 @@ func OpenInstallationKey(ctx context.Context, wrapper Wrapper, k WrappedKey) ([]
 		return nil, fmt.Errorf("open installation key of %s: %w", k.Scope.ID, ErrKeyNotConfigured)
 	}
 
-	key, err := wrapper.Unwrap(ctx, k.Ciphertext, installationAAD(k.Scope.ID))
+	key, err := UnwrapStored(ctx, wrapper, k.WrapperID, k.Ciphertext, installationAAD(k.Scope.ID))
 	if err != nil {
 		return nil, fmt.Errorf("open installation key of %s: %w", k.Scope.ID, err)
 	}

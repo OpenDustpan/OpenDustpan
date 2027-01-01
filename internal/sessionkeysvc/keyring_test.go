@@ -210,6 +210,7 @@ func TestRingStart(t *testing.T) {
 	t.Run("AVersionThatDoesNotUnwrapStopsTheStart", ringStartAVersionThatDoesNotUnwrapStopsTheStart)
 
 	t.Run("ACiphertextMovedToAnotherIDDoesNotUnwrap", ringStartACiphertextMovedToAnotherIDDoesNotUnwrap)
+	t.Run("RefusesVersionOfAnotherWrapper", ringStartRefusesVersionOfAnotherWrapper)
 
 	t.Run("UnknownKeyIDsMakeOneReloadEach10Seconds", ringStartUnknownKeyIDsMakeOneReloadEach10Seconds)
 
@@ -643,6 +644,22 @@ func ringStartACiphertextMovedToAnotherIDDoesNotUnwrap(t *testing.T) {
 	moved.Put(b)
 
 	_, err := sessionkeysvc.NewRing(t.Context(), config(moved, h.Wrapper, h.Clock))
+	is(t, err, sessionkeysvc.ErrKeyUnwrap)
+}
+
+// ringStartRefusesVersionOfAnotherWrapper relabels a version whose ciphertext
+// the wrapper of the ring opens. The ring must refuse it by its stored wrapper
+// ID, so a row never opens under a key that it does not name.
+func ringStartRefusesVersionOfAnotherWrapper(t *testing.T) {
+	t.Parallel()
+
+	h := sessionkeytest.NewRingHarness(t)
+	relabeled := sessionkeytest.NewMemKeyStore()
+	w := h.Store.Raw()[0]
+	w.WrapperID = "builtin-other"
+	relabeled.Put(w)
+
+	_, err := sessionkeysvc.NewRing(t.Context(), config(relabeled, h.Wrapper, h.Clock))
 	is(t, err, sessionkeysvc.ErrKeyUnwrap)
 }
 

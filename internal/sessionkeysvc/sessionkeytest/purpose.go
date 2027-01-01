@@ -239,7 +239,7 @@ func purposeNoSealingVersionIsNoSealingKey(t *testing.T, h RingHarness) {
 	c, err := h.Wrapper.Wrap(t.Context(), key, []byte("session-key\x00"+future.ID))
 	wantOK(t, err)
 
-	future.Ciphertext = c
+	future.Ciphertext, future.WrapperID = c, h.Wrapper.ID()
 	store.Put(future)
 
 	r, err := sessionkeysvc.NewRing(t.Context(), sessionkeysvc.RingConfig{
