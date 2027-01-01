@@ -567,6 +567,7 @@ func applyNoticeBackup(t *testing.T, s any, x revExport, d backup.SwapDecision) 
 	if _, _, err = st.StageRestore(t.Context(), area, in); err != nil {
 		t.Fatal(err)
 	}
+	confirmFoundStay(t, st, held.Claim.Step(backup.RestoreStepSwap), id)
 	_, err = st.ApplyRestoreArea(t.Context(), held.Claim.Step(backup.RestoreStepSwap), area, d)
 	return id, err
 }

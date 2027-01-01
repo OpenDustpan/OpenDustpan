@@ -135,6 +135,12 @@ func (maintenanceStore) GetState(context.Context) (maintenance.State, error) {
 
 func (maintenanceStore) SetState(context.Context, maintenance.State) error { return nil }
 
+func (maintenanceStore) EnterMaintenance(context.Context) (int64, error) {
+	return 0, maintenance.ErrStateChanged
+}
+
+func (maintenanceStore) MoveBack(context.Context, int64) error { return nil }
+
 func (s maintenanceStore) LeaveMaintenance(ctx context.Context) error {
 	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }

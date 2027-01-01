@@ -19,6 +19,14 @@ import (
 func restoreUncheckedCases() []restoreCase {
 	return []restoreCase{
 		{
+			name: "a replacement restore keeps an operator entry after the unchecked restore",
+			test: testJoinAfterUnchecked,
+		},
+		{
+			name: "a replacement restore keeps an operator entry before confirmation",
+			test: testJoinBeforeConfirm,
+		},
+		{
 			name: "a restore with checked data ends the maintenance mode of an earlier unchecked restore",
 			test: testRestoreAfterUnchecked,
 		},
@@ -108,10 +116,46 @@ func testRestoreAfterUnchecked(t *testing.T, newStore RestoreFactory) {
 	mustState(t, r.st, maintenance.StateNormal)
 }
 
+func testJoinAfterUnchecked(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r, _, b := uncheckedRig(t, newStore)
+	joinByOperator(t, r.st)
+	r.mustRestoreWithOperator(t, b)
+}
+
+// joiningMaintenance lets an operator enter between the restore's entry and its confirmation.
+type joiningMaintenance struct {
+	StateMaintenance
+}
+
+func (m joiningMaintenance) EnterWith(
+	ctx context.Context,
+	opts maintenance.EnterOptions,
+) (maintenance.EnterResult, error) {
+	result, err := m.StateMaintenance.EnterWith(ctx, opts)
+	if err != nil {
+		return result, err
+	}
+
+	return result, m.State.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateMaintenance)
+}
+
+func testJoinBeforeConfirm(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r, _, _ := uncheckedRig(t, newStore)
+	b := r.service(t, workerService{
+		owner: "instance-c", ops: nil, live: nil, blobs: nil, lockWait: 0, afterApply: nil,
+		maint: joiningMaintenance{StateMaintenance: StateMaintenance{State: r.st, Hold: false}},
+	})
+	r.mustRestoreWithOperator(t, b)
+}
+
 func testFailedRestoreAfterUnchecked(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, id, _ := uncheckedRig(t, newStore)
+	r, id, good := uncheckedRig(t, newStore)
 
 	// The later restore takes the maintenance mode over and then fails, so its
 	// end must decide about the mode.
@@ -127,6 +171,13 @@ func testFailedRestoreAfterUnchecked(t *testing.T, newStore RestoreFactory) {
 
 	r.mustUnchecked(t, id)
 	mustState(t, r.st, maintenance.StateMaintenance)
+
+	// The failed attempt joined the mode, but no operator did.
+	last := r.start(t, good, false, false)
+	r.driveToEnd(t, good, last)
+	r.mustRestoredOnce(t, last)
+	r.mustUnchecked(t, "")
+	mustState(t, r.st, maintenance.StateNormal)
 }
 
 // refusingSwap is a live store whose swap finds a damaged staging area, so the
@@ -148,6 +199,12 @@ func testRestoreAfterUncheckedOperator(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
 	r, _, b := uncheckedRigAfter(t, newStore, func(r *workerRig) { enterByOperator(t, r.st) })
+
+	r.mustRestoreWithOperator(t, b)
+}
+
+func (r *workerRig) mustRestoreWithOperator(t *testing.T, b *backup.RestoreService) {
+	t.Helper()
 
 	next := r.start(t, b, false, false)
 

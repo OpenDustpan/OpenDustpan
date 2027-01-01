@@ -41,19 +41,13 @@ func CheckSwapRetryAfterFaults(t *testing.T, s SwapFaultStore, ports RunnerPorts
 
 	ctx := t.Context()
 	seeded := seedTwoStateVersions(t, s)
-	staged := StageRestoreArea(t, s)
+	staged := stageInNormal(t, s)
 
 	// The runner joins after the export, in normal operation.
-	if err := s.SetState(ctx, maintenance.StateNormal); err != nil {
-		t.Fatalf("leave maintenance mode: %v", err)
-	}
-
 	joined := joinBackupRunner(t, ports, mustGetNamespace(t, s, seeded.ns.Name), "linux-1")
 	issueRunnerCredentials(t, s, ports, joined.pool, joined.runner)
 
-	if err := s.SetState(ctx, maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	enterForSwap(t, s, staged.Swap, staged.ID)
 
 	before := mustGetNamespace(t, s, seeded.ns.Name)
 

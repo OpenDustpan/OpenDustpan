@@ -12204,6 +12204,21 @@ func (q *Queries) GetMFAPendingSignIn(ctx context.Context, digest string) (MfaPe
 	return i, err
 }
 
+const getMaintenanceEntries = `-- name: GetMaintenanceEntries :one
+SELECT maintenance_entries
+FROM installation
+WHERE id = 1
+`
+
+// The count of the entries of maintenance mode. It is the number of the last
+// entry.
+func (q *Queries) GetMaintenanceEntries(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getMaintenanceEntries)
+	var maintenance_entries int64
+	err := row.Scan(&maintenance_entries)
+	return maintenance_entries, err
+}
+
 const getManualLock = `-- name: GetManualLock :one
 SELECT holder, reason, since_ms
 FROM manual_locks
@@ -13947,22 +13962,42 @@ func (q *Queries) GetRestoreAuditEvents(ctx context.Context, id string) (GetRest
 }
 
 const getRestoreMaintenance = `-- name: GetRestoreMaintenance :one
-SELECT state, maintenance_entered
-FROM restores
-WHERE id = ?
+SELECT r.state, r.maintenance_entered,
+    CAST(r.maintenance_leaves = i.maintenance_leaves AS INTEGER) AS same_stay,
+    r.maintenance_entry, i.state AS installation_state,
+    i.maintenance_entries, i.maintenance_leaves
+FROM restores AS r
+CROSS JOIN installation AS i
+WHERE r.id = ? AND i.id = 1
 `
 
 type GetRestoreMaintenanceRow struct {
 	State              string
 	MaintenanceEntered int64
+	SameStay           int64
+	MaintenanceEntry   int64
+	InstallationState  string
+	MaintenanceEntries int64
+	MaintenanceLeaves  int64
 }
 
-// Reads the state of one restore and whether it holds the maintenance mode
-// that it entered.
+// Reads the state of one restore together with the installation, in one
+// snapshot. maintenance_entered is whether the restore entered maintenance
+// mode itself. same_stay is whether maintenance mode did not end since the
+// restore recorded its stay: it is false also when another stay started since.
+// A restore that recorded no stay holds -1, which matches no count.
 func (q *Queries) GetRestoreMaintenance(ctx context.Context, id string) (GetRestoreMaintenanceRow, error) {
 	row := q.db.QueryRowContext(ctx, getRestoreMaintenance, id)
 	var i GetRestoreMaintenanceRow
-	err := row.Scan(&i.State, &i.MaintenanceEntered)
+	err := row.Scan(
+		&i.State,
+		&i.MaintenanceEntered,
+		&i.SameStay,
+		&i.MaintenanceEntry,
+		&i.InstallationState,
+		&i.MaintenanceEntries,
+		&i.MaintenanceLeaves,
+	)
 	return i, err
 }
 
@@ -21237,6 +21272,30 @@ func (q *Queries) JobTerminalInUnit(ctx context.Context, arg JobTerminalInUnitPa
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const joinUncheckedRestore = `-- name: JoinUncheckedRestore :execrows
+UPDATE restores
+SET maintenance_entry = maintenance_entry + 1
+WHERE id = ? AND maintenance_entry = ? AND maintenance_leaves = ?
+    AND data_unchecked = 1 AND maintenance_entered = 1 AND state = 'failed'
+`
+
+type JoinUncheckedRestoreParams struct {
+	ID                string
+	MaintenanceEntry  int64
+	MaintenanceLeaves int64
+}
+
+// An unchecked restore may pass its stay to the next restore only when
+// nobody else entered it. Count the new restore's join on the keeper too,
+// so a failure before the swap still lets a later restore take over.
+func (q *Queries) JoinUncheckedRestore(ctx context.Context, arg JoinUncheckedRestoreParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, joinUncheckedRestore, arg.ID, arg.MaintenanceEntry, arg.MaintenanceLeaves)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const journalBatchRefs = `-- name: JournalBatchRefs :many
@@ -33122,6 +33181,24 @@ func (q *Queries) LockDueFollowsDelivery(ctx context.Context, arg LockDueFollows
 	return i, err
 }
 
+const lockInstallationState = `-- name: LockInstallationState :one
+UPDATE installation
+SET state = state
+WHERE id = 1
+RETURNING state
+`
+
+// The installation state, with the row locked for the rest of the transaction,
+// so a leave of maintenance mode waits for the end of the swap or restore end
+// that checked the state. SQLite takes the write lock of the database with a
+// no-op update of the row.
+func (q *Queries) LockInstallationState(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, lockInstallationState)
+	var state string
+	err := row.Scan(&state)
+	return state, err
+}
+
 const lockOIDCProviderIssuer = `-- name: LockOIDCProviderIssuer :one
 SELECT issuer FROM oidc_providers WHERE provider_id = ?
 `
@@ -37597,40 +37674,47 @@ func (q *Queries) SetImportUnitTarget(ctx context.Context, arg SetImportUnitTarg
 
 const setInstallationState = `-- name: SetInstallationState :execrows
 UPDATE installation
-SET state = ?
+SET state = ?1,
+    maintenance_entries = maintenance_entries + CASE WHEN ?1 = 'maintenance' THEN 1 ELSE 0 END,
+    maintenance_leaves = maintenance_leaves + CASE WHEN state = 'maintenance' AND ?1 = 'normal' THEN 1 ELSE 0 END
 WHERE id = 1
 `
 
 // Stores the installation state in the seeded row. It changes nothing when
-// the row is missing.
-func (q *Queries) SetInstallationState(ctx context.Context, state string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setInstallationState, state)
+// the row is missing. It counts as SetInstallationStateIf does.
+func (q *Queries) SetInstallationState(ctx context.Context, next string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setInstallationState, next)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
 }
 
-const setInstallationStateIf = `-- name: SetInstallationStateIf :execrows
+const setInstallationStateIf = `-- name: SetInstallationStateIf :one
 UPDATE installation
-SET state = ?
-WHERE id = 1 AND state = ?
+SET state = ?1,
+    maintenance_entries = maintenance_entries + CASE WHEN ?1 = 'maintenance' THEN 1 ELSE 0 END,
+    maintenance_leaves = maintenance_leaves + CASE WHEN state = 'maintenance' AND ?1 = 'normal' THEN 1 ELSE 0 END
+WHERE id = 1 AND state = ?2
+RETURNING maintenance_entries
 `
 
 type SetInstallationStateIfParams struct {
-	State   string
-	State_2 string
+	Next     string
+	Expected string
 }
 
 // Stores next only when the stored state is expected: a compare-and-swap, so
 // enters on several instances of one database stay ordered. It changes
-// nothing when the stored state differs or the row is missing.
+// nothing and returns no row when the stored state differs or the row is
+// missing. It counts each entry, also one that finds maintenance mode on, and
+// each leave, and returns the count of the entries. The counts are here, so
+// that no write of the state can skip them.
 func (q *Queries) SetInstallationStateIf(ctx context.Context, arg SetInstallationStateIfParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setInstallationStateIf, arg.State, arg.State_2)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	row := q.db.QueryRowContext(ctx, setInstallationStateIf, arg.Next, arg.Expected)
+	var maintenance_entries int64
+	err := row.Scan(&maintenance_entries)
+	return maintenance_entries, err
 }
 
 const setJobArtifactSweepCursor = `-- name: SetJobArtifactSweepCursor :exec
@@ -38101,19 +38185,27 @@ func (q *Queries) SetRestoreDevReport(ctx context.Context, arg SetRestoreDevRepo
 
 const setRestoreMaintenanceEntered = `-- name: SetRestoreMaintenanceEntered :execrows
 UPDATE restores
-SET maintenance_entered = ?
+SET maintenance_entered = ?, maintenance_entry = ?, maintenance_leaves = ?
 WHERE id = ? AND state IN ('checking', 'applying')
 `
 
 type SetRestoreMaintenanceEnteredParams struct {
 	MaintenanceEntered int64
+	MaintenanceEntry   int64
+	MaintenanceLeaves  int64
 	ID                 string
 }
 
 // Sets whether one running restore holds the maintenance mode that it
-// entered. A restore that does not run matches no row.
+// entered, with the numbers of its entry and of its stay. A restore that does
+// not run matches no row.
 func (q *Queries) SetRestoreMaintenanceEntered(ctx context.Context, arg SetRestoreMaintenanceEnteredParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setRestoreMaintenanceEntered, arg.MaintenanceEntered, arg.ID)
+	result, err := q.db.ExecContext(ctx, setRestoreMaintenanceEntered,
+		arg.MaintenanceEntered,
+		arg.MaintenanceEntry,
+		arg.MaintenanceLeaves,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}

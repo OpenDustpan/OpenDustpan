@@ -2096,20 +2096,45 @@ SELECT state
 FROM installation
 WHERE id = 1;
 
--- name: SetInstallationState :execrows
--- Stores the installation state in the seeded row. It changes nothing when
--- the row is missing.
+-- name: LockInstallationState :one
+-- The installation state, with the row locked for the rest of the transaction,
+-- so a leave of maintenance mode waits for the end of the swap or restore end
+-- that checked the state. SQLite takes the write lock of the database with a
+-- no-op update of the row.
 UPDATE installation
-SET state = ?
+SET state = state
+WHERE id = 1
+RETURNING state;
+
+-- name: GetMaintenanceEntries :one
+-- The count of the entries of maintenance mode. It is the number of the last
+-- entry.
+SELECT maintenance_entries
+FROM installation
 WHERE id = 1;
 
--- name: SetInstallationStateIf :execrows
+-- name: SetInstallationState :execrows
+-- Stores the installation state in the seeded row. It changes nothing when
+-- the row is missing. It counts as SetInstallationStateIf does.
+UPDATE installation
+SET state = sqlc.arg(next),
+    maintenance_entries = maintenance_entries + CASE WHEN sqlc.arg(next) = 'maintenance' THEN 1 ELSE 0 END,
+    maintenance_leaves = maintenance_leaves + CASE WHEN state = 'maintenance' AND sqlc.arg(next) = 'normal' THEN 1 ELSE 0 END
+WHERE id = 1;
+
+-- name: SetInstallationStateIf :one
 -- Stores next only when the stored state is expected: a compare-and-swap, so
 -- enters on several instances of one database stay ordered. It changes
--- nothing when the stored state differs or the row is missing.
+-- nothing and returns no row when the stored state differs or the row is
+-- missing. It counts each entry, also one that finds maintenance mode on, and
+-- each leave, and returns the count of the entries. The counts are here, so
+-- that no write of the state can skip them.
 UPDATE installation
-SET state = ?
-WHERE id = 1 AND state = ?;
+SET state = sqlc.arg(next),
+    maintenance_entries = maintenance_entries + CASE WHEN sqlc.arg(next) = 'maintenance' THEN 1 ELSE 0 END,
+    maintenance_leaves = maintenance_leaves + CASE WHEN state = 'maintenance' AND sqlc.arg(next) = 'normal' THEN 1 ELSE 0 END
+WHERE id = 1 AND state = sqlc.arg(expected)
+RETURNING maintenance_entries;
 
 -- name: MarkHousekeepingInstalled :execrows
 -- Records the install time of the housekeeping grants, once.
@@ -2344,11 +2369,18 @@ ORDER BY CASE WHEN state IN ('checking', 'applying') THEN 0 ELSE 1 END, ended_at
 LIMIT 1;
 
 -- name: GetRestoreMaintenance :one
--- Reads the state of one restore and whether it holds the maintenance mode
--- that it entered.
-SELECT state, maintenance_entered
-FROM restores
-WHERE id = ?;
+-- Reads the state of one restore together with the installation, in one
+-- snapshot. maintenance_entered is whether the restore entered maintenance
+-- mode itself. same_stay is whether maintenance mode did not end since the
+-- restore recorded its stay: it is false also when another stay started since.
+-- A restore that recorded no stay holds -1, which matches no count.
+SELECT r.state, r.maintenance_entered,
+    CAST(r.maintenance_leaves = i.maintenance_leaves AS INTEGER) AS same_stay,
+    r.maintenance_entry, i.state AS installation_state,
+    i.maintenance_entries, i.maintenance_leaves
+FROM restores AS r
+CROSS JOIN installation AS i
+WHERE r.id = ? AND i.id = 1;
 
 -- name: CountRestoreSwap :one
 -- Counts one try of the swap of one applying restore. The count stops at
@@ -2390,6 +2422,15 @@ SET state = sqlc.arg(state), error = sqlc.arg(error), ended_at_ms = sqlc.arg(end
     maintenance_entered = CASE WHEN data_unchecked = 1 THEN maintenance_entered ELSE 0 END
 WHERE id = sqlc.arg(id) AND state IN ('checking', 'applying');
 
+-- name: JoinUncheckedRestore :execrows
+-- An unchecked restore may pass its stay to the next restore only when
+-- nobody else entered it. Count the new restore's join on the keeper too,
+-- so a failure before the swap still lets a later restore take over.
+UPDATE restores
+SET maintenance_entry = maintenance_entry + 1
+WHERE id = ? AND maintenance_entry = ? AND maintenance_leaves = ?
+    AND data_unchecked = 1 AND maintenance_entered = 1 AND state = 'failed';
+
 -- name: MarkRestoreApplying :execrows
 -- Moves one checking restore to applying with the backup taken before the
 -- apply. Any other state matches no row, so a retry reports no change.
@@ -2419,9 +2460,10 @@ WHERE id = ? AND state IN ('checking', 'applying');
 
 -- name: SetRestoreMaintenanceEntered :execrows
 -- Sets whether one running restore holds the maintenance mode that it
--- entered. A restore that does not run matches no row.
+-- entered, with the numbers of its entry and of its stay. A restore that does
+-- not run matches no row.
 UPDATE restores
-SET maintenance_entered = ?
+SET maintenance_entered = ?, maintenance_entry = ?, maintenance_leaves = ?
 WHERE id = ? AND state IN ('checking', 'applying');
 
 -- name: BumpFailoverVersions :execrows

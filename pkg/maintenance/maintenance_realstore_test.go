@@ -2,8 +2,10 @@ package maintenance_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/placementtest"
@@ -27,14 +29,14 @@ type racingState struct {
 	beforeSetIf func()
 }
 
-func (r *racingState) SetStateIf(ctx context.Context, expected, next maintenance.State) error {
-	if fn := r.beforeSetIf; fn != nil && expected == maintenance.StateNormal && next == maintenance.StateMaintenance {
+func (r *racingState) EnterMaintenance(ctx context.Context) (int64, error) {
+	if fn := r.beforeSetIf; fn != nil {
 		r.beforeSetIf = nil
 
 		fn()
 	}
 
-	return r.Store.SetStateIf(ctx, expected, next)
+	return r.Store.EnterMaintenance(ctx)
 }
 
 // realStack is the real store with the services that a forced enter works on.
@@ -212,4 +214,119 @@ func TestForceEnterWithRacedStartOnTheRealStore(t *testing.T) {
 	}
 
 	rs.wantState(t, "after the enter", maintenance.StateMaintenance)
+}
+
+// instance returns the maintenance service of one server on the store of r,
+// with the job list of that server.
+func (r *realStack) instance(t *testing.T, jobs maintenance.Jobs) *maintenance.Service {
+	t.Helper()
+
+	svc, err := maintenance.NewService(maintenance.Config{
+		Store: r.st, Namespaces: r.namespaces, Stacks: r.stacks, Updates: r.updates, Workspaces: r.workspaces,
+		Jobs: jobs, Hold: nil,
+	})
+	if err != nil {
+		t.Fatalf("maintenance service: %v", err)
+	}
+
+	return svc
+}
+
+// mustEnter enters maintenance mode on other without force.
+func mustEnter(t *testing.T, other *maintenance.Service) {
+	t.Helper()
+
+	if _, err := other.Enter(t.Context(), false); err != nil {
+		t.Errorf("enter on the other instance: %v", err)
+	}
+}
+
+// TestMoveBackKeepsTheModeOfAnotherInstance proves that an enter that finds
+// work after its write, and moves back, ends no maintenance mode that another
+// instance answered to its caller.
+func TestMoveBackKeepsTheModeOfAnotherInstance(t *testing.T) {
+	t.Parallel()
+
+	for name, act := range map[string]func(t *testing.T, other *maintenance.Service){
+		"the other instance finds the mode on": mustEnter,
+		"the other instance leaves and enters again": func(t *testing.T, other *maintenance.Service) {
+			t.Helper()
+
+			if err := other.Leave(t.Context()); err != nil {
+				t.Errorf("leave on the other instance: %v", err)
+			}
+
+			mustEnter(t, other)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRealStack(t)
+			other := r.instance(t, nil)
+			jobs := fixedJobs(nil, nil)
+
+			// The second list is the one after the write of maintenance mode.
+			jobs.before = func(call int) {
+				if call == 2 {
+					act(t, other)
+					jobs.active = applyJob()
+				}
+			}
+
+			_, err := r.instance(t, jobs).Enter(t.Context(), false)
+
+			blocked, ok := errors.AsType[*maintenance.ActiveWorkError](err)
+			if !ok || !blocked.StaysOn || !strings.Contains(err.Error(), "maintenance mode stays on") {
+				t.Fatalf("enter with raced work: %v, want ErrActiveWork that says that the mode stays on", err)
+			}
+
+			if got, err := r.st.GetState(t.Context()); err != nil || got != maintenance.StateMaintenance {
+				t.Fatalf("state = %q, %v; want the maintenance mode of the other instance", got, err)
+			}
+		})
+	}
+}
+
+// TestForcedEnterNamesRacedWorkUnderAnotherEntry proves that a forced enter
+// that cannot move back does not answer success while the raced update runs.
+// The update cannot end in maintenance mode, so the error names it and says
+// that the mode stays on.
+func TestForcedEnterNamesRacedWorkUnderAnotherEntry(t *testing.T) {
+	t.Parallel()
+
+	r := newRealStack(t)
+	other := r.instance(t, nil)
+	raced := false
+	state := &racingState{Store: r.st, beforeSetIf: func() {
+		if !raced {
+			raced = true
+
+			r.startUpdate(t, "staging")
+		}
+	}}
+	jobs := fixedJobs(nil, nil)
+
+	jobs.before = func(call int) {
+		if call == 2 {
+			mustEnter(t, other)
+		}
+	}
+
+	svc, err := maintenance.NewService(maintenance.Config{
+		Store: state, Namespaces: r.namespaces, Stacks: r.stacks, Updates: r.updates, Workspaces: r.workspaces,
+		Jobs: jobs, Hold: nil,
+	})
+	if err != nil {
+		t.Fatalf("maintenance service: %v", err)
+	}
+
+	_, err = svc.Enter(t.Context(), true)
+
+	blocked, ok := errors.AsType[*maintenance.ActiveWorkError](err)
+	if !ok || !blocked.StaysOn || !slices.Equal(blocked.Work, []string{"pulumi:acme/web/staging"}) {
+		t.Fatalf("forced enter with a raced update: %v, want ErrActiveWork that names it and the mode that stays", err)
+	}
+
+	r.wantState(t, "after the refusal", maintenance.StateMaintenance)
 }

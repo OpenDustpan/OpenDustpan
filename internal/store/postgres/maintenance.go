@@ -164,7 +164,38 @@ func unavailable(err error) error {
 // for any other expected or next value, and maps any driver failure to
 // maintenance.ErrUnavailable without driver text.
 func (s *Store) SetStateIf(ctx context.Context, expected, next maintenance.State) error {
-	return s.setStateIfWithin(ctx, expected, next, nil)
+	_, err := s.setStateIfWithin(ctx, expected, next, nil)
+
+	return err
+}
+
+// EnterMaintenance implements maintenance.Store.
+func (s *Store) EnterMaintenance(ctx context.Context) (int64, error) {
+	return s.setStateIfWithin(ctx, maintenance.StateNormal, maintenance.StateMaintenance, nil)
+}
+
+// MoveBack implements maintenance.Store. It compares the count of the entries
+// in the transaction of the write, so an entry that comes at the same time
+// either commits first and stops this move back, or finds normal.
+func (s *Store) MoveBack(ctx context.Context, entry int64) error {
+	_, err := s.setStateIfWithin(
+		ctx, maintenance.StateMaintenance, maintenance.StateNormal, func(q *db.Queries) error {
+			last, err := q.GetMaintenanceEntries(ctx)
+			if err != nil {
+				return fmt.Errorf("read the entries of maintenance mode postgres database: %w",
+					storeerr.Sentinel(maintenance.ErrUnavailable, err))
+			}
+
+			if last != entry {
+				return fmt.Errorf("entry %d of maintenance mode is not the last one, %d: %w", entry, last,
+					maintenance.ErrStateChanged)
+			}
+
+			return nil
+		},
+	)
+
+	return err
 }
 
 // LeaveMaintenance implements maintenance.Store.
@@ -175,7 +206,7 @@ func (s *Store) LeaveMaintenance(ctx context.Context) error {
 // leaveWithin runs LeaveMaintenance, and runs within in its transaction as
 // setStateIfWithin does.
 func (s *Store) leaveWithin(ctx context.Context, within func(q *db.Queries) error) error {
-	return s.setStateIfWithin(
+	_, err := s.setStateIfWithin(
 		ctx, maintenance.StateMaintenance, maintenance.StateNormal, func(q *db.Queries) error {
 			if within != nil {
 				if err := within(q); err != nil {
@@ -186,6 +217,8 @@ func (s *Store) leaveWithin(ctx context.Context, within func(q *db.Queries) erro
 			return checkNoChainWait(ctx, q)
 		},
 	)
+
+	return err
 }
 
 // checkNoChainWait returns maintenance.ErrHeld while a change of the audit
@@ -250,50 +283,39 @@ func checkStatePair(expected, next maintenance.State) error {
 // too, so the writes of within never commit without the state change.
 func (s *Store) setStateIfWithin(
 	ctx context.Context, expected, next maintenance.State, within func(q *db.Queries) error,
-) error {
+) (int64, error) {
 	if err := checkStatePair(expected, next); err != nil {
-		return err
+		return 0, err
 	}
 
-	var changed int64
+	var entry int64
 
 	errChanged := fmt.Errorf("installation state is not %q: %w", expected, maintenance.ErrStateChanged)
 
 	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
-		n, txErr := s.setStateIn(ctx, q, expected, next, within)
-		if txErr != nil {
-			return txErr
-		}
+		var txErr error
 
-		if n == 0 && within != nil {
-			return errChanged
-		}
+		entry, txErr = s.setStateIn(ctx, q, expected, next, within)
 
-		changed = n
-
-		return nil
+		return txErr
 	})
 	if inner, ok := errors.AsType[withinError](err); ok {
-		return inner.err
+		return 0, inner.err
 	}
 
 	if errors.Is(err, maintenance.ErrStateChanged) {
-		return errChanged
+		return 0, errChanged
 	}
 
 	if err != nil {
-		return unavailable(err)
+		return 0, unavailable(err)
 	}
 
-	if changed == 0 {
-		return errChanged
-	}
-
-	return nil
+	return entry, nil
 }
 
 // setStateIn is the transaction of setStateIfWithin on q. It returns the
-// count of changed rows.
+// number of the last entry, or ErrStateChanged when the state differs.
 func (s *Store) setStateIn(
 	ctx context.Context, q *db.Queries, expected, next maintenance.State, within func(q *db.Queries) error,
 ) (int64, error) {
@@ -311,10 +333,13 @@ func (s *Store) setStateIn(
 		return 0, err
 	}
 
-	n, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
-		State:   string(next),
-		State_2: string(expected),
+	entry, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
+		Next: string(next), Expected: string(expected),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, maintenance.ErrStateChanged
+	}
+
 	if err != nil {
 		return 0, fmt.Errorf(
 			"store installation state postgres database: %w",
@@ -322,8 +347,8 @@ func (s *Store) setStateIn(
 		)
 	}
 
-	if n == 0 || expected == next {
-		return n, nil
+	if expected == next {
+		return entry, nil
 	}
 
 	// The note is about one stay in maintenance mode, and this write starts or
@@ -341,7 +366,7 @@ func (s *Store) setStateIn(
 		}
 	}
 
-	return n, nil
+	return entry, nil
 }
 
 // clearJournalOnEnter starts a new stay in maintenance mode when next is

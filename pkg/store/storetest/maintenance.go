@@ -112,6 +112,74 @@ func testMaintenanceStateIfRelease(t *testing.T, s Store) {
 	}
 }
 
+// testMaintenanceMoveBack covers the entries: only the last entry moves back.
+// Another entry stops it, both one that finds the mode on and one that comes
+// after a leave.
+func testMaintenanceMoveBack(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+	mustEnter := func() int64 {
+		t.Helper()
+
+		entry, err := s.EnterMaintenance(ctx)
+		if err != nil {
+			t.Fatalf("enter maintenance mode: %v", err)
+		}
+
+		return entry
+	}
+	mustRefuse := func(entry int64, want maintenance.State) {
+		t.Helper()
+
+		if err := s.MoveBack(ctx, entry); !errors.Is(err, maintenance.ErrStateChanged) {
+			t.Fatalf("move back entry %d: %v, want ErrStateChanged", entry, err)
+		}
+
+		if got, err := s.GetState(ctx); err != nil || got != want {
+			t.Fatalf("installation state after a refused move back = %q, %v, want %q", got, err, want)
+		}
+	}
+
+	first := mustEnter()
+
+	if _, err := s.EnterMaintenance(ctx); !errors.Is(err, maintenance.ErrStateChanged) {
+		t.Fatalf("enter maintenance mode when it is on: %v, want ErrStateChanged", err)
+	}
+
+	// The refused enter counted nothing, so the first entry is still the last.
+	if err := s.MoveBack(ctx, first); err != nil {
+		t.Fatalf("move back the last entry: %v", err)
+	}
+
+	mustRefuse(first, maintenance.StateNormal)
+
+	// Another caller finds the mode on and relies on it.
+	second := mustEnter()
+	if err := s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateMaintenance); err != nil {
+		t.Fatalf("count an entry that finds the mode on: %v", err)
+	}
+
+	mustRefuse(second, maintenance.StateMaintenance)
+
+	// The mode ended and another caller entered again.
+	if err := s.LeaveMaintenance(ctx); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+
+	third := mustEnter()
+
+	if err := s.LeaveMaintenance(ctx); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+
+	if err := s.SetState(ctx, maintenance.StateMaintenance); err != nil {
+		t.Fatalf("set maintenance mode: %v", err)
+	}
+
+	mustRefuse(third, maintenance.StateMaintenance)
+}
+
 // chainRecords is the part of audit.ChainStore that reads and writes the record.
 type chainRecords interface {
 	ChainRecord(ctx context.Context) (audit.ChainRecord, error)
