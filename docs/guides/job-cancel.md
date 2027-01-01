@@ -99,8 +99,23 @@ directory of the runner. On Kubernetes, this directory goes away with the pod, s
 the file can be lost. Check the resources of the first apply before you retry.
 
 A `pulumi` command writes its state with the lease of its update, not with the
-job token. It can complete its update after the cancel, until the phase of the
-job ends. The 12 minutes do not end this lease.
+job token. The lease follows the job: it works until the job phase ends, at the latest
+12 minutes after the cancel request. In this time the command can save its state
+and complete its update. If the phase loses its claim, the server refuses the
+lease with 401. If the claim still holds but the grace period has passed, the
+server refuses the lease with 403. The audit log has a denied entry with the job,
+the update and the request type. A refused renewal and a refused checkpoint
+have separate entries. More refusals of the same type in the next minutes,
+also of another job with the same creator, only add to the count of a later entry.
+The update then stays open and keeps the stack locked, also after its lease
+expires. Run `pulumi cancel` to end it.
+
+For `pulumi stack import`, the server starts and ends the update itself.
+If the job ends before the server can save the deployment, the server marks
+the import as failed and releases the stack. The previous deployment stays.
+If the job ends after the save but before the import can finish, the server
+also marks the import as failed and releases the stack. The new deployment
+stays. Run `pulumi stack export` to check the state before you try again.
 
 The state of a stack holds its secrets encrypted. So the job token can still
 encrypt values for the stack of the job, while a step of the apply phase runs and

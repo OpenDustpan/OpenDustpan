@@ -2,12 +2,15 @@ package pulumi_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/jobwritestest"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -17,6 +20,7 @@ import (
 type jobPort interface {
 	jobwritestest.Port[stack.ID]
 	jobwritestest.EncryptPort[stack.ID]
+	jobwritestest.LeasePort[stack.ID]
 }
 
 // anyJob is a job port that lets each job write.
@@ -25,6 +29,7 @@ type anyJob struct{}
 func (anyJob) CheckStateWrite(context.Context, string, stack.ID) error { return nil }
 
 func (anyJob) CheckEncrypt(context.Context, string, stack.ID) error { return nil }
+func (anyJob) CheckLease(context.Context, string, stack.ID) error   { return nil }
 
 // TestJobWriteAuditsTheRefusalOfTheStackService lets the guard allow each write,
 // while the update service has no job port and refuses each job. The start, the
@@ -286,5 +291,166 @@ func TestJobRestoresNoCheckpoint(t *testing.T) {
 					status, deniedCount(f), len(guard.checks()), body)
 			}
 		})
+	}
+}
+
+func (refusingJobs) CheckLease(context.Context, string, stack.ID) error { return identity.ErrDenied }
+
+// endingJob is a job port that allows each write until the job ends.
+type endingJob struct{ ended atomic.Bool }
+
+func (j *endingJob) CheckEncrypt(ctx context.Context, id string, on stack.ID) error {
+	return j.CheckLease(ctx, id, on)
+}
+
+func (j *endingJob) CheckStateWrite(ctx context.Context, id string, on stack.ID) error {
+	return j.CheckLease(ctx, id, on)
+}
+
+func (j *endingJob) CheckLease(context.Context, string, stack.ID) error {
+	if j.ended.Load() {
+		return identity.ErrDenied
+	}
+
+	return nil
+}
+
+// TestEachLeaseRouteAuditsTheRefusalOfAnEndedJob starts an update as a job and sends a
+// valid request to each lease route after the job ended. Each route answers 403, writes
+// one denied entry that names the job, and leaves the update running.
+func TestEachLeaseRouteAuditsTheRefusalOfAnEndedJob(t *testing.T) {
+	t.Parallel()
+
+	const deployment = `{"version":3,"deployment":{"resources":[]}}`
+
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/renew_lease", `{"token":"","duration":300}`},
+		{http.MethodPost, "/complete", `{"status":"succeeded"}`},
+		{http.MethodPost, "/events/batch", `{"events":[]}`},
+		{http.MethodPatch, "/checkpoint", deployment},
+		{http.MethodPatch, "/checkpointverbatim", `{"version":3,"sequenceNumber":1,"untypedDeployment":` + deployment + `}`},
+		{
+			http.MethodPatch, "/checkpointdelta",
+			`{"version":3,"checkpointHash":"` + strings.Repeat("0", 64) + `","sequenceNumber":2,"deploymentDelta":[]}`,
+		},
+		{http.MethodPatch, "/journalentries", `{"entries":[]}`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			t.Parallel()
+
+			jobs := &endingJob{ended: atomic.Bool{}}
+			f := markedFixture(t, jobMarks()["a job token"], jobs)
+			up := startByRequest(t, f)
+
+			jobs.ended.Store(true)
+
+			status, body := f.doUpdate(t, leaseRequest(tc.method, up.path+tc.path, up.lease, tc.body))
+			if status != http.StatusForbidden || deniedCount(f) != 1 {
+				t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
+			}
+
+			checkDeniedJob(t, f, "job-a", up.path[strings.LastIndex(up.path, "/")+1:])
+
+			status, body = f.doUpdate(t, accessRequest(http.MethodGet, up.path, ""))
+			if status != http.StatusOK || !strings.Contains(body, string(stack.StatusRunning)) {
+				t.Fatalf("update after the refusal = %d %s, want a running update", status, body)
+			}
+		})
+	}
+}
+
+// leasedUpdate is the path and the lease of an update.
+type leasedUpdate struct {
+	path  string
+	lease string
+}
+
+// startByRequest creates and starts an update of the stack of f through the API, so that
+// the update names its creator and its job.
+func startByRequest(t *testing.T, f updateFixture) leasedUpdate {
+	t.Helper()
+
+	var answer struct {
+		UpdateID string `json:"updateID"`
+		Token    string `json:"token"`
+	}
+
+	path := "/api/stacks/acme/web/prod/update"
+
+	for _, step := range []string{"create", "start"} {
+		status, body := f.doUpdate(t, accessRequest(http.MethodPost, path, "{}"))
+		if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusOK {
+			t.Fatalf("%s = %d %s, %v", step, status, body, err)
+		}
+
+		if step == "create" {
+			path += "/" + answer.UpdateID
+		}
+	}
+
+	return leasedUpdate{path: path, lease: answer.Token}
+}
+
+// checkDeniedJob fails t unless each denied entry of f names the job job, the update with
+// the ID update and the action of a state write.
+func checkDeniedJob(t *testing.T, f updateFixture, job, update string) {
+	t.Helper()
+
+	f.audit.mu.Lock()
+	defer f.audit.mu.Unlock()
+
+	for i := range f.audit.entries {
+		e := &f.audit.entries[i]
+		if e.Outcome != audit.OutcomeDenied {
+			continue
+		}
+
+		// The subject is only the creator, so the reason says it.
+		if e.JobID != job || e.Action != string(identity.ActionUnitWrite) || e.Version != update ||
+			!strings.Contains(e.Reason, "the subject is the creator") {
+			t.Errorf("denied entry = job %q, action %q, update %q, reason %q", e.JobID, e.Action, e.Version, e.Reason)
+		}
+	}
+}
+
+// TestLeaseRenewalsCannotHideARefusedCheckpoint sends two renewals and a
+// checkpoint in one window. Only the repeated renewal can share an entry.
+func TestLeaseRenewalsCannotHideARefusedCheckpoint(t *testing.T) {
+	t.Parallel()
+
+	jobs := &endingJob{ended: atomic.Bool{}}
+	f := markedFixture(t, jobMarks()["a job token"], jobs)
+	up := startByRequest(t, f)
+	jobs.ended.Store(true)
+
+	for range 2 {
+		status, _ := f.doUpdate(
+			t,
+			leaseRequest(http.MethodPost, up.path+"/renew_lease", up.lease, `{"token":"","duration":300}`),
+		)
+		if status != http.StatusForbidden {
+			t.Fatalf("renewal = %d, want 403", status)
+		}
+	}
+
+	const body = `{"version":3,"deployment":{"resources":[]}}`
+	status, _ := f.doUpdate(t, leaseRequest(http.MethodPatch, up.path+"/checkpoint", up.lease, body))
+	if status != http.StatusForbidden || deniedCount(f) != 2 {
+		t.Fatalf("checkpoint = %d with %d denials, want 403 and two denials", status, deniedCount(f))
+	}
+
+	checkDeniedJob(t, f, "job-a", up.path[strings.LastIndex(up.path, "/")+1:])
+
+	f.audit.mu.Lock()
+	defer f.audit.mu.Unlock()
+	var kinds []string
+	for i := range f.audit.entries {
+		e := &f.audit.entries[i]
+		if e.Outcome == audit.OutcomeDenied {
+			kinds = append(kinds, e.Reason)
+		}
+	}
+	if len(kinds) != 2 || !strings.Contains(kinds[0], "renewal") || !strings.Contains(kinds[1], "checkpoint") {
+		t.Errorf("denials = %q, want a renewal and a checkpoint", kinds)
 	}
 }

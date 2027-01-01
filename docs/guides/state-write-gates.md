@@ -156,9 +156,10 @@ job that ended. The answer is `403`, or `409` with the code `claim.ended` when
 the claim of the job ended first.
 
 The same rule holds for a Pulumi stack. A phase that did not pass the apply
-decision can create, start and complete a preview. The server refuses the
-create and the start of an update, a refresh or a destroy. So such a phase gets
-no lease that writes a checkpoint.
+decision can create, start and complete a preview. The server refuses the create
+and the start of an update, a refresh or a destroy. So such a phase gets no
+lease that writes a checkpoint. The server also reads the job at each request
+with the lease of an update that a job started. The lease ends with the job.
 
 An apply job cannot restore an older version. It can import a deployment, and the
 content of this import can be old. The gates check the import as each other write.
