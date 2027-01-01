@@ -77,7 +77,8 @@ func (tc unpackCase) run(t *testing.T, unpacker stepchild.FileSetUnpacker) {
 func (tc unpackCase) checkRefusal(t *testing.T, dir string, err error) {
 	t.Helper()
 	refusal, ok := errors.AsType[*stepchild.FileSetError](err)
-	if !ok || refusal.TooLarge != tc.tooLarge || strings.Contains(err.Error(), fixtureName) {
+	if err == nil || !ok || refusal == nil || refusal.TooLarge != tc.tooLarge ||
+		strings.Contains(err.Error(), fixtureName) {
 		t.Errorf("error = %v, want a refusal with TooLarge = %t and no path", err, tc.tooLarge)
 	}
 	if entries, readErr := os.ReadDir(dir); readErr != nil || len(entries) != 0 {
