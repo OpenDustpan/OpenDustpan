@@ -33,7 +33,7 @@ func TestRestoreRefusedForAJobIsExplained(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			refusal := &maintenance.ActiveWorkError{Work: tc.work, HasJobs: true, Canceled: nil}
+			refusal := &maintenance.ActiveWorkError{Work: tc.work, HasJobs: true, Canceled: nil, StaysOn: false}
 
 			setup := newRestoreServiceSetup(t)
 			setup.maint.setEnterErr(fmt.Errorf("enter: %w", refusal))

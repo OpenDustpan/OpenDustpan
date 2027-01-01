@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"opendustpan.org/opendustpan/internal/serviceclass"
 	"opendustpan.org/opendustpan/internal/signinpath"
@@ -437,4 +438,22 @@ func (t classificationTx) Factors(ctx context.Context, id string) (int64, error)
 // KeepSiteAdministrator implements classificationstore.PersonAccess.
 func (t classificationTx) KeepSiteAdministrator(ctx context.Context, change func() error) error {
 	return guardSiteAdministrator(ctx, t.facts, func(*db.Queries) error { return change() })(t.q)
+}
+
+// IsClassified implements serviceclass.ClassReader.
+func (s *Store) IsClassified(ctx context.Context, principalID string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return isClassified(ctx, s.queries, principalID)
+}
+
+// isClassified reads with q whether the principal has a classification.
+func isClassified(ctx context.Context, q *db.Queries, principalID string) (bool, error) {
+	n, err := q.GetClassified(ctx, principalID)
+	if err != nil {
+		return false, fmt.Errorf("select the classification of a principal: %w", err)
+	}
+
+	return n != 0, nil
 }

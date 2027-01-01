@@ -231,7 +231,7 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 	}
 
 	j := job.Job{
-		Intent: nil, Cleanup: nil,
+		Intent: nil, NoPush: nil, Cleanup: nil,
 		ID: job.ID(
 			ident.NewID(job.IDPrefix),
 		),
@@ -267,7 +267,7 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
-			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			Pool: "rpl-default", Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),
@@ -791,11 +791,12 @@ func unitStatePulumiCheckpointOf(
 	}
 
 	return stack.Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt: now, Features: []string{"deltaCheckpointUploadsV2", "verbatim"},
 		Deployment: []byte(deployment), Update: u.ID, Ref: u.Ref, Lease: u.Lease.Digest,
 		SchemaVersion: 3, Sequence: seq, Digest: sha256.Sum256([]byte(deployment)), Invalid: false,
-		BlobKey: key, BlobSize: 1, BlobMD5: [16]byte{1}, AttemptStartedAt: now,
+		BlobKey: key, BlobSize: 1, Size: 0, BlobMD5: [16]byte{1}, AttemptStartedAt: now,
 		Origin: identity.StateOrigin{Job: "", Commit: ""},
 	}
 }

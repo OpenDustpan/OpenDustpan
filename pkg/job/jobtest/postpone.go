@@ -76,8 +76,8 @@ func testPostponeBegun(t *testing.T, h Harness) {
 		t.Fatalf("job after the wait = %d waits, want 1 and a lookup", got.Phases[0].Waits)
 	}
 
-	if got = cancelJob(t, h, f, j.ID); got.State != job.StateCanceled || got.Wait != job.WaitNone {
-		t.Fatalf("cancel of a job that waits = %s, wait %q; want canceled", got.State, got.Wait)
+	if got = cancelJob(t, h, f, j.ID); got.State != job.StateFailed || got.Wait != job.WaitNone {
+		t.Fatalf("cancel of a job that waits after its commit began = %s, wait %q; want failed", got.State, got.Wait)
 	}
 }
 
@@ -101,6 +101,16 @@ func testPostponeCancel(t *testing.T, h Harness) {
 	}
 }
 
+// beginPush records that the holder of pc begins its push.
+func beginPush(t *testing.T, rh RecorderHarness, pc job.PhaseClaim) {
+	t.Helper()
+
+	in := job.DeliveryIntent{Branch: "main", Changes: someChanges}
+	if err := rh.Recorder.BeginCommit(t.Context(), pc, in); err != nil {
+		t.Fatalf("BeginCommit = %v", err)
+	}
+}
+
 // testPostponeGate saves a gate while a direct push waits. The refused claim
 // ends the job, and its reason says that the commit can be on the branch.
 func testPostponeGate(t *testing.T, rh RecorderHarness) {
@@ -111,8 +121,15 @@ func testPostponeGate(t *testing.T, rh RecorderHarness) {
 	guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: nil, asked: nil}
 	c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard)
 
-	for i, begins := range []bool{false, true} {
+	// The last refusal comes from a claimer with no guard.
+	for i, begins := range []bool{false, true, true} {
 		guard.set(nil, nil)
+
+		refuses, reason := c, "no-pushes at state.write"
+		if i > 1 {
+			refuses = job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, nil)
+			reason = "the server has no gate guard"
+		}
 
 		j := deliverJob(t, h, f, unitName(i))
 
@@ -122,10 +139,7 @@ func testPostponeGate(t *testing.T, rh RecorderHarness) {
 		}
 
 		if begins {
-			in := job.DeliveryIntent{Branch: "main", Changes: someChanges}
-			if err = rh.Recorder.BeginCommit(t.Context(), a.Claim, in); err != nil {
-				t.Fatalf("BeginCommit = %v", err)
-			}
+			beginPush(t, rh, a.Claim)
 		}
 
 		if err = c.Postpone(t.Context(), a.Claim, time.Millisecond, job.WaitGitHostBudget); err != nil {
@@ -135,13 +149,13 @@ func testPostponeGate(t *testing.T, rh RecorderHarness) {
 		guard.set([]job.EnforcedGate{gateAt("no-pushes", "state.write")}, nil)
 		pause(t, pollEvery)
 
-		_, err = c.Claim(t.Context(), request(runnerTwo, time.Minute, job.KindWriteBack))
+		_, err = refuses.Claim(t.Context(), request(runnerTwo, time.Minute, job.KindWriteBack))
 		if !errors.Is(err, durable.ErrNoWork) {
 			t.Fatalf("Claim behind the gate = %v, want durable.ErrNoWork", err)
 		}
 
 		got := jobOf(t, h, j.ID)
-		if got.State != job.StateFailed || !strings.Contains(got.Reason, "no-pushes at state.write") ||
+		if got.State != job.StateFailed || !strings.Contains(got.Reason, reason) ||
 			strings.Contains(got.Reason, job.TrailerJob+": "+string(j.ID)) != begins {
 			t.Errorf(
 				"push began %t: job = %s, reason %q; want failed by the gate, and the trailer only after the begin",

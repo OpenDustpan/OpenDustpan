@@ -210,7 +210,20 @@ func TestCommitMapsTheAnswersOfGitHub(t *testing.T) {
 			"an error next to a commit", 200, nil,
 			`{"data":{"createCommitOnBranch":{"commit":{"oid":"` + rawCommit +
 				`","committedDate":"2026-01-01T00:00:05Z"}}},"errors":[{"type":"FORBIDDEN"}]}`,
-			forge.ErrRefused, 0,
+			forge.ErrUnavailable, 0,
+		},
+		{
+			"an error next to a result with no commit", 200, nil,
+			`{"data":{"createCommitOnBranch":{"commit":null}},"errors":[{"type":"FORBIDDEN"}]}`,
+			forge.ErrUnavailable, 0,
+		},
+		{
+			"a type that is not known next to a refusal",
+			200,
+			nil,
+			errorsOf("FORBIDDEN", "NEW_KIND"),
+			forge.ErrUnavailable,
+			0,
 		},
 		{"no commit in the answer", 200, nil, `{"data":{"createCommitOnBranch":null}}`, forge.ErrUnavailable, 0},
 		{"an empty object", 200, nil, `{}`, forge.ErrUnavailable, 0},

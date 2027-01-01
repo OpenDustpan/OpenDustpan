@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -28,7 +29,7 @@ func registerSerialClaim(t *testing.T, s *Store) (workspace.Claim, namespace.Fen
 	fence, ws := workspacetest.SeedClaimWorkspace(t, s)
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Clock: nil, Now: time.Now, Lease: 0,
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 	})
@@ -65,7 +66,7 @@ func TestLiveClaimReadLocksTheClaimRow(t *testing.T) {
 
 	err := pgx.BeginFunc(t.Context(), s.pool, func(tx pgx.Tx) error {
 		live, readErr := s.queries.WithTx(tx).GetLiveClaimOfStateVersion(
-			t.Context(), db.GetLiveClaimOfStateVersionParams{ClaimID: claim.ID, VersionID: "sv-acme", NowMs: 1},
+			t.Context(), db.GetLiveClaimOfStateVersionParams{ClaimID: claim.ID, VersionID: "sv-acme"},
 		)
 		if readErr != nil {
 			return fmt.Errorf("read the live claim: %w", readErr)

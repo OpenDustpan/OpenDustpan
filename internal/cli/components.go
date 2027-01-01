@@ -73,6 +73,8 @@ var componentOnly = map[string]string{
 	"ldap-group-name-attribute":       ComponentAPI,
 	"ldap-allowed-ranges":             ComponentAPI,
 	"ldap-no-auto-create":             ComponentAPI,
+	"stored-ldap-allowed-ranges":      ComponentAPI,
+	"stored-ldap-password-refs":       ComponentAPI,
 	"max-checkpoint-bytes":            ComponentAPI,
 	"checkpoint-delta-cutoff":         ComponentAPI,
 	"disable-pulumi-journaling":       ComponentAPI,

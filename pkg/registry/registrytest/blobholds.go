@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -79,6 +80,7 @@ func RunBlobHolds(t *testing.T, newHarness StoreFactory) {
 		{"the end of a hold needs the current fence", testEndNeedsFence},
 		{"a delete whose entry is not stored", testDeleteEntryRefused},
 		{"a change that commits during the wait for the lock", testChangeDuringWait},
+		{"the place of the walk", testSweepCursor},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -629,8 +631,18 @@ func testHoldsMaintenance(t *testing.T, h *Harness) {
 	}
 
 	f := homed(t, *h, acme)
-	d := h.deleteOf(t, acme, sumA, h.claim(t))
+	claim := h.claim(t)
+	d := h.deleteOf(t, acme, sumA, claim)
 	h.Maintenance(t)
+
+	err := h.Store.SetSweepCursor(t.Context(), claim, d.Key().Key())
+	if !errors.Is(err, maintenance.ErrInMaintenance) {
+		t.Fatalf("SetSweepCursor in maintenance mode = %v, want ErrInMaintenance", err)
+	}
+
+	if got, err := h.Store.SweepCursor(t.Context()); err != nil || got != "" {
+		t.Fatalf("SweepCursor = %q, %v, want no place after the refusal", got, err)
+	}
 
 	h.expectRefusedDelete(t, d, f, maintenance.ErrInMaintenance)
 
@@ -915,8 +927,8 @@ func testChangeDuringWait(t *testing.T, h *Harness) {
 	}
 }
 
-// HoldCalls returns, by name, one valid call of each method of registry.BlobHolds and of
-// Publish. A test of an adapter uses them to prove a rule of all of them, for
+// HoldCalls returns, by name, one valid call of each method of registry.BlobHolds and
+// registry.SweepCursors, and of Publish. A test of an adapter uses them to prove a rule of all of them, for
 // example that each one waits for a lock.
 func HoldCalls(t *testing.T, h *Harness) map[string]func() error {
 	t.Helper()
@@ -938,10 +950,73 @@ func HoldCalls(t *testing.T, h *Harness) map[string]func() error {
 		"ReleaseBlobs":   func() error { return h.Store.ReleaseBlobs(t.Context(), release, f) },
 		"TakeBlobDelete": func() error { return h.Store.TakeBlobDelete(t.Context(), take, f, deleteEntry(acme)) },
 		"EndBlobDelete":  func() error { return h.Store.EndBlobDelete(t.Context(), end, f) },
+		"SetSweepCursor": func() error { return h.Store.SetSweepCursor(t.Context(), c, take.Key().Key()) },
+		"SweepCursor": func() error {
+			_, err := h.Store.SweepCursor(t.Context())
+
+			return err
+		},
 		"UnnamedBlobs": func() error {
 			_, err := h.Store.UnnamedBlobs(t.Context(), id, []string{sumD})
 
 			return err
 		},
 	}
+}
+
+// testSweepCursor stores the place of the walk, and refuses a key that is not a
+// registry blob and a write under a claim that is not live. A damaged place is
+// ErrInvalid, and the next write replaces it.
+func testSweepCursor(t *testing.T, h *Harness) {
+	t.Helper()
+
+	homed(t, *h, acme)
+
+	stale := h.claim(t)
+	key := h.deleteOf(t, acme, sumA, stale).Key().Key()
+
+	place := func(want blob.Key) {
+		t.Helper()
+
+		if got, err := h.Store.SweepCursor(t.Context()); err != nil || got != want {
+			t.Fatalf("SweepCursor = %q, %v, want %q", got, err, want)
+		}
+	}
+
+	place("")
+
+	if err := h.Store.SetSweepCursor(t.Context(), stale, key); err != nil {
+		t.Fatalf("SetSweepCursor: %v", err)
+	}
+
+	place(key)
+
+	for _, bad := range []blob.Key{
+		"namespaces", "stacks/x/registry/sha256/" + sumA, "namespaces/../registry/sha256/" + sumA,
+		key[:len(key)-1], key + "/x",
+	} {
+		if err := h.Store.SetSweepCursor(t.Context(), stale, bad); !errors.Is(err, registry.ErrInvalid) {
+			t.Errorf("SetSweepCursor(%q) = %v, want ErrInvalid", bad, err)
+		}
+	}
+
+	h.ExpireClaims(t)
+	live := h.take(t, "two")
+
+	if err := h.Store.SetSweepCursor(t.Context(), stale, ""); !errors.Is(err, durable.ErrClaimLost) {
+		t.Fatalf("SetSweepCursor of a lost claim = %v, want ErrClaimLost", err)
+	}
+
+	place(key)
+	h.DamageCursor(t)
+
+	if _, err := h.Store.SweepCursor(t.Context()); !errors.Is(err, registry.ErrInvalid) {
+		t.Fatalf("SweepCursor of a damaged place = %v, want ErrInvalid", err)
+	}
+
+	if err := h.Store.SetSweepCursor(t.Context(), live, ""); err != nil {
+		t.Fatalf("SetSweepCursor: %v", err)
+	}
+
+	place("")
 }

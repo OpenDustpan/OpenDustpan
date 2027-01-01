@@ -20,6 +20,13 @@ const (
 	// after its issue.
 	BreakGlassPassWindow = 15 * time.Minute
 
+	// BreakGlassRecordWindow is the time after a refusal in which its decision
+	// record can give a break-glass pass.
+	BreakGlassRecordWindow = 24 * time.Hour
+	// BreakGlassClockTolerance is how far the time of a decision record can be
+	// after the time of the issue, for two servers with different clocks.
+	BreakGlassClockTolerance = 5 * time.Minute
+
 	// breakGlassReasonMax is the longest reason of a pass, in characters.
 	breakGlassReasonMax = 500
 
@@ -350,6 +357,18 @@ func gateList(gates []PolicyResult) string {
 	return strings.Join(slices.Compact(ids), "\n")
 }
 
+// CheckBreakGlassRecordAge returns ErrRecordTooOld when the refusal of rec is
+// more than BreakGlassRecordWindow before at, the time of the issue of a pass,
+// or more than BreakGlassClockTolerance after it. Without the second limit, a
+// record with a time in the future gives a pass for longer than the window.
+func CheckBreakGlassRecordAge(rec Record, at time.Time) error {
+	if age := at.Sub(rec.At); age > BreakGlassRecordWindow || age < -BreakGlassClockTolerance {
+		return fmt.Errorf("%w: the record %s is of %s", ErrRecordTooOld, rec.ID, rec.At.UTC().Format(time.RFC3339))
+	}
+
+	return nil
+}
+
 // BreakGlassStore keeps the passes of break-glass for gates in error.
 //
 // A store matches the whole key and never a name or a prefix. A pass is used
@@ -357,12 +376,18 @@ func gateList(gates []PolicyResult) string {
 // its other errors wrapped.
 type BreakGlassStore interface {
 	// IssueBreakGlassPass keeps pass and appends e in one transaction that
-	// checks fence, the fence of the namespace of the pass. It returns
-	// ErrInvalid for a pass that NewBreakGlassPass did not make and for an
-	// entry or a fence of another namespace, ErrConflict for a used ID, and
-	// the fence errors of Objects. A failed call keeps nothing and appends
-	// nothing. When ctx carries an idempotency.Completion, the last step of the
-	// transaction finishes it with pass.
+	// checks fence, the fence of the namespace of the pass. In the same
+	// transaction it reads the decision record of the pass, and it makes one
+	// pass at most for each record: of any number of concurrent calls for one
+	// record, exactly one keeps a pass. It returns ErrNotFound when the
+	// namespace has no such record, ErrRecordTooOld as
+	// CheckBreakGlassRecordAge does, ErrPassIssued for a record that has a
+	// pass, also a used or an expired one, ErrInvalid for a pass that
+	// NewBreakGlassPass did not make and for an entry or a fence of another
+	// namespace, ErrConflict for a used ID, and the fence errors of Objects.
+	// A failed call keeps nothing and appends nothing. When ctx carries an
+	// idempotency.Completion, the last step of the transaction finishes it
+	// with pass.
 	IssueBreakGlassPass(ctx context.Context, pass BreakGlassPass, fence namespace.Fence, e audit.Entry) error
 	// UseBreakGlassPass uses the pass that rec.BreakGlass names, for the
 	// write of rec with key, in one transaction that checks fence. The pass

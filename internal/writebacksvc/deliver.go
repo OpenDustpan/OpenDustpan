@@ -51,6 +51,14 @@ type run struct {
 	// earlier claim started a short time ago. The Git host can make
 	// that commit after the search, so the search does not clear unrecorded.
 	late bool
+	// reopened is true after the Git host refused the credential and the run opened
+	// the connection again. The next refusal is final.
+	reopened bool
+	// sent is true after this run called the Git host for the commit.
+	sent bool
+	// unclear is true after such a call whose error is not a clear refusal, and after a search
+	// of a branch that the run could not read. The commit can exist then.
+	unclear bool
 }
 
 // deliver makes the delivery and records it.
@@ -122,17 +130,7 @@ func (r *run) prepare(ctx context.Context) error {
 	spec := &r.job.Spec
 	ns := spec.Unit.Namespace()
 
-	err := r.retry(ctx, func(ctx context.Context) error {
-		host, openErr := r.s.cfg.OpenHost(ctx, r.s.entry(ns, spec, r.job.ID, ""), ns, spec.Location.Connection)
-		r.host = host
-
-		return openErr
-	})
-	if err != nil {
-		return err
-	}
-
-	err = checkPush(r.host, spec.Delivery)
+	err := r.open(ctx)
 	if err != nil {
 		return err
 	}
@@ -273,17 +271,22 @@ func (r *run) commit(ctx context.Context) (forge.Commit, error) {
 	}
 
 	for attempt := 1; ; attempt++ {
+		reopened := r.reopened
+
 		c, err := r.tryCommit(ctx)
 		if !errors.Is(err, errNoCommit) {
 			return c, err
 		}
 
-		if !tryAgain(err, attempt) {
-			return forge.Commit{}, err
+		// The search after the try can have opened the connection again already.
+		if !reopened && errors.Is(err, forge.ErrAuth) {
+			err = r.reopen(ctx)
+		} else {
+			err = r.nextTry(ctx, attempt, err)
 		}
 
-		if waitErr := r.pause(ctx, attempt, err); waitErr != nil {
-			return forge.Commit{}, waitErr
+		if err != nil {
+			return forge.Commit{}, err
 		}
 	}
 }
@@ -338,7 +341,7 @@ func (r *run) tryCommit(ctx context.Context) (forge.Commit, error) {
 		return made, errCanceled
 	}
 
-	r.unrecorded = true
+	r.unrecorded, r.sent = true, true
 
 	err = r.bounded(ctx, func(ctx context.Context) error {
 		var commitErr error
@@ -352,6 +355,7 @@ func (r *run) tryCommit(ctx context.Context) (forge.Commit, error) {
 	}
 
 	r.late = r.late || errors.Is(err, forge.ErrUnavailable)
+	r.unclear = r.unclear || !refusedCommit(err)
 
 	// The Git host can have made the commit and lost the answer.
 	found, findErr := r.find(ctx)
@@ -359,11 +363,36 @@ func (r *run) tryCommit(ctx context.Context) (forge.Commit, error) {
 		return found, findErr
 	}
 
+	if confirmErr := r.confirmNoPush(ctx); lost(confirmErr) {
+		return forge.Commit{}, confirmErr
+	}
+
 	if r.canceled {
 		return forge.Commit{}, errCanceled
 	}
 
 	return forge.Commit{}, fmt.Errorf("%w: %w", errNoCommit, err)
+}
+
+// confirmNoPush reads the branch of a direct push after a search that found no commit. A Git host
+// gives the answer "not found" also for a branch that the connection can no longer see. So only a
+// branch that the run can still read makes the empty search count.
+func (r *run) confirmNoPush(ctx context.Context) error {
+	if r.unclear || r.job.Spec.Delivery != job.DeliveryDirectPush {
+		return nil
+	}
+
+	// A panic in the read leaves the result not known.
+	r.unclear = true
+
+	err := r.retry(ctx, func(ctx context.Context) error {
+		_, headErr := r.host.Head(ctx, r.change.edits.repo, r.change.request.Branch)
+
+		return headErr
+	})
+	r.unclear = err != nil
+
+	return err
 }
 
 // begin makes the last checks before the commit and records its start.
@@ -525,18 +554,70 @@ func tryAgain(err error, attempt int) bool {
 	return errors.Is(err, forge.ErrUnavailable) && !errors.Is(err, forge.ErrAppBudget) && attempt < maxAttempts
 }
 
-// retry calls fn until it gives an answer, at most maxAttempts times.
+// open opens the connection of the job and checks that it can make the delivery.
+func (r *run) open(ctx context.Context) error {
+	spec := &r.job.Spec
+	ns := spec.Unit.Namespace()
+
+	err := r.retry(ctx, func(ctx context.Context) error {
+		host, openErr := r.s.cfg.OpenHost(ctx, r.s.entry(ns, spec, r.job.ID, ""), ns, spec.Location.Connection)
+		if openErr == nil {
+			r.host = host
+		}
+
+		return openErr
+	})
+	if err != nil {
+		return err
+	}
+
+	return checkPush(r.host, spec.Delivery)
+}
+
+// reopen opens the connection again, one time for each run. The server keeps an
+// open connection and its tokens for some time, and the Git host can end a token
+// earlier. The connection itself can still be good then.
+func (r *run) reopen(ctx context.Context) error {
+	if r.reopened {
+		return nil
+	}
+
+	r.reopened = true
+
+	return r.open(ctx)
+}
+
+// retry calls fn until it gives an answer, at most maxAttempts times, and one more
+// time with a new connection when the Git host refuses the credential.
 func (r *run) retry(ctx context.Context, fn func(ctx context.Context) error) error {
 	for attempt := 1; ; attempt++ {
 		err := r.call(ctx, fn)
-		if !tryAgain(err, attempt) || ctx.Err() != nil {
+		if errors.Is(err, forge.ErrAuth) && r.host != nil && !r.reopened {
+			if openErr := r.reopen(ctx); openErr != nil {
+				return openErr
+			}
+
+			err = r.call(ctx, fn)
+		}
+
+		if err == nil || ctx.Err() != nil {
 			return err
 		}
 
-		if waitErr := r.pause(ctx, attempt, err); waitErr != nil {
-			return waitErr
+		if endErr := r.nextTry(ctx, attempt, err); endErr != nil {
+			return endErr
 		}
 	}
+}
+
+// nextTry waits before the try after attempt, which gave err. It returns err when
+// another try cannot help.
+func (r *run) nextTry(ctx context.Context, attempt int, err error) error {
+	if !tryAgain(err, attempt) {
+		return err
+	}
+
+	return r.pause(ctx, attempt, err)
 }
 
 // pause waits before the next try: the time that the Git host asks for, or a
@@ -639,9 +720,8 @@ func (r *run) end(ctx context.Context, err error) error {
 		// Another holder has the phase, or nobody can write to it.
 		return fmt.Errorf("write-back of the job %s: %w", r.job.ID, err)
 	case errors.Is(err, errCanceled), r.canceled && !untrusted:
-		// The release ends the job as canceled. When a push can exist, the job
-		// says so.
-		return r.release(ctx)
+		// The job ends canceled, or failed when a push can exist.
+		return r.stop(ctx)
 	}
 
 	reason, final := r.reason(err)
@@ -657,10 +737,55 @@ func (r *run) end(ctx context.Context, err error) error {
 	r.s.cfg.Logger.InfoContext(ctx, "write-back failed",
 		slog.String("job", string(r.job.ID)), slog.String("reason", reason))
 
+	if cause, ok := r.noPush(); ok {
+		return r.endWithoutPush(ctx, cause, reason)
+	}
+
 	return r.finish(
 		ctx,
 		job.Outcome{LeaseLost: false, Succeeded: false, Message: reason, ResourcesLeft: nil, UnstoredState: nil},
 	)
+}
+
+// stop ends the claim after a cancel.
+func (r *run) stop(ctx context.Context) error {
+	if cause, ok := r.noPush(); ok {
+		return r.endWithoutPush(ctx, cause, errCanceled.Error())
+	}
+
+	return r.release(ctx)
+}
+
+// refusedCommit reports whether err is a clear refusal of a commit call: the Git host answered,
+// and it made no commit. It is an allowlist, so an error that is not known is not a refusal.
+func refusedCommit(err error) bool {
+	return !errors.Is(err, forge.ErrUnavailable) &&
+		slices.ContainsFunc([]error{
+			forge.ErrRefused, forge.ErrConflict, forge.ErrNotFound, forge.ErrInvalid, forge.ErrAuth,
+		}, func(known error) bool { return errors.Is(err, known) })
+}
+
+// noPush reports whether this run knows that its direct push made no commit, and why. It must
+// know the answer of each call for the commit. So an earlier claim that began the push, a call
+// with no clear answer, a search that did not end, and a branch that the run cannot read leave the
+// result not known.
+func (r *run) noPush() (job.NoPushCause, bool) {
+	switch {
+	case r.job.Spec.Delivery != job.DeliveryDirectPush, r.job.Intent != nil, !r.begun, r.unclear, r.unrecorded:
+		return "", false
+	case r.sent:
+		return job.NoPushRefused, true
+	default:
+		return job.NoPushNotSent, true
+	}
+}
+
+func (r *run) endWithoutPush(ctx context.Context, cause job.NoPushCause, message string) error {
+	if err := r.s.cfg.Claimer.EndWithoutPush(ctx, r.claim, cause, message); err != nil {
+		return fmt.Errorf("end the write-back of the job %s that made no commit: %w", r.job.ID, err)
+	}
+
+	return nil
 }
 
 // exhausted reports whether the phase had too many claims to try again after

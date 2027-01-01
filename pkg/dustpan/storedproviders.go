@@ -76,7 +76,12 @@ type providerStores interface {
 // newProviderAdmin returns the service of the sign-in providers of the API
 // for the store s and the public URL base. The providers of cfg are static: the
 // API never changes them.
-func newProviderAdmin(cfg *settings, s providerStores, base string) (*session.ProviderAdmin, error) {
+func newProviderAdmin(
+	cfg *settings,
+	s providerStores,
+	base string,
+	check func(context.Context, session.ProviderConfig) error,
+) (*session.ProviderAdmin, error) {
 	// Defense in depth: the flag parser refuses a range that is too wide, and the
 	// egress rules never open loopback or metadata addresses. This check stays so
 	// that an embedder cannot pass a wide range.
@@ -110,7 +115,8 @@ func newProviderAdmin(cfg *settings, s providerStores, base string) (*session.Pr
 	static = append(static, ldapIDs(cfg)...)
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: s, Secrets: secrets, Now: cfg.now, Static: static, Guard: signInPathOf(cfg),
+		Directory: check,
+		Store:     s, Secrets: secrets, Now: cfg.now, Static: static, Guard: signInPathOf(cfg),
 		Logger: cfg.logger, Egress: signInEgress(cfg.signInLoopback), PublicURL: base, CASAllowed: cfg.casAllowed,
 		HeaderAllowed: cfg.headerAllowed,
 	})
@@ -215,7 +221,8 @@ func (s *storedProviders) Provider(ctx context.Context, id string) (serverapi.Si
 		return none, false, fmt.Errorf("read sign-in provider: %w", err)
 	}
 
-	if !p.Enabled {
+	// A directory has no redirect: its own route signs a person in.
+	if !p.Enabled || p.Mode == session.ModeLDAP {
 		s.forget(id)
 
 		return none, false, nil
@@ -335,7 +342,7 @@ func (s *storedProviders) casMethod(p *session.ProviderConfig) (*casauth.Method,
 	}
 
 	method, err := casauth.New(casauth.Config{
-		TLS: s.tls, Enabled: s.enabled(p.ID), Tickets: tickets, Now: s.now, RootCAs: s.roots, Resolver: nil,
+		TLS: s.tls, Enabled: enabledOf(s.admin, p.ID), Tickets: tickets, Now: s.now, RootCAs: s.roots, Resolver: nil,
 		ServerURL: p.CASServerURL, ExternalURL: s.base, ProviderID: p.ID,
 		SubjectAttribute: p.CASSubjectAttribute, UserNameAttribute: "", NameAttribute: "",
 		EmailAttribute: "", GroupsAttribute: "", Rules: s.casRules, Timeout: 0,
@@ -363,7 +370,7 @@ func (s *storedProviders) headerMethod(p *session.ProviderConfig) (*headerauth.M
 		HTTPClient: egresshttp.ClientWith(s.headerRules, egress.NoRedirect, egress.HTTPSOnly, egresshttp.Options{
 			TLS: s.tls, RootCAs: s.roots, Resolver: nil,
 		}),
-		Enabled: s.enabled(p.ID), Now: s.now, ProviderID: p.ID, Mode: headerauth.ModeJWT,
+		Enabled: enabledOf(s.admin, p.ID), Now: s.now, ProviderID: p.ID, Mode: headerauth.ModeJWT,
 		TrustedProxies: p.HeaderTrustedProxies, UserHeader: p.HeaderName,
 		JWT: headerauth.JWTConfig{
 			Preset: headerauth.Preset(p.HeaderPreset), Issuer: p.HeaderIssuer, Audience: p.HeaderAudience,
@@ -393,9 +400,14 @@ func sameTimes(a, b *session.ProviderConfig) bool {
 // sameSettings reports whether a and b have the same settings.
 func sameSettings(a, b *session.ProviderConfig) bool {
 	return a.Mode == b.Mode && a.Issuer == b.Issuer && a.OAuth == b.OAuth && a.CASServerURL == b.CASServerURL &&
-		a.CASSubjectAttribute == b.CASSubjectAttribute && sameHeader(a, b) && a.DisplayName == b.DisplayName &&
-		a.ClientID == b.ClientID && bytes.Equal(a.SealedSecret, b.SealedSecret) && slices.Equal(a.Scopes, b.Scopes) &&
-		a.AutoCreate == b.AutoCreate && a.Enabled == b.Enabled
+		a.CASSubjectAttribute == b.CASSubjectAttribute && bytes.Equal(a.Directory, b.Directory) &&
+		sameHeader(a, b) && a.DisplayName == b.DisplayName && sameClient(a, b)
+}
+
+// sameClient reports whether a and b have the same client settings.
+func sameClient(a, b *session.ProviderConfig) bool {
+	return a.ClientID == b.ClientID && bytes.Equal(a.SealedSecret, b.SealedSecret) &&
+		slices.Equal(a.Scopes, b.Scopes) && a.AutoCreate == b.AutoCreate && a.Enabled == b.Enabled
 }
 
 // sameHeader reports whether a and b have the same settings of a trusted header.
@@ -439,7 +451,7 @@ func (s *storedProviders) build(ctx context.Context, p *session.ProviderConfig) 
 
 	return serverapi.SignInProvider{
 		Method: method, Header: header, ID: p.ID, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
-		AutoCreate: p.AutoCreate, Stored: true,
+		AutoCreate: p.AutoCreate, Stored: p.Used(),
 	}, nil
 }
 
@@ -467,7 +479,7 @@ func (s *storedProviders) clientMethod(
 		return nil, err
 	}
 
-	method, err := redirectMethod(client, p.ID, kind, s.enabled(p.ID), s.now)
+	method, err := redirectMethod(client, p.ID, kind, enabledOf(s.admin, p.ID), s.now)
 	if err != nil {
 		return nil, err
 	}
@@ -475,12 +487,12 @@ func (s *storedProviders) clientMethod(
 	return method, nil
 }
 
-// enabled returns the switch of the stored provider id: it reads the
+// enabledOf returns the switch of the stored provider id: it reads the
 // provider at each call, so a disable applies to a sign-in that started
 // before it. A provider that is gone is off.
-func (s *storedProviders) enabled(id string) func(ctx context.Context) (bool, error) {
+func enabledOf(admin *session.ProviderAdmin, id string) func(ctx context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
-		p, err := s.admin.Get(ctx, id)
+		p, err := admin.Get(ctx, id)
 		if errors.Is(err, session.ErrProviderNotFound) {
 			return false, nil
 		}

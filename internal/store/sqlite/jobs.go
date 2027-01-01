@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -191,6 +192,11 @@ func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, err
 	return value, true, nil
 }
 
+// Classified implements jobstore.Tx.
+func (t *jobTx) Classified(ctx context.Context, principalID string) (bool, error) {
+	return isClassified(ctx, t.q, principalID)
+}
+
 // PrincipalKind implements jobstore.Tx. It reads the principal of the subject
 // in this transaction, and returns its stored kind as it is.
 func (t *jobTx) PrincipalKind(ctx context.Context, subject, expectedID string) (identity.Kind, bool, error) {
@@ -317,6 +323,21 @@ func (t *jobTx) UnitNamespace(ctx context.Context, unitID string) (namespace.Nam
 	}
 
 	return namespace.Name(ns), true, nil
+}
+
+// ProfileLive implements jobstore.Tx.
+func (t *jobTx) ProfileLive(ctx context.Context, ns namespace.Name, id profile.ID) (bool, error) {
+	nsID, err := profileNamespaceID(ctx, t.q, ns)
+	if err != nil {
+		return false, err
+	}
+
+	_, err = liveProfile(ctx, t.q, nsID, id)
+	if errors.Is(err, profile.ErrNotFound) {
+		return false, nil
+	}
+
+	return err == nil, err
 }
 
 // HolderOf implements jobstore.Tx.
@@ -643,6 +664,12 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 	if err != nil {
 		return "", err
 	}
+	// Defense in depth: the durable store reuses the operation of an
+	// existing key. It may have a lower version than the phase needs.
+	if !job.AssignmentMatches(op.Version, req.Version) {
+		return "", durable.ErrKeyConflict
+	}
+
 	if created {
 		t.starts = append(t.starts, req.Kind)
 	}

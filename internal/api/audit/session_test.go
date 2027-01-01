@@ -51,6 +51,12 @@ func (s aliceSessions) AuthenticateSignOut(
 	return s.Authenticate(ctx, k, e)
 }
 
+func (s aliceSessions) AuthenticateAgain(ctx context.Context, k session.Secret) (session.Match, error) {
+	var none audit.Entry
+
+	return s.Authenticate(ctx, k, none)
+}
+
 // aliceChecker returns a session cookie check that takes every session as
 // the session of corp:alice.
 func aliceChecker(t *testing.T) *sessionauth.Checker {

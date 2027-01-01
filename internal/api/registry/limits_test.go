@@ -19,6 +19,7 @@ func TestLimits_showsEffectiveValues(t *testing.T) {
 		"request": {maxUpload, "bytes"}, "unpacked": {64 << 20, "bytes"},
 		"files": {1024, "files"}, "file": {16 << 20, "bytes"},
 		"expansion": {100, "ratio"}, "manifest": {64 << 10, "bytes"},
+		"unusedFileAge": {86400, "seconds"},
 	}
 	var limits map[string]quantity
 	if got.code != http.StatusOK || json.Unmarshal([]byte(got.body), &limits) != nil || !maps.Equal(limits, want) {

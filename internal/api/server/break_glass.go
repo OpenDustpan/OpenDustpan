@@ -217,6 +217,7 @@ func (h *Handler) breakGlassFresh(action identity.Action, serve RouteHandler) Ro
 			return
 		}
 
+		repeatStep(r, stepCheck{ask: h.requireAlwaysFresh, caller: p, action: string(action), object: obj.String()})
 		serve(w, r, p, obj)
 	}
 }
@@ -245,7 +246,7 @@ func (h *Handler) breakGlassRefusal(
 		SessionID:   "",
 		Caller:      nil,
 		SignedInAt:  time.Time{},
-		Fresh:       false,
+		Fresh:       false, Generation: 0,
 	})
 	if keyErr != nil {
 		h.writeError(ctx, w, keyErr)
@@ -331,7 +332,7 @@ func (h *Handler) listBreakGlass(w http.ResponseWriter, r *http.Request, p ident
 		account := &accounts[i]
 		keys, keyErr := h.passkeys.Passkeys(ctx, mfasvc.Actor{
 			Entry: entry, PrincipalID: account.ID, SessionID: "",
-			Caller: nil, SignedInAt: time.Time{}, Fresh: false,
+			Caller: nil, SignedInAt: time.Time{}, Fresh: false, Generation: 0,
 		})
 		if keyErr != nil {
 			h.writeError(ctx, w, keyErr)
@@ -587,7 +588,7 @@ func (h *Handler) rotatePasskeyOf(
 		case errors.Is(err, mfa.ErrNotFound):
 			err = errBreakGlassNotFound
 		case errors.Is(err, mfa.ErrOutsideReach):
-			err = errBreakGlassOutsideReach
+			err = codedWithHint(errBreakGlassOutsideReach, err)
 		default:
 			err = passkeyError(err)
 		}
@@ -710,7 +711,7 @@ func (h *Handler) breakGlassActor(r *http.Request, e audit.Entry, p identity.Pri
 	caller, ok := sessionFromRequest(r)
 	if !ok {
 		return &mfasvc.Actor{
-			Entry: e, PrincipalID: "", SessionID: "", Caller: &p, SignedInAt: time.Time{}, Fresh: false,
+			Entry: e, PrincipalID: "", SessionID: "", Caller: &p, SignedInAt: time.Time{}, Fresh: false, Generation: 0,
 		}
 	}
 
@@ -723,7 +724,7 @@ func (h *Handler) breakGlassActor(r *http.Request, e audit.Entry, p identity.Pri
 		// The wrapper of the route refused a request with no fresh step. This
 		// is a new check for the service, so a route with no wrapper gives
 		// false and the service refuses.
-		Fresh: h.requireAlwaysFresh(r) == nil,
+		Fresh: h.requireAlwaysFresh(r) == nil, Generation: 0,
 	}
 }
 

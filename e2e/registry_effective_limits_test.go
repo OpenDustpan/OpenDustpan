@@ -44,7 +44,7 @@ func (r registryAPI) checkLimits(ctx context.Context, t *testing.T) {
 		Value int64  `json:"value"`
 		Unit  string `json:"unit"`
 	}
-	if resp.Status != http.StatusOK || json.Unmarshal([]byte(resp.Body), &limits) != nil || len(limits) != 6 {
+	if resp.Status != http.StatusOK || json.Unmarshal([]byte(resp.Body), &limits) != nil || len(limits) != 7 {
 		t.Fatalf("limits: %d %s", resp.Status, resp.Body)
 	}
 	r.checkUploadLimit(ctx, t, limits["request"].Value)

@@ -138,8 +138,8 @@ type Challenge struct {
 	SessionID string
 }
 
-// Digest is a SHA-256 digest of a secret: a challenge, a recovery code or
-// the secret of a pending sign-in.
+// Digest is a SHA-256 digest of a secret: a challenge, a recovery code, an
+// enrollment code or the secret of a pending sign-in.
 type Digest [32]byte
 
 // PasskeyUse is the result of a good assertion that the store records.
@@ -162,7 +162,14 @@ type PasskeyStore interface {
 	// exists, ErrAlreadyExists for a passkey ID or a credential ID that any
 	// person holds, ErrLimit when the person holds MaxPasskeys passkeys, and
 	// localuser.ErrDemoFixed for the demo person.
-	AddPasskey(ctx context.Context, p Passkey, e audit.Entry) error
+	//
+	// The add also adds 1 to the session generation of the person in the same
+	// transaction, which ends every session of the person, and returns the new
+	// generation. generation is the one that the caller expects. When another
+	// change was first, nothing changes and the store returns
+	// session.ErrGenerationChanged. 0 expects no generation. The same transaction
+	// deletes the open enrollment code of the person, with an entry.
+	AddPasskey(ctx context.Context, p Passkey, generation uint64, e audit.Entry) (uint64, error)
 	// Passkeys returns the passkeys of the person personID in the order of
 	// the add.
 	Passkeys(ctx context.Context, personID string) ([]Passkey, error)
@@ -183,7 +190,9 @@ type PasskeyStore interface {
 	// passkey of another person, and localuser.ErrDemoFixed for the demo
 	// person. It returns access.ErrLastSiteAdministrator, with no change, when
 	// no site administrator could sign in after the removal.
-	RemovePasskey(ctx context.Context, personID, id string, e audit.Entry) error
+	// The generation works as in AddPasskey. The same transaction deletes any open
+	// enrollment code and appends its revocation entry.
+	RemovePasskey(ctx context.Context, personID, id string, generation uint64, e audit.Entry) (uint64, error)
 	// RotatePasskey inserts next and ends the passkey oldID of the person
 	// personID, and appends e, in one transaction: the new passkey exists
 	// before the old one ends, and no commit leaves the person without one.
@@ -194,7 +203,9 @@ type PasskeyStore interface {
 	// for oldID that is not a passkey of personID and for a person that is
 	// not a break-glass account, ErrSuspended for a suspended oldID, which
 	// keeps its suspension, and localuser.ErrDemoFixed for the demo person.
-	// A failed insert changes nothing.
+	// A failed insert changes nothing. The rotation also adds 1 to the session
+	// generation of the person, which ends every session of the person. It deletes
+	// any open enrollment code and appends its revocation entry in the same transaction.
 	RotatePasskey(ctx context.Context, personID, oldID string, next Passkey, e audit.Entry) error
 	// AddBreakGlassPerson stores the break-glass person p and its first
 	// passkey, and appends e, in one transaction. The person and the passkey
@@ -225,6 +236,60 @@ type CeremonyStore interface {
 	// challenge works once. It returns ErrNotFound when no challenge has the
 	// digest or when it expired at or before at, and deletes it then too.
 	TakeChallenge(ctx context.Context, d Digest, at time.Time) (Challenge, error)
+}
+
+// EnrollmentEntries holds the audit entries of one change of an enrollment
+// code: the entry of a success and the entry of a refusal. Each entry has the
+// scope audit.ServerScope.
+type EnrollmentEntries struct {
+	Success audit.Entry
+	Denial  audit.Entry
+}
+
+// EnrollmentCodeStore is the persistence port of enrollment codes. The store
+// keeps the SHA-256 digest of a code, never the code, and at most one code for
+// each person. Each entry has the scope audit.ServerScope. Each method that
+// takes entries checks entries.Success and entries.Denial before its first
+// write and returns audit.ErrInvalidEntry for an entry that fails, with no
+// entry stored.
+type EnrollmentCodeStore interface {
+	// IssueEnrollmentCode stores c with the digest d and appends
+	// entries.Success, in one transaction. It deletes the earlier code of the
+	// person, and appends ended(old) for it before entries.Success. It returns
+	// ErrInvalid for a value that EnrollmentCode.Validate refuses, for a
+	// principal that is not a person that exists, for a disabled person,
+	// a demo person or a break-glass account. Such a refusal appends entries.Denial instead
+	// of entries.Success and changes nothing else. It returns ErrAlreadyExists
+	// for an ID or a digest that is taken, and then stores no change and no
+	// entry.
+	IssueEnrollmentCode(
+		ctx context.Context, c EnrollmentCode, d Digest, ended func(old EnrollmentCode) audit.Entry,
+		entries *EnrollmentEntries,
+	) error
+	// EnrollmentCodeOf returns the code of the person personID, also when it
+	// expired and no prune deleted it yet, or ErrNotFound.
+	EnrollmentCodeOf(ctx context.Context, personID string) (EnrollmentCode, error)
+	// UseEnrollmentCode deletes the code of the person personID with the
+	// digest d and appends entries.Success, in one transaction. It returns
+	// ErrNotFound when the person has no such code, or when the code expired
+	// at or before at. It keeps an expired code, so that the prune records its
+	// end. It returns ErrInvalid for the same ineligible principals as
+	// IssueEnrollmentCode. A refusal appends entries.Denial instead of
+	// entries.Success. Of two uses at the same time, one wins.
+	UseEnrollmentCode(
+		ctx context.Context, personID string, d Digest, at time.Time, entries *EnrollmentEntries,
+	) error
+	// RevokeEnrollmentCode deletes the code id of the person personID and
+	// appends entries.Success, in one transaction. It returns ErrNotFound when
+	// the person has no such code. A refusal appends entries.Denial instead of
+	// entries.Success.
+	RevokeEnrollmentCode(ctx context.Context, personID, id string, entries *EnrollmentEntries) error
+	// PruneEnrollmentCodes deletes up to EnrollmentPruneBatch codes that
+	// expired at or before at, and appends ended(old) for each one, in one
+	// transaction. It returns the count of the deleted codes.
+	PruneEnrollmentCodes(
+		ctx context.Context, at time.Time, ended func(old EnrollmentCode) audit.Entry,
+	) (int64, error)
 }
 
 // RecoveryCodeStore is the persistence port of recovery codes. The store

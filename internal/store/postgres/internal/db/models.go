@@ -776,6 +776,8 @@ type Installation struct {
 	Kind                      pgtype.Text
 	HousekeepingInstalledAtMs pgtype.Int8
 	FailoverVersionFloor      int64
+	MaintenanceEntries        int64
+	MaintenanceLeaves         int64
 }
 
 type InstallationSecretKey struct {
@@ -1047,6 +1049,16 @@ type MemberRemovalAlert struct {
 	SourceKind  string
 	SourceID    string
 	AlertedAtMs int64
+}
+
+type MfaEnrollmentCode struct {
+	ID          string
+	PersonID    string
+	Digest      string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 type MfaPendingSignIn struct {
@@ -1423,7 +1435,7 @@ type ProfileRetraction struct {
 	NamespaceID   string
 	ProfileID     string
 	Number        int64
-	Replacement   int64
+	Replacement   pgtype.Int8
 	Reason        string
 	RetractedBy   string
 	RetractedAtMs int64
@@ -1574,6 +1586,12 @@ type RegistryRelease struct {
 	ReleaseState    string
 }
 
+type RegistrySweepCursor struct {
+	ID          int64
+	AfterKey    string
+	UpdatedAtMs int64
+}
+
 type RemoteRun struct {
 	ID                     string
 	WorkspaceID            string
@@ -1597,6 +1615,8 @@ type Restore struct {
 	Error              string
 	DevReport          string
 	MaintenanceEntered bool
+	MaintenanceEntry   int64
+	MaintenanceLeaves  int64
 	AuditEvents        string
 	CleanupDeferrals   int32
 	CleanupWait        string
@@ -1890,6 +1910,8 @@ type SignInProvider struct {
 	HeaderSignerArn      string
 	HeaderClientID       string
 	HeaderTrustedProxies string
+	DirectoryUrl         string
+	DirectorySettings    string
 }
 
 type SourceSnapshot struct {
@@ -1984,6 +2006,34 @@ type TempAdmin struct {
 	ReviewOpenedAtMs pgtype.Int8
 }
 
+type Tombstone struct {
+	ID            string
+	NamespaceID   string
+	NamespaceName string
+	OwnerKind     string
+	Tool          string
+	UnitID        string
+	ActorSubject  string
+	ActorTokenID  string
+	ActorJobID    string
+	AuditHash     string
+	ItemKeyIds    string
+	Prefixes      string
+	PurgedAtMs    int64
+}
+
+type TombstoneTarget struct {
+	TombstoneID string
+	Ordinal     int64
+	Kind        string
+	Ref         string
+	State       string
+	DoneAtMs    int64
+	Attempts    int64
+	LastTryAtMs int64
+	LastError   string
+}
+
 type Trigger struct {
 	NamespaceID      string
 	ID               string
@@ -2048,11 +2098,13 @@ type UnitDefault struct {
 }
 
 type UnitSetting struct {
-	UnitID      string
-	NamespaceID string
-	Version     int64
-	Body        string
-	UpdatedAtMs int64
+	UnitID             string
+	NamespaceID        string
+	Version            int64
+	Body               string
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
 }
 
 type UnitState struct {

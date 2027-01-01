@@ -36,8 +36,8 @@ func (s claimSubjects) Subject(_ context.Context, p identity.Principal) (gate.Su
 		Kind:              s.kind,
 		Credential:        s.credential,
 		AuthAt:            claimTime(),
-		BreakGlassAccount: false,
-		Job:               s.claim,
+		BreakGlassAccount: false, Housekeeping: false,
+		Job: s.claim,
 	}, nil
 }
 
@@ -86,6 +86,7 @@ func newClaimEnv(t *testing.T, subjects gate.SubjectSource) swEnv {
 		Units:      swUnits{collections: nil, labels: nil},
 		Subjects:   subjects,
 		Fences:     swFences{nss: nss},
+		Namespaces: swFences{nss: nss}.NamespaceNames,
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,

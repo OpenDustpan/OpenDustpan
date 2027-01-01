@@ -739,7 +739,7 @@ func (h *Handler) listStacksIn(
 		return
 	}
 
-	h.serveStackPage(ctx, w, r, stackListQuery{
+	h.serveStackPage(ctx, w, r, p, stackListQuery{
 		organization: ns.String(), project: project, tag: nil, namespaces: []namespace.Name{ns},
 	})
 }
@@ -774,7 +774,7 @@ func (h *Handler) listStacksAll(
 		}
 	}
 
-	h.serveStackPage(ctx, w, r, stackListQuery{organization: "", project: project, tag: nil, namespaces: readable})
+	h.serveStackPage(ctx, w, r, p, stackListQuery{organization: "", project: project, tag: nil, namespaces: readable})
 }
 
 // mayListStacksIn reports whether p holds namespace:read and unit:read on the
@@ -1802,6 +1802,9 @@ func classifyUpdateState(err error) (failure, bool) {
 		return coded(http.StatusConflict, err.Error(), errcode.UpdateWrongState), true
 	case errors.Is(err, stack.ErrConcurrentModification):
 		return coded(http.StatusConflict, err.Error(), errcode.UpdateConcurrentModification), true
+	case errors.Is(err, stack.ErrStateChanged):
+		return coded(http.StatusConflict, stack.ErrStateChanged.Error()+": run the command again",
+			errcode.UpdateConcurrentModification), true
 	case errors.Is(err, stack.ErrInvalidDelta):
 		return coded(http.StatusConflict, err.Error(), errcode.UpdateDeltaInvalid), true
 	case errors.Is(err, stack.ErrCheckpointConflict):

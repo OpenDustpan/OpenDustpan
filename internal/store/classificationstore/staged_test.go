@@ -12,7 +12,7 @@ import (
 type stagedRow struct {
 	namespaceID                                  *string
 	subject, kind, ruleID, classifiedBy, ownerID string
-	classifiedAtMs                               int64
+	classifiedAtMs, tokens                       int64
 }
 
 // errScan reports a column that the fake of a scan does not know.
@@ -23,7 +23,7 @@ func (r stagedRow) scan(dest ...any) error {
 	source, at, no := "oidc", int64(1), false
 	values := []any{
 		personID, &r.subject, &r.kind, &source, &at, &at, &no, r.namespaceID, "zoe", r.ruleID, r.classifiedAtMs,
-		r.classifiedBy, r.ownerID,
+		r.classifiedBy, r.ownerID, r.tokens,
 	}
 
 	if len(dest) != len(values) {
@@ -54,6 +54,14 @@ func setAs[T any](dest, value any) bool {
 	}
 
 	return isDest && isValue
+}
+
+// classifiedZoe makes the row a classified service principal with tokens.
+func classifiedZoe(tokens int64) func(r *stagedRow) {
+	return func(r *stagedRow) {
+		r.subject, r.kind, r.ruleID, r.classifiedBy = "corp:zoe", "service", "scr-a", "ana"
+		r.classifiedAtMs, r.tokens = 1, tokens
+	}
 }
 
 // TestStagedDevPrincipal gives the check a dev principal with one value more
@@ -97,13 +105,22 @@ func TestStagedDevPrincipal(t *testing.T) {
 			name: "a subject of a provider, as a person", goes: false,
 			change: func(r *stagedRow) { r.subject = "corp:zoe" }, want: nil,
 		},
+		{
+			name: "a person with tokens", goes: false,
+			change: func(r *stagedRow) { r.subject, r.tokens = "corp:zoe", 2 }, want: nil,
+		},
+		{name: "a service principal", goes: false, change: classifiedZoe(0), want: nil},
+		{
+			name: "a service principal with a token", goes: false, change: classifiedZoe(1),
+			want: classificationstore.ErrStagedRow,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			row := stagedRow{
 				namespaceID: nil, subject: "dev:zoe", kind: "person", ruleID: "", classifiedBy: "", ownerID: "",
-				classifiedAtMs: 0,
+				classifiedAtMs: 0, tokens: 0,
 			}
 			tc.change(&row)
 

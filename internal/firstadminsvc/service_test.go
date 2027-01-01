@@ -274,7 +274,27 @@ func newRig(t *testing.T, mutate func(*rig)) *rig {
 	return r
 }
 
-func bootstrap() identity.Principal {
+func bootstrap(t *testing.T) identity.Principal {
+	t.Helper()
+
+	token := strings.Repeat("a", 32)
+
+	authn, err := identity.NewStaticToken("admin", token)
+	if err != nil {
+		t.Fatalf("static token: %v", err)
+	}
+
+	p, err := authn.AuthenticateToken(t.Context(), token)
+	if err != nil {
+		t.Fatalf("authenticate: %v", err)
+	}
+
+	return p
+}
+
+// embedderAdmin returns an administrator of another authenticator, with each
+// exported field as the bootstrap administrator has it.
+func embedderAdmin() identity.Principal {
 	return identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 		Subject: "admin", DisplayName: "admin", Admin: true,
@@ -288,9 +308,11 @@ func apiRequest() firstadminsvc.Request {
 	}
 }
 
-func offerIn() firstadminsvc.OfferInput {
+func offerIn(t *testing.T) firstadminsvc.OfferInput {
+	t.Helper()
+
 	return firstadminsvc.OfferInput{
-		Caller: bootstrap(), PrincipalID: personID, Reason: reason, Request: apiRequest(),
+		Caller: bootstrap(t), PrincipalID: personID, Reason: reason, Request: apiRequest(),
 	}
 }
 
@@ -426,6 +448,10 @@ func TestIsBootstrap(t *testing.T) {
 		want   bool
 	}{
 		{name: "static bootstrap", change: func(*identity.Principal) {}, want: true},
+		{
+			name:   "administrator of another authenticator",
+			change: func(p *identity.Principal) { *p = embedderAdmin() }, want: false,
+		},
 		{name: "no admin flag", change: func(p *identity.Principal) { p.Admin = false }, want: false},
 		{name: "personal token with Admin", change: func(p *identity.Principal) { p.TokenID = "tok-1" }, want: false},
 		{name: "token with expiry", change: func(p *identity.Principal) { p.TokenExpiresAt = clock() }, want: false},
@@ -450,7 +476,7 @@ func TestIsBootstrap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			p := bootstrap()
+			p := bootstrap(t)
 			tc.change(&p)
 
 			if got := firstadminsvc.IsBootstrap(p); got != tc.want {
@@ -477,7 +503,7 @@ func TestOfferWritesDigestOnly(t *testing.T) {
 				}
 			})
 
-			res, err := r.svc.Offer(t.Context(), offerIn())
+			res, err := r.svc.Offer(t.Context(), offerIn(t))
 			if err != nil {
 				t.Fatalf("Offer: %v", err)
 			}
@@ -640,6 +666,8 @@ func offerRows() []offerRow {
 	return []offerRow{
 		refusedOffer("personal token with Admin", firstadminsvc.ErrNotBootstrap, notBoot).
 			with(func(in *firstadminsvc.OfferInput) { in.Caller.TokenID = "tok-1" }),
+		refusedOffer("administrator of another authenticator", firstadminsvc.ErrNotBootstrap, notBoot).
+			with(func(in *firstadminsvc.OfferInput) { in.Caller = embedderAdmin() }),
 		refusedOffer("temporary administrator", firstadminsvc.ErrNotBootstrap, notBoot).
 			with(func(in *firstadminsvc.OfferInput) { in.Caller.TemporaryAdministrator = true }),
 		refusedOffer("console session of an administrator", firstadminsvc.ErrNotBootstrap, notBoot).
@@ -824,7 +852,7 @@ func runOfferRow(t *testing.T, tc offerRow) {
 	t.Helper()
 
 	r := newRig(t, tc.mutate)
-	in := offerIn()
+	in := offerIn(t)
 
 	if tc.input != nil {
 		tc.input(&in)
@@ -921,7 +949,7 @@ func TestStoreErrorTextNeverHoldsTheCode(t *testing.T) {
 			)
 		})
 
-		_, offerErr := r.svc.Offer(t.Context(), offerIn())
+		_, offerErr := r.svc.Offer(t.Context(), offerIn(t))
 
 		wantCodeFreeError(t, offerErr, string(offerCode), offerCode.Digest())
 	})
@@ -968,7 +996,7 @@ func TestRefusalSurvivesAuditFailure(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t, func(r *rig) { r.audit.err = errBoom })
-	in := offerIn()
+	in := offerIn(t)
 	in.Caller.TokenID = "tok-1"
 
 	if _, err := r.svc.Offer(t.Context(), in); !errors.Is(err, firstadminsvc.ErrNotBootstrap) {
@@ -989,7 +1017,7 @@ func TestRefusalSurvivesCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	in := offerIn()
+	in := offerIn(t)
 	in.Caller.TokenID = "tok-1"
 
 	if _, err := r.svc.Offer(ctx, in); !errors.Is(err, firstadminsvc.ErrNotBootstrap) {

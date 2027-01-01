@@ -65,7 +65,7 @@ const (
 			"the email or the display name",
 	)
 	errNoPEM = cli.ReasonError("the file holds no PEM certificate")
-	// errFileTooLarge names maxSecretFileBytes.
+	// errFileTooLarge names secretfile.MaxBytes.
 	errFileTooLarge   = cli.ReasonError("the secret file is too large: it can hold 65536 bytes")
 	errFileNotRegular = cli.ReasonError("the secret file is not a regular file")
 	// errKeyEncryption is a key-encryption key of the wrong form.
@@ -81,6 +81,8 @@ const (
 	errLDAPDisabled    = cli.ReasonError("set the name of an LDAP attribute, and with it --ldap-disabled-mask or " +
 		"--ldap-disabled-values")
 	errLDAPGroups     = cli.ReasonError("use off, search or memberOf")
+	errStoredLDAPRefs = cli.ReasonError("use <directory URL>=<reference> entries, with a reference " +
+		"env:DUSTPAN_LDAP_PASSWORD_<NAME> or file:<absolute path>")
 	errBrandingPreset = cli.ReasonError("use lower-case letters, digits and hyphens, at most 32 characters")
 	errIssuerBaseURL  = cli.ReasonError(
 		"use an absolute https URL with a host, and no user information, query, fragment or " +

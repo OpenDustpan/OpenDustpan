@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // ActionRestoreJob is the action of the audit entry that a restore writes for
@@ -59,13 +61,54 @@ type Ended struct {
 type UnitLock struct {
 	UnitID  string
 	Job     job.ID
+	Cause   workspace.RestoreLockCause
 	Restore string
 	At      time.Time
 }
 
+// LiveJobs holds what the jobs of the data that a restore replaces did, by the
+// job ID. It has no entry for a job with no change.
+type LiveJobs map[job.ID]job.LiveJob
+
+// Add reads r, the row of an open job of the data that a restore replaces. A
+// row that does not decode never stops the restore: its entry says that nobody
+// knows what the job did.
+func (l LiveJobs) Add(r *Row) {
+	j, err := jobOf(r)
+	if err != nil || !slices.Contains(job.States(), r.State) {
+		l[r.ID] = job.LiveJob{State: "", Step: "", Branch: ""}
+
+		return
+	}
+
+	live := job.LiveChange(&j)
+	if live == nil {
+		return
+	}
+
+	// A value that the mark cannot hold must not make the job of the backup look
+	// damaged.
+	if live.Validate() != nil {
+		*live = job.LiveJob{State: "", Step: "", Branch: ""}
+	}
+
+	l[r.ID] = *live
+}
+
+// mark returns the mark of the restore on the open job of r at the time now.
+func (l LiveJobs) mark(r *Row, restore string, now time.Time) *job.RestoreMark {
+	m := &job.RestoreMark{Restore: restore, At: now, State: r.State, Live: nil}
+	if live, ok := l[r.ID]; ok {
+		m.Live = &live
+	}
+
+	return m
+}
+
 // EndRestored ends the jobs of the restored data that a restore must end, in
 // the swap transaction tx, and returns their counts. restore is the ID of the
-// restore, or empty for a swap that no restore operation started.
+// restore, or empty for a swap that no restore operation started. live is what
+// the jobs did in the data that this swap replaces.
 //
 // The backup can hold a job that a person canceled, or that ran to its end,
 // after the backup. The job is open again in the restored data, and its
@@ -82,7 +125,7 @@ type UnitLock struct {
 // The caller runs EndRestored after the copy of the durable operations. The
 // copy keeps the operations of the installation before the swap, and one of
 // them can belong to a job that this step ends.
-func EndRestored(ctx context.Context, tx RestoreTx, restore string) (Ended, error) {
+func EndRestored(ctx context.Context, tx RestoreTx, restore string, live LiveJobs) (Ended, error) {
 	var ended Ended
 
 	now, err := tx.Now(ctx)
@@ -99,7 +142,7 @@ func EndRestored(ctx context.Context, tx RestoreTx, restore string) (Ended, erro
 		}
 
 		for i := range rows {
-			state, err := settleRestored(ctx, tx, &rows[i], restore, now)
+			state, err := settleRestored(ctx, tx, &rows[i], live.mark(&rows[i], restore, now))
 			if err != nil {
 				return ended, fmt.Errorf("settle restored job %s: %w", rows[i].ID, err)
 			}
@@ -119,21 +162,21 @@ func EndRestored(ctx context.Context, tx RestoreTx, restore string) (Ended, erro
 	}
 }
 
-// settleRestored writes the mark of the restore on the open job of r, and ends
-// the job when it must end. It returns the state of a job that
-// it ended, and an empty state for each other job.
-func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, now time.Time) (job.State, error) {
+// settleRestored writes mark, the mark of the restore, on the open job of r, and
+// ends the job when it must end. It returns the state of a job that it ended,
+// and an empty state for each other job.
+func settleRestored(ctx context.Context, tx RestoreTx, r *Row, mark *job.RestoreMark) (job.State, error) {
 	// Defense in depth: OpenJobs selects the open jobs too. This check stays so
 	// that a query of an adapter that gives an ended job cannot change it.
 	if r.State.Terminal() {
 		return "", nil
 	}
 
-	mark := &job.RestoreMark{Restore: restore, At: now, State: r.State}
+	now := mark.At
 
 	j, err := jobOf(r)
 	if err != nil || mark.Validate() != nil {
-		return job.StateFailed, endDamagedRow(ctx, tx, r, restore, now)
+		return job.StateFailed, endDamagedRow(ctx, tx, r, mark)
 	}
 
 	next := cloneJob(&j)
@@ -141,10 +184,12 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 	next.Version, next.UpdatedAt = j.Version+1, now
 
 	if !j.EndsAtRestore() {
+		mark.Live = nil
+
 		return "", update(ctx, tx, &next, j.Version)
 	}
 
-	next.State, next.Reason = j.AfterRestore()
+	next.State, next.Reason = j.AfterRestore(mark.Live)
 	next.Wait, next.WaitsFor = job.WaitNone, ""
 
 	if next.Current < len(next.Phases) && !next.Phases[next.Current].StartedAt.IsZero() {
@@ -166,10 +211,10 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 	e := restoredEntry(r, next.Reason, now)
 	e.Object, e.ObjectID = j.Spec.Unit.String(), j.Spec.Unit.UnitID()
 
-	// The state of the backup does not hold what the job did. So the next change
-	// must wait for a person. A write-back changes the code in git and no state.
-	if _, began := j.RestoreChangeStep(); began && j.Spec.Executor != job.ExecutorWriteBack {
-		if err := lockRestored(ctx, tx, r, &e, restore); err != nil {
+	// The restored state does not hold what the job did. So the next change must
+	// wait for a person. A write-back changes the code in git and no state.
+	if _, began := j.RestoreChangeStep(); j.Spec.Executor != job.ExecutorWriteBack {
+		if err := lockRestored(ctx, tx, r, &e, lockWhen{began: began, mark: mark}); err != nil {
 			return "", err
 		}
 	}
@@ -180,8 +225,12 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 // endDamagedRow ends the open job of r, whose body does not decode. The body
 // stays as it is, so the job gets no mark and no new reason: the audit entry
 // is the record. Its proxy logs do not decode either, so they stay open.
-func endDamagedRow(ctx context.Context, tx RestoreTx, r *Row, restore string, now time.Time) error {
-	next := *r
+//
+// The kind of the executor does not decode either. A live commit shows a
+// write-back, which needs no lock. When the live record does not decode too, a
+// change can have begun, so the restore locks the workspace.
+func endDamagedRow(ctx context.Context, tx RestoreTx, r *Row, mark *job.RestoreMark) error {
+	next, now := *r, mark.At
 	next.State, next.Wait, next.Version = job.StateFailed, job.WaitNone, r.Version+1
 	next.UpdatedMs, next.StateChangedMs = now.UnixMilli(), now.UnixMilli()
 
@@ -195,12 +244,11 @@ func endDamagedRow(ctx context.Context, tx RestoreTx, r *Row, restore string, no
 
 	// The steps of the job do not decode, so the columns decide: a phase that
 	// changes the unit and that a runner had can have begun.
-	e := restoredEntry(r, reasonRestoredDamaged, now)
+	e := restoredEntry(r, damagedReason(mark.Live), now)
+	when := lockWhen{began: r.Changes && (r.State == job.StateRunning || r.State == job.StateCanceling), mark: mark}
 
-	if r.Changes && (r.State == job.StateRunning || r.State == job.StateCanceling) {
-		if err := lockRestored(ctx, tx, r, &e, restore); err != nil {
-			return err
-		}
+	if err := lockRestored(ctx, tx, r, &e, when); err != nil {
+		return err
 	}
 
 	return tx.AppendAudit(ctx, []audit.Entry{e})
@@ -210,10 +258,58 @@ func endDamagedRow(ctx context.Context, tx RestoreTx, r *Row, restore string, no
 // workspace the restore locked.
 const reasonRestoreLocked = "; the restore locked the workspace: examine its resources, then use force-unlock"
 
-// lockRestored sets the lock of the restore on the unit of r, and says so in e,
-// the audit entry of the job.
-func lockRestored(ctx context.Context, tx RestoreTx, r *Row, e *audit.Entry, restore string) error {
-	locked, err := tx.LockUnit(ctx, UnitLock{UnitID: r.UnitID, Job: r.ID, Restore: restore, At: e.At})
+// damagedReason returns the reason in the audit entry of a job whose record in
+// the backup does not decode. live is what the job did in the replaced data.
+func damagedReason(live *job.LiveJob) string {
+	switch {
+	case live == nil:
+		return reasonRestoredDamaged
+	case live.State == "":
+		return reasonRestoredDamaged + ", and its live state could not be read"
+	case live.Step != "":
+		return fmt.Sprintf("%s. On the live server its step %q had begun, and the result is not known",
+			reasonRestoredDamaged, live.Step)
+	default:
+		return reasonRestoredDamaged + ". On the live server it was in a phase that changes resources"
+	}
+}
+
+// lockWhen is what a restore knows about the change of a job. began says that the
+// change had begun in the backup.
+type lockWhen struct {
+	began bool
+	mark  *job.RestoreMark
+}
+
+// cause returns why the restore locks the workspace of the job, and false when no
+// change of the job can have begun. A live change with a branch is a commit in
+// git, which changes no workspace.
+func (w lockWhen) cause() (workspace.RestoreLockCause, bool) {
+	live := w.mark.Live
+
+	switch {
+	case w.began:
+		return workspace.RestoreLockNoResult, true
+	case !live.ChangeBegan() || live.Branch != "":
+		return workspace.RestoreLockNoResult, false
+	case live.State == "":
+		return workspace.RestoreLockLiveUnknown, true
+	default:
+		return workspace.RestoreLockLiveChange, true
+	}
+}
+
+// lockRestored sets the lock of the restore on the unit of r when a change of the
+// job began or can have begun, and says so in e, the audit entry of the job.
+func lockRestored(ctx context.Context, tx RestoreTx, r *Row, e *audit.Entry, when lockWhen) error {
+	cause, ok := when.cause()
+	if !ok {
+		return nil
+	}
+
+	locked, err := tx.LockUnit(ctx, UnitLock{
+		UnitID: r.UnitID, Job: r.ID, Cause: cause, Restore: when.mark.Restore, At: e.At,
+	})
 	if err != nil {
 		return err
 	}

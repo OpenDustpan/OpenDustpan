@@ -372,11 +372,31 @@ func TestRecordOverrideRefusal(t *testing.T) {
 func TestRecordJobUnlockRefusal(t *testing.T) {
 	t.Parallel()
 
+	refused := func(lock workspace.Lock) error {
+		return fmt.Errorf("force-unlock: %w", &workspace.LockRefusedError{Lock: lock, Err: workspace.ErrLockedByOther})
+	}
+	restore := refused(workspace.NewRestoreLock(time.UnixMilli(1), "rst-1", "job-1"))
+
+	var person workspace.Lock
+
+	person.ID, person.Holder = "lock-1", "alice"
+
 	for _, tc := range []struct {
-		err  error
-		want int
-	}{{errAppend, 0}, {fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite), 1}} {
+		err    error
+		person bool
+		want   int
+	}{
+		{errAppend, false, 0},
+		{fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite), false, 1},
+		{restore, false, 1},
+		{restore, true, 0},
+		{refused(person), false, 0},
+	} {
 		_, obj, p := fixture(t)
+		if tc.person {
+			p.JobID = ""
+		}
+
 		st := newStore(nil)
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/x", http.NoBody)
 

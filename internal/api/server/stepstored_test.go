@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/session/sessiontest"
 )
 
 // stepConfigs is a store of sign-in providers that answers only Get and List.
@@ -61,7 +62,7 @@ func storedProvider(id string, mode session.ProviderMode, enabled bool) session.
 	return session.ProviderConfig{
 		CreatedAt: time.Unix(1, 0), UpdatedAt: time.Unix(1, 0), ID: id, Mode: mode,
 		Issuer: "https://" + id + ".idp.example", DisplayName: id,
-		ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: nil, OAuth: session.OAuthSettings{
+		ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: nil, Directory: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
@@ -85,7 +86,7 @@ func stepCheckStored(t *testing.T, configs stepConfigs, provider string, kind se
 		Store: configs, Secrets: stepSecrets{SecretSealer: nil},
 		Now: f.sessions.Now, Static: nil, Guard: nil, Logger: slog.New(slog.DiscardHandler),
 		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil, Directory: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -126,6 +127,21 @@ func TestFreshStepStoredProviders(t *testing.T) {
 		})
 	}
 
+	t.Run("only a stored LDAP provider", func(t *testing.T) {
+		t.Parallel()
+
+		dir := sessiontest.NewDirectoryConfig("dir", "ldaps://dir.example.org")
+		configs := stepConfigs{
+			ProviderConfigStore: nil, byID: map[string]session.ProviderConfig{"dir": dir},
+			list: []session.ProviderConfig{dir}, getErr: nil, listErr: nil,
+		}
+		for _, id := range []string{"dir", localuser.ProviderID} {
+			if err := stepCheckStored(t, configs, id, session.FreshPassword); err != nil {
+				t.Errorf("password of %s: check = %v, want nil", id, err)
+			}
+		}
+	})
+
 	t.Run("a password while the stored providers are all disabled", func(t *testing.T) {
 		t.Parallel()
 
@@ -146,6 +162,9 @@ func TestFreshStepStoredProviders(t *testing.T) {
 func TestFreshStepStoredProvidersHostile(t *testing.T) {
 	t.Parallel()
 
+	dir := sessiontest.NewDirectoryConfig("dir", "ldaps://dir.example.org")
+	damagedDir := dir
+	damagedDir.Directory = nil
 	oidc := storedProvider("beta", session.ModeOIDC, true)
 	damaged := storedProvider("beta", session.ModeOIDC, true)
 	damaged.Unreadable = []string{session.SettingScopes}
@@ -158,6 +177,22 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 		kind     session.FreshKind
 		text     string
 	}{
+		{
+			"a directory password while a stored SSO provider is enabled",
+			stepConfigs{
+				ProviderConfigStore: nil, byID: map[string]session.ProviderConfig{"dir": dir, "beta": oidc},
+				list: []session.ProviderConfig{dir, oidc}, getErr: nil, listErr: nil,
+			},
+			"dir", session.FreshPassword, noFactorText,
+		},
+		{
+			"a password with a damaged LDAP provider",
+			stepConfigs{
+				ProviderConfigStore: nil, byID: map[string]session.ProviderConfig{"dir": damagedDir},
+				list: []session.ProviderConfig{damagedDir}, getErr: nil, listErr: nil,
+			},
+			localuser.ProviderID, session.FreshPassword, noFactorText,
+		},
 		{
 			"a password while a stored SSO provider is enabled",
 			stepConfigs{
@@ -217,6 +252,17 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 			"iap",
 			session.FreshSSO,
 			noFactorText,
+		},
+		{
+			"an SSO fact of a stored LDAP provider",
+			stepConfigs{
+				ProviderConfigStore: nil,
+				byID: map[string]session.ProviderConfig{
+					"dir": storedProvider("dir", session.ModeLDAP, true),
+				},
+				list: nil, getErr: nil, listErr: nil,
+			},
+			"dir", session.FreshSSO, "sign in again",
 		},
 		{
 			"an SSO fact of a stored provider with the ID of the dev sign-in",

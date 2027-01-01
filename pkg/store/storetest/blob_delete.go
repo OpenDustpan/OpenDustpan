@@ -83,6 +83,9 @@ func RunBlobDelete(t *testing.T, newStore BlobDeleteFactory) {
 		{name: "a Pulumi purge during a backup keeps the checkpoint blobs", test: testBlobDeletePulumiPurge},
 		{name: "an OpenTofu purge during a backup keeps the state blobs", test: testBlobDeleteOpenTofuPurge},
 		{name: "a backup holds the state of a deleted workspace", test: testBackupDeletedWorkspace},
+		{name: "a purge before the backup opens a state", test: testBackupPurgeBeforeOpen},
+		{name: "a damaged state of a deleted workspace names it", test: testBackupDamagedState},
+		{name: "a backup holds each version of a deleted workspace", test: testBackupDeletedWorkspaceVersions},
 		{name: "a workspace delete during a backup keeps the state blobs", test: testBlobDeleteOpenTofuDelete},
 		{name: "the retention sweep during a backup keeps the blobs of a purged unit", test: testBlobDeleteRetention},
 		{name: "a purge during a restore keeps the blobs", test: testBlobDeleteRestore},
@@ -142,6 +145,9 @@ type blobDeleteRig struct {
 	stacks     *stack.Service
 	workspaces *workspace.Service
 	ns         namespace.Namespace
+	// beforeStates runs after the snapshot of a backup, before the backup reads
+	// the rows of a page of states. Nil runs nothing.
+	beforeStates func()
 }
 
 // blobDeleteInstallation names the installation of the namespace of a case.
@@ -195,6 +201,8 @@ func newBlobDeleteRig(t *testing.T, store BlobDeleteStore) *blobDeleteRig {
 		updates:    nil,
 		stacks:     nil,
 		workspaces: nil,
+
+		beforeStates: nil,
 	}
 	r.buildServices(t, nsSvc)
 
@@ -296,12 +304,16 @@ func (r *blobDeleteRig) buildServices(t *testing.T, nsSvc *namespace.Service) {
 	}
 
 	r.backups, err = backup.NewService(backup.Config{
-		Jobs:        jobcheck.Checker{},
-		Exporter:    r.store,
-		Kinds:       r.store,
-		Registry:    r.store,
-		Blobs:       r.gate,
-		StateOpener: workspaceOpener{states: states},
+		Jobs:     jobcheck.Checker{},
+		Exporter: r.store,
+		Kinds:    r.store,
+		Registry: r.store,
+		Blobs:    r.gate,
+		StateOpener: workspaceOpener{states: states, before: func() {
+			if r.beforeStates != nil {
+				r.beforeStates()
+			}
+		}},
 		Target:      r.target,
 		TargetName:  "dir:test",
 		Now:         nil,
@@ -1080,6 +1092,8 @@ func testBlobDeleteRestore(t *testing.T, r *blobDeleteRig) {
 // workspaceOpener is the backup.StateOpener of the backup states.
 type workspaceOpener struct {
 	states *workspace.BackupStates
+	// before runs before the read of the rows of a page.
+	before func()
 }
 
 // OpenStateBlob implements backup.StateOpener.
@@ -1091,6 +1105,8 @@ func (o workspaceOpener) OpenStateBlob(ctx context.Context, key blob.Key) (io.Re
 func (o workspaceOpener) PrepareStateBlobs(
 	ctx context.Context, keys []blob.Key,
 ) (func(ctx context.Context, key blob.Key) (io.ReadCloser, error), error) {
+	o.before()
+
 	page, err := o.states.PrepareStateBlobs(ctx, keys)
 	if err != nil {
 		return nil, fmt.Errorf("prepare state blobs: %w", err)

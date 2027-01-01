@@ -219,8 +219,13 @@ values for it:
 | `none` | The expression reads a `read` secret and a `write` secret. No job can get the value |
 | `unknown` | The expression reads a value that this document does not hold, for example from an import, or a map with a later expression. The read of a revision resolves no import |
 
-No job opens a profile yet, so today `$access` is a record only. It does not
-limit a person: a person with `profile:open` sees every secret.
+The server does not decrypt a secret for a job that cannot get it. It leaves out each
+file that needs such a secret, and names it in the log of the step and in the audit entry
+of the open, in the change `withheld`. No job of a workspace starts when a variable in
+`exports.opentofu` needs a secret with `$access`. See [Give a profile to the
+jobs of a workspace](../guides/profiles-in-jobs.md#secrets-for-a-plan-or-an-apply).
+
+`$access` does not limit a person: a person with `profile:open` sees every secret.
 
 When a profile has a `write` secret and a secret with no access, the read of a
 revision has a warning, for example `3 entries have no access. Plans receive
@@ -236,7 +241,8 @@ A flag lets a secret go to a job that would not get it:
 | `allowUntrustedPreviews: true` | A block of `providers` | The plan of an untrusted ref uses the login |
 | `$allowReviewUnitApplies: true` | A secret with `$access: write` | The applies of a review unit get the secret |
 
-No job opens a profile yet, so today a flag is a record only.
+Today a flag is a record only: a plan of an untrusted ref opens no profile, and no
+review unit applies on a runner.
 
 The server judges nothing about the secret. Before you set a flag, make sure
 that the code of a stranger can hold the secret.
@@ -716,7 +722,10 @@ revision that is not retracted:
 The newest revision is never retracted: roll back first, then retract. A read
 of the text of a retracted revision still works, and the answer holds
 `retracted` with the replacement, the reason, who retracted it and when. A
-read with `showSecrets` refuses it. `If-Match` is optional: with it, a
+read with `showSecrets` refuses it. After a restore, `retracted` can hold no
+`replacement`: the profile then has no other revision that is not retracted
+([Check the retracted profile revisions after a restore](../guides/backup-restore-upgrade.md#check-the-retracted-profile-revisions-after-a-restore)).
+`If-Match` is optional: with it, a
 retract on a stale read answers 412.
 
 | Answer | When |
@@ -860,11 +869,28 @@ of the document, as an unknown key is.
 An open checks cycles and the depth again, because a later revision of an
 imported profile can make a cycle.
 
+## A refusal with no audit entry
+
+Some refusals need the profile or its document, for example a cycle of imports, a
+flag change without `profile:manage` or a delete of a profile in use. When the
+server cannot write the audit entry of such a refusal, the answer is a fault, most
+often 503 or 500, and does not name the refusal. The server log then holds a
+warning with the action and the outcome.
+
+A caller that lacks the action of the route itself still gets 403. For that
+refusal, the server logs and counts a missing entry
+([Audit log](../guides/audit-log.md#denial-entries)).
+
+An open of a profile for a job follows the same rule: when the server cannot
+write the entry of its refusal, the job gets the fault and no value.
+
 ## Attachments
 
 An attachment names a profile and an object: a namespace, a collection or a
-unit. It is the setting for the jobs that will read the profile. No job reads
-an attached profile yet.
+unit. A job of a covered unit fixes the revision of the profile when it starts.
+See [the start of a job with a profile](jobs-api.md#start-a-job-of-a-workspace-with-a-profile).
+Each tool step of the job opens the profile through the runner protocol.
+The job proxy does not open profiles.
 
 `POST /profile-attachments` attaches a profile:
 
@@ -939,6 +965,13 @@ a collection delete their attachments.
 
 A delete of an attached profile answers 409 `profile.in-use`. The message has the
 number of attachments and names at most 10 objects that you may read.
+
+A delete of a profile that a job reads answers 409 `profile.in-use` until the job
+ends. This includes a profile that an attached profile imports. The message has the
+number of jobs and names at most 10 jobs that you may read. Wait for each job, or
+cancel it. A job that the server cannot read counts too: cancel it.
+If the server needs to check more than 1000 jobs or read more than 64 MiB of
+job data, it refuses the delete and says that the count is incomplete.
 
 A restore of a damaged backup can leave an attachment that the server cannot
 read. A list that holds it answers 400 and names its ID and its version, and no
@@ -1018,6 +1051,11 @@ does the write one time.
 - **Another request.** The server compares the body, the query, `If-Match` and
   `If-None-Match`. The same key with another one of them answers 422 with
   the error code `request.idempotency-key-reused` and changes nothing.
+- **Another profile with the name.** A path can name the profile by its name.
+  When you delete the profile and make a new one with the same name, a key that
+  a request on the old profile used answers 422 with the error code
+  `request.idempotency-key-reused` and changes nothing. While no profile has the
+  name, the key gets the first answer.
 - **A request that runs.** A request with a key whose first request has not
   ended answers 409 with the error code `request.idempotency-key-in-progress`.
   Try again later. A first request that has no answer after 5 minutes (for
@@ -1057,7 +1095,7 @@ errors, `errorCode`.
 | 404 | A save of a block with `use: outputs/opendustpan` that names a stack or a workspace that does not exist, or that the caller cannot see (`profile.object-not-found`) |
 | 409 | A name in use, or a tag or labels that another request changed at the same time (`profile.conflict`) |
 | 409 | A request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
-| 409 | A delete of a profile that a live profile imports or reads (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |
+| 409 | A delete of a profile that a live profile, an attachment or a job uses (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |
 | 409 | A restore onto a name that a live profile holds, or of a profile that reads a deleted profile (`profile.conflict`) |
 | 415 | A change of the settings that is not `application/merge-patch+json` or `application/json` |
 | 412 | `If-Match` does not match the newest revision |
@@ -1066,6 +1104,7 @@ errors, `errorCode`.
 | 422 | A save whose imports or `profiles[...]` reads make a cycle (`profile.import-cycle`) |
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
 | 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or an open above a limit, for example the limit of 60 seconds (`profile.limit`) |
+| 422 | An open with an expression that is too large, or that needs more work than one run allows (`profile.limit`). The work counts the bytes and the items that the expression reads, and each turn of a loop. The message names the path of the expression |
 | 428 | A write with no `If-Match` |
 | 503 | An open with an expression that reached its time limit of 50 ms, or that found no free run (`profile.unfinished`). The server can be slow, or the expression can need too much work. The message names the path of the expression. Send the request again. If the answer stays the same, make the expression simpler |
 

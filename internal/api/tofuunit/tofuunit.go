@@ -181,16 +181,21 @@ func (u Rules) RecordOverrideRefusal(
 
 // RecordJobUnlockRefusal writes the denied entry of a force-unlock that the
 // handler or workspace service refused because of the job of the caller.
-// It runs only if the guard did not record a refusal. It does nothing for any other error.
+// It runs only if the guard did not record a refusal. This includes a job that asks to end the lock of a restore. It
+// does nothing for any other error.
 func (u Rules) RecordJobUnlockRefusal(
 	ctx context.Context, r *http.Request, p identity.Principal, obj identity.Object, err error,
 ) {
-	if !errors.Is(err, workspace.ErrJobWrite) {
+	reason := "the job may not force-unlock the workspace"
+
+	if lock, ok := workspace.RefusingLock(err); ok && lock.SetByRestore() && p.ClaimsJob() {
+		reason = "a job may not end the lock of a restore"
+	} else if !errors.Is(err, workspace.ErrJobWrite) {
 		return
 	}
 
 	u.Guard.Record(ctx, r, p, refusal.Denial{
-		Action: identity.ActionUnitWriteForced, Object: obj, Reason: "the job may not force-unlock the workspace",
+		Action: identity.ActionUnitWriteForced, Object: obj, Reason: reason,
 		ReasonWithin: nil, Window: 0,
 	})
 }

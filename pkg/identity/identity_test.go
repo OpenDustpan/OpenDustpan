@@ -72,6 +72,7 @@ func TestActionsAreToolNeutral(t *testing.T) {
 		identity.ActionServerRestore,
 		identity.ActionInstallationStoreCheck,
 		identity.ActionServerRestoreAccess,
+		identity.ActionInstallationGrantGateBreaker,
 		identity.ActionServerReadPrincipals,
 		identity.ActionServerManagePrincipals,
 		identity.ActionServerManageGroups,
@@ -480,9 +481,10 @@ func TestServerActionsProveWireForms(t *testing.T) {
 	}
 
 	for action, want := range map[identity.Action]string{
-		identity.ActionServerReadPrincipals:   "server:read-principals",
-		identity.ActionServerManagePrincipals: "server:manage-principals",
-		identity.ActionServerManageGroups:     "server:manage-groups",
+		identity.ActionPrincipalIssueEnrollmentCode: "principal:issue-enrollment-code",
+		identity.ActionServerReadPrincipals:         "server:read-principals",
+		identity.ActionServerManagePrincipals:       "server:manage-principals",
+		identity.ActionServerManageGroups:           "server:manage-groups",
 	} {
 		if string(action) != want {
 			t.Fatalf("action = %q, want %q", action, want)
@@ -509,6 +511,7 @@ func checkAuthorizer(t *testing.T, authorizer identity.Authorizer) {
 		identity.ActionServerMaintenance,
 		identity.ActionServerRestore,
 		identity.ActionServerRestoreAccess,
+		identity.ActionInstallationGrantGateBreaker,
 	}
 
 	nsObj := identity.NamespaceObject(mustName(t, "acme"))
@@ -705,6 +708,26 @@ func TestStaticTokensTwo(t *testing.T) {
 
 	if gotA.Subject == gotB.Subject {
 		t.Fatalf("both tokens sign in as %q, want distinct subjects", gotA.Subject)
+	}
+}
+
+// TestStaticTokensMark proves that each token of a list gives the bootstrap
+// mark.
+func TestStaticTokensMark(t *testing.T) {
+	t.Parallel()
+
+	tokens := []string{strings.Repeat("a", 32), strings.Repeat("b", 32)}
+
+	authn, err := identity.NewStaticTokens(tokens...)
+	if err != nil {
+		t.Fatalf("two tokens: %v", err)
+	}
+
+	for _, token := range tokens {
+		p, err := authn.AuthenticateToken(t.Context(), token)
+		if err != nil || !p.IsBootstrap() {
+			t.Errorf("principal = %+v, %v, want the bootstrap mark", p, err)
+		}
 	}
 }
 
@@ -998,6 +1021,15 @@ func TestStaticTokenHasNoKind(t *testing.T) {
 
 	if p.Kind != "" || p.Credential != "" || p.JobID != "" || !p.ActsAsPerson() {
 		t.Fatalf("principal = %+v, want no kind, no credential and a person", p)
+	}
+
+	if !p.IsBootstrap() {
+		t.Fatal("the principal of a static token has no bootstrap mark")
+	}
+
+	refused, err := authn.AuthenticateToken(t.Context(), strings.Repeat("b", 32))
+	if !errors.Is(err, identity.ErrUnauthenticated) || refused.IsBootstrap() {
+		t.Fatalf("another token = %+v, %v, want no principal and ErrUnauthenticated", refused, err)
 	}
 }
 

@@ -4,23 +4,26 @@ Issue #5852 is closed before task 1.1 starts. Issue #5878 is closed.
 
 ## 1. The users of the list read pages
 
-- [ ] 1.1 Add `BlobPages`, `StageWant` and `CompareBlobs` to the NEW file `pkg/backup/blob_pages.go`, and change `StagePortable` in `pkg/backup/portable_read.go`. Check: `TestCompareBlobs` has a missing key, an extra key, another size, another MD5 and another seal flag, each for a key of `blobs` and for a key of `damaged`.
-- [ ] 1.2 Use them in `internal/store/sqlite` and `internal/store/postgres`, and delete `checkStagedBlobs` and `checkStagedBlobRefs`. Check: the cases of `storetest` for the staged blobs pass on both stores, with a new case of two pages.
-- [ ] 1.3 Read pages in `pkg/backup/restore_steps.go`, `pkg/backup/staging.go`, `pkg/backup/damaged.go` and `pkg/backup/service.go`. Check: the tests of `pkg/backup` pass with no change of an expected value, and `TestRoundTripsOfRestore` keeps its numbers.
+- [x] 1.1 Add `BlobPages`, `StageWant`, `WantOf` and `CompareBlobs` to the NEW file `pkg/backup/blob_pages.go`, and change `StagePortable` in `pkg/backup/portable_read.go`. Check: `TestCompareBlobs` has a missing key, an extra key, a key two times, another key, another size, another MD5 and another seal flag, each at the first, the middle and the last reference, in the rows and in the manifest. The references of the damaged blobs are in the same list.
+- [x] 1.2 Use them in `internal/store/sqlite` and `internal/store/postgres`, and delete `checkStagedBlobs` and `checkStagedBlobRefs`. Check: `testPortableStageRefusesBlobs` of `storetest` runs on both stores with pages of one reference.
+- [x] 1.3 Give the references of a restore and of `CheckRestore` as a `StageWant` in `pkg/backup/restore.go`. Check: the tests of `pkg/backup` pass with no change of an expected value, and `TestRoundTripsOfRestore` keeps its numbers.
 
 ## 2. Parts and limits
 
-- [ ] 2.1 Add `backupLimits` and `ErrListTooLong` to the NEW file `pkg/backup/manifest_limits.go`. Check: `TestLargestManifestIsRead` makes the largest manifest that the limits allow.
-- [ ] 2.2 Add `encodePart` and `decodePart` to the NEW file `pkg/backup/list_parts.go`. Check: the hostile table of the design. A removal test for each guard: the size, the number of bytes read, the SHA-256, the number of entries, the sum of the bytes and its overflow, the order in a part, the order between two parts, the key form, the form of the bytes. Each guard also has a denial entry test: a restore of such a backup writes one audit entry with the outcome `denied`.
-- [ ] 2.3 Add `checkLists` and the type `checkedLists` to `pkg/backup/list_parts.go`, with the rules between the lists. Check: `TestCheckListsRefusesHostileLists` runs the hostile table for each of the three lists. A removal test for each rule between the lists.
+- [ ] 2.1 Add `backupLimits` and `ErrListTooLong` to the NEW file `pkg/backup/manifest_limits.go`. Check: `TestListTooLong` and `TestLargestPartFitsItsLimit`.
+- [ ] 2.2 Add `encodePart` and `decodePart` to the NEW file `pkg/backup/list_parts.go`. Check: the hostile table of the design. A removal test for each guard: the size, the number of bytes read, the SHA-256, the number of entries, the sum of the bytes and its overflow, the order in a part, the order between two parts, the key form, the form of the bytes. The denial entry test of each guard is task 3.3a, because no server path uses the parts before part 3.
+- [ ] 2.3 Add `checkLists` and the type `checkedLists` to the NEW file `pkg/backup/list_check.go`, with the rules between the lists. Check: `TestCheckListsRefusesHostileLists` has the rules between the lists, and `TestListNumbersRefuseBeforeARead` and `TestPartEntriesAreChecked` have the hostile table for each of the three lists. A removal test for each rule between the lists.
 - [ ] 2.4 Fuzz `decodePart`. Check: `FuzzDecodePart` finds no panic, and the entries of each accepted part encode and decode to the same entries.
 - [ ] 2.5 Add the term **List part** to `GLOSSARY.md`. Check: `make docs-lint`.
 
 ## 3. Format 4
 
 - [ ] 3.1 Write and read format 4 in `pkg/backup/service.go`. Check: `TestBackupOfAnInstallationWithManyBlobs` (450,000 blobs) fails on main and passes, and the pull request gives its peak memory. `TestBackupWithATooLongListCopiesNothing` uses a small limit. `TestCollectorStopsAtTheLimit` proves that the list never holds more than the limit.
+- [ ] 3.1a Read one part at a time in `Check`, `verifyTargetBlobs`, `refuseKeys`, `copyBlobs`, `checkNamedBlobs`, `damagedOnce` and `findingsOf`. This is here and not in part 1, because a manifest of format 3 can hold its keys in any order, and the merge of the lists needs the order. Check: the hostile table of the design for two parts, and `TestRoundTripsOfRestore`.
 - [ ] 3.2 Compute the SHA-256 of each blob in the copy, and compare it in the check, in the copy of a restore and in its end step, before the write to the live key. Removal and denial entry test: bytes with the same size and MD5 and another SHA-256. The test uses a pair of contents with one MD5 that is public. Check: `TestBlobWithTheSameMD5IsRefused` on both stores.
 - [ ] 3.3 Refuse a changed part before the swap in `pkg/backup/restore_steps.go`. Removal and denial entry test: the restore fails with `backup.corrupt`, the audit log has one entry with the outcome `denied`, and the live data does not change. Check: `TestRestoreRefusesAChangedPart` on both stores.
+- [ ] 3.3a Prove the denial entry of each guard of the parts: a restore of a backup that the guard refuses writes one audit entry with the outcome `denied`. Check: `TestRestoreOfABadPartIsAudited` on both stores, for each line of the hostile table.
+- [ ] 3.3b Make the largest manifest that the limits allow, and read it. Check: `TestLargestManifestIsRead`.
 - [ ] 3.4 Call `checkLists` in the end step of a backup, in `Check`, in `CheckRestore` and in the stage step. Check: `TestBadPartOfEachListStopsBeforeMaintenanceMode` runs for the three lists, with a full restore, a check-only restore and `CheckRestore`. `TestRestoreOfABackupWithADamagedRegistryFile` restores a backup that has a registry file in `damaged`.
 - [ ] 3.5 Read all parts in the end step of a restore before its first write, and give the text for a restored database. Removal and denial entry test: `TestPartChangedAfterTheSwap` on both stores.
 - [ ] 3.6 Pin the exact bytes of the manifest, and refuse an unknown member. Check: `TestPinCoversEachByteOfTheManifest` and `TestManifestRefusesAnUnknownMember`.

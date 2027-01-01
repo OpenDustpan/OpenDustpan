@@ -23,8 +23,10 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/faultlog"
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
@@ -33,6 +35,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/textbody"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -842,37 +845,69 @@ func (h *Handler) changeOwnPassword(w http.ResponseWriter, r *http.Request, p id
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// renewSession starts a new session for the caller of a password change,
-// with the session generation g that the change wrote, and sets its cookie.
-// The sign-in time of the old session stays. The store refuses the session
-// when another change bumped the generation after g. A failure leaves the
-// browser signed out, which is the safe direction: the password changed.
+// renewSession gives the session of the caller of a change of a credential a
+// new secret with the session generation g that the change wrote, and sets its
+// cookie. The ID, the start and the sign-in time stay, so a change moves no
+// deadline, and the alert of a break-glass sign-in still names the session.
+// The store refuses a session that ended in the meantime, and a generation
+// that another change bumped after g. A failure leaves the browser signed out,
+// which is the safe direction: the credential changed. It writes an audit entry
+// with the reason, because the answer to the change stays a success.
 func (h *Handler) renewSession(
 	ctx context.Context, w http.ResponseWriter, r *http.Request, caller *sessionCaller, g uint64,
 ) {
 	// Defense in depth: the service returns the generation of its write and
-	// never 0. This check stays so that a renewal never starts a session that
-	// takes the stored generation, whatever change wrote it.
+	// never 0, and the store refuses 0. This check stays so that a renewal
+	// never takes the stored generation, whatever change wrote it.
 	if h.signIn == nil || g == 0 {
 		return
 	}
 
-	old := caller.Match.Session
-	e := signInEntry(r, caller.Match.Owner.Subject, session.ActionSignIn)
+	e := signInEntry(r, caller.Match.Owner.Subject, session.ActionRenew)
 
-	sess, secret, err := h.signIn.sessions.Start(ctx, e, session.Start{
-		AuthTime: old.AuthTime, PrincipalID: old.PrincipalID, Provider: old.Provider, SourceIP: e.SourceIP,
-		UserAgent: e.UserAgent, Generation: g, Stored: false, Reason: "", Alert: nil,
-	})
+	sess, secret, err := h.signIn.sessions.Renew(ctx, e, caller.Match.Session, g)
 	if err != nil {
+		h.refuseRenewal(ctx, e, caller, err)
+
 		return
 	}
 
 	http.SetCookie(w, sessionCookie(secret.Reveal(), h.sessionLength(ctx, sess)))
 
 	// A renewal is not a sign-in: its access cookie carries no fact, and the
-	// fact of the earlier cookie ends with the earlier session.
+	// fact of the earlier cookie names the earlier generation, so it ends.
 	h.setAccessCookie(ctx, w, &sess, sessionauth.SignInNoStep)
+}
+
+// refuseRenewal writes the audit entry e of a session that got no new cookie
+// after a change of a credential. A refusal of the store is a denial with its
+// reason. Each other error is a failure: the log gets its cause class only.
+func (h *Handler) refuseRenewal(ctx context.Context, e audit.Entry, caller *sessionCaller, err error) {
+	e.At, e.Namespace, e.Kind = h.now(), audit.ServerScope, audit.KindChange
+	e.Object = session.FullRef(caller.Match.Owner.ID, caller.Match.Session.ID)
+	e.Outcome, e.Reason = audit.OutcomeFailure, "the store cannot renew the session"
+
+	for _, refusal := range []error{
+		session.ErrEnded, session.ErrNotFound, session.ErrGenerationChanged, session.ErrPrincipalDisabled,
+		session.ErrPrincipalNotFound,
+	} {
+		if errors.Is(err, refusal) {
+			e.Outcome, e.Reason = audit.OutcomeDenied, refusal.Error()
+		}
+	}
+
+	if e.Outcome == audit.OutcomeFailure {
+		faultlog.LogFault(ctx, h.logger,
+			"session renewal failed after a credential change", faultlog.Cause(err), "session.renew")
+	}
+
+	// A client that closes its connection cannot stop the append.
+	appendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalAppendTimeout)
+	defer cancel()
+
+	if _, appendErr := h.audit.AppendServer(appendCtx, e); appendErr != nil {
+		h.failAudit(appendCtx)
+	}
 }
 
 // localUserError returns the coded answer of an error of the local user
@@ -888,7 +923,7 @@ func localUserError(err error) error {
 
 	for _, m := range localUserErrors() {
 		if errors.Is(err, m.err) {
-			return m.answer
+			return codedWithHint(m.answer, err)
 		}
 	}
 
@@ -904,6 +939,20 @@ func shortMessage(minLength int) string {
 type localUserMapping struct {
 	err    error
 	answer *codedError
+}
+
+// codedWithHint returns answer, or a copy whose message also holds the hint of
+// err, which names the grant to revoke first.
+func codedWithHint(answer *codedError, err error) *codedError {
+	hint := access.BreakGlassHint(err)
+	if hint == "" {
+		return answer
+	}
+
+	coded := *answer
+	coded.message = strings.TrimSuffix(answer.message, ".") + ". You can also " + hint + "."
+
+	return &coded
 }
 
 // localUserErrors returns the answers of the local user errors, in the order

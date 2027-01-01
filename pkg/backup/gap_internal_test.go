@@ -21,8 +21,12 @@ type gapRegistry struct {
 	Registry
 }
 
+func (gapRegistry) GetBackup(context.Context, ID) (Record, error) {
+	return Record{}, errFinishGap
+}
+
 func (gapRegistry) FinishBackup(
-	context.Context, durable.StepFence, ID, State, string, time.Time, string,
+	context.Context, durable.StepFence, ID, End,
 ) (Record, error) {
 	return Record{}, errFinishGap
 }
@@ -36,7 +40,7 @@ func TestBackupEndWritesInAGapAreNotPermanent(t *testing.T) {
 	s := &Service{
 		jobs: nil, exporter: nil, kinds: nil, registry: gapRegistry{Registry: nil}, source: nil, opener: nil,
 		target: nil, targetName: "", now: time.Now, version: "", maxSQL: 0, maxUnverified: 0, runner: nil,
-		operations: nil, lease: 0, logger: nil,
+		operations: nil, lease: 0, logger: nil, onFailure: nil,
 	}
 	fence := durable.StepFence{Operation: "op", Token: 1, Step: "finish"}
 	permanent := durable.Permanent(errFinishGap)

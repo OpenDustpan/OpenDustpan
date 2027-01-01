@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -45,6 +46,16 @@ func (s wiredJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	return s.reader.Get(ctx, id)
 }
 
+// wiredClockClaims is a memory claim store with the clock that a built-in store reads.
+type wiredClockClaims struct {
+	*workspace.MemoryClaimStore
+}
+
+// DatabaseNow implements blob.DatabaseClock.
+func (wiredClockClaims) DatabaseNow(ctx context.Context) (time.Time, error) {
+	return time.Unix(1, 0).UTC(), ctx.Err()
+}
+
 // TestClaimRegistryReadsTheJob calls the registry that the server builds, with no
 // handler before it. A registry with no reader gives another error for the plan
 // job. A reader that lets each job pass reaches the state store and panics.
@@ -76,7 +87,9 @@ func TestClaimRegistryReadsTheJob(t *testing.T) {
 
 	var svc services
 
-	registry, err := newClaimRegistry(cfg, svc, workspace.NewMemoryClaimStore(wiredWorkspaces{Store: nil}))
+	registry, err := newClaimRegistry(cfg, svc, wiredClockClaims{
+		MemoryClaimStore: workspace.NewMemoryClaimStore(wiredWorkspaces{Store: nil}),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

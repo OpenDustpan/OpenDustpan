@@ -20,12 +20,12 @@ import (
 // restoreJobTx runs the end of the restored jobs over the queries of the swap
 // transaction of a restore.
 type restoreJobTx struct {
-	stateCloseTx
+	jobTx
 
-	tx pgx.Tx
+	open auditlock.Open
 }
 
-var _ jobstore.RestoreTx = restoreJobTx{q: nil, locked: auditlock.Tx{}, tx: nil}
+var _ jobstore.RestoreTx = (*restoreJobTx)(nil)
 
 // OpenJobs implements jobstore.RestoreTx.
 func (t restoreJobTx) OpenJobs(ctx context.Context, after job.ID, limit int) ([]jobstore.Row, error) {
@@ -70,7 +70,7 @@ func (t restoreJobTx) LockUnit(ctx context.Context, l jobstore.UnitLock) (bool, 
 SET lock_id = $1, lock_holder = $2, lock_reason = $3, lock_token_id = '', lock_job_id = '', locked_at_ms = $4
 WHERE id = $5 AND lock_holder <> $2`
 
-	lock := workspace.NewRestoreLock(l.At, l.Restore, string(l.Job))
+	lock := workspace.NewRestoreLockOf(l.Cause, l.At, l.Restore, string(l.Job))
 
 	res, err := statementOf(query).exec(ctx, t.tx, lock.ID, lock.Holder, lock.Reason,
 		lock.LockedAt.UnixMilli(), l.UnitID)
@@ -84,9 +84,9 @@ WHERE id = $5 AND lock_holder <> $2`
 // UpdateJob locks the namespace of this job in the swap transaction. A
 // restore can end jobs from several namespaces in one transaction.
 func (t restoreJobTx) UpdateJob(ctx context.Context, r jobstore.Row, prev int64) (bool, error) {
-	locked, err := auditlock.Existing(ctx, t.q, r.Namespace)
+	locked, err := auditlock.Restored(ctx, t.open, r.Namespace)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("lock the audit log of the job: %w", err)
 	}
 
 	return updateJobRow(ctx, locked, r, prev)
@@ -95,7 +95,7 @@ func (t restoreJobTx) UpdateJob(ctx context.Context, r jobstore.Row, prev int64)
 // AppendAudit implements jobstore.RestoreTx.
 func (t restoreJobTx) AppendAudit(ctx context.Context, entries []audit.Entry) error {
 	for i := range entries {
-		locked, err := auditlock.Existing(ctx, t.q, entries[i].Namespace)
+		locked, err := auditlock.Restored(ctx, t.open, entries[i].Namespace)
 		if err != nil {
 			return err
 		}
@@ -108,28 +108,95 @@ func (t restoreJobTx) AppendAudit(ctx context.Context, entries []audit.Entry) er
 	return nil
 }
 
+// readLiveJobs returns what the jobs of the schema previous did, for each job
+// that is open there and in the restored schema live. It runs in the swap
+// transaction tx, before the drop of the schema previous and after the lock of the durable operations. A write under
+// the claim of a phase
+// locks the row of its operation first, so it ends before this read or waits for
+// the swap. One statement reads all jobs, and only the changes stay in memory.
+func readLiveJobs(ctx context.Context, tx pgx.Tx, live, previous string) (jobstore.LiveJobs, error) {
+	query := `SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
+       j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms, j.state_changed_at_ms
+FROM ` + pgIdent(
+		previous,
+	) + `.jobs AS j
+JOIN ` + pgIdent(
+		previous,
+	) + `.namespaces AS n ON n.id = j.namespace_id
+JOIN ` + pgIdent(
+		live,
+	) + `.jobs AS b ON b.id = j.id
+WHERE j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+  AND b.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')`
+
+	rows, err := statementOf(query).query(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("select the live jobs: %w", err)
+	}
+	defer rows.Close()
+
+	out := jobstore.LiveJobs{}
+
+	for rows.Next() {
+		var r db.GetJobRow
+
+		err = rows.Scan(&r.ID, &r.Namespace, &r.NamespaceID, &r.UnitID, &r.Seq, &r.State, &r.Wait, &r.CurrentPhase,
+			&r.CurrentChanges, &r.CurrentOperation, &r.IdempotencyKey, &r.Version, &r.Body, &r.CreatedAtMs,
+			&r.UpdatedAtMs, &r.StateChangedAtMs)
+		if err != nil {
+			return nil, fmt.Errorf("scan a live job: %w", err)
+		}
+
+		row := jobRow(r)
+		out.Add(&row)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the live jobs: %w", err)
+	}
+
+	return out, nil
+}
+
+// restoredJobsInputs holds the inputs of endRestoredJobs.
+type restoredJobsInputs struct {
+	tx     pgx.Tx
+	open   auditlock.Open
+	live   string
+	before jobstore.LiveJobs
+}
+
 // endRestoredJobs ends the jobs of the restored schema live that a restore
 // must end, in tx, and returns the counts for the restore. It runs after the copy of the
 // durable operations and after the swap kept the chain state, because it
-// appends audit entries. The queries read the live schema only.
-func endRestoredJobs(ctx context.Context, tx pgx.Tx, live string, restore backup.RestoreID) (backup.JobChanges, error) {
-	q := db.New(tx)
+// appends audit entries. The queries read the live schema only. before is what
+// readLiveJobs read in the same transaction.
+func endRestoredJobs(
+	ctx context.Context, restore backup.RestoreID, in restoredJobsInputs,
+) (backup.JobChanges, error) {
+	q := in.open.Queries()
 
 	previous, err := q.CurrentSearchPath(ctx)
 	if err != nil {
 		return backup.JobChanges{}, fmt.Errorf("read the search path: %w", err)
 	}
 
-	if pathErr := setReplaySearchPath(ctx, q, live); pathErr != nil {
+	if pathErr := setReplaySearchPath(ctx, q, in.live); pathErr != nil {
 		return backup.JobChanges{}, pathErr
 	}
 
-	ended, err := jobstore.EndRestored(ctx, restoreJobTx{q: q, locked: auditlock.Tx{}, tx: tx}, restore.String())
+	ended, err := jobstore.EndRestored(
+		ctx,
+		&restoreJobTx{
+			q: q, locked: auditlock.Tx{}, tx: in.tx, attempt: nil, starts: nil, logger: nil, open: in.open,
+		},
+		restore.String(), in.before,
+	)
 	if err != nil {
 		return backup.JobChanges{}, fmt.Errorf("end the restored jobs: %w", err)
 	}
 
-	locked, err := publishRestoreLocks(ctx, tx)
+	locked, err := publishRestoreLocks(ctx, in.tx)
 	if err != nil {
 		return backup.JobChanges{}, err
 	}

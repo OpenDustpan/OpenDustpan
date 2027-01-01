@@ -268,6 +268,22 @@ var devColumnDecisions = map[string]devDecision{
 		strip:  false,
 		reason: "ID of the job that redacted the item, as history; a record grants no authority",
 	},
+	"tombstones.owner_kind": {
+		strip:  false,
+		reason: "kind of the thing that was purged, for example a unit; it names no principal",
+	},
+	"tombstones.actor_subject": {
+		strip:  false,
+		reason: "history text of who purged the unit; a record grants no authority",
+	},
+	"tombstones.actor_token_id": {
+		strip:  false,
+		reason: "ID of the token that purged the unit, as history; a record grants no authority",
+	},
+	"tombstones.actor_job_id": {
+		strip:  false,
+		reason: "ID of the job that purged the unit, as history; a record grants no authority",
+	},
 	"change_orders.creator_id": {
 		strip:  false,
 		reason: "record of who created the change order; the record grants no action on a unit or a namespace",
@@ -511,6 +527,12 @@ var devJobFieldDecisions = map[string]devDecision{
 		strip:  false,
 		reason: "history text of the runner that held the claim, not of a person; it gives no access",
 	},
+	"ProfilePinParams.Authority": {
+		strip: false,
+		reason: "ID of the principal behind a profile attachment; each open reads the principal and its grants again, " +
+			"and refuses a principal that does not exist",
+	},
+	"ProfilePinRead.By": {strip: false, reason: "ID of the profile that imports, not of a person"},
 	"TriggerRef.Saver": {
 		strip:  false,
 		reason: "subject of the last saver of the trigger at the start; history text, as triggers.last_saver_subject",

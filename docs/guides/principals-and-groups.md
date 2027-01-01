@@ -25,6 +25,12 @@ A change that needs a fresh sign-in is made in the console. The console sends th
 | `workload` | A machine that proves its identity with a JWT or a client certificate. |
 | `agent` | An agent that acts for a person. A person cannot create it through this API. `GET /api/server/principals` filters by it. |
 
+An account of an identity provider can become a service principal at a sign-in, when
+a service classification rule matches its username. Such an account
+[gets no access token](access-tokens.md#no-token-for-an-external-service-principal)
+and no console session. The server tells the person only that the sign-in is
+refused. The denied audit entry has the cause and the rule.
+
 A create request for a person, a service or a workload with the subject `dusty`
 answers `400` with the code `agent.subject-reserved`. The subject belongs to the
 agent principal. The model connect service refuses a sponsor list with the
@@ -180,8 +186,8 @@ grant to a housekeeping principal of a role that its purpose does not hold gets
 Only the roles in this guide are roles of a purpose. To see them, send
 `GET /api/dustpan/v1/access-review?subject=principal:<id>`.
 
-The server creates 15 housekeeping principals at install time. It gives each
-of the following nine principals one grant on `@server`:
+The server creates 17 housekeeping principals at install time. It gives each
+of the following ten principals one grant on `@server`:
 
 - `housekeeping:agent-reaper`
 - `housekeeping:artifact-sweep`
@@ -190,6 +196,7 @@ of the following nine principals one grant on `@server`:
 - `housekeeping:grant-expiry`
 - `housekeeping:name-lock-prune`
 - `housekeeping:source-sweep`
+- `housekeeping:registry-sweep`
 - `housekeeping:temp-admin-expiry`
 - `housekeeping:token-sweep`
 
@@ -396,11 +403,13 @@ These actions are sensitive:
 | Action | Why it is sensitive |
 | --- | --- |
 | `installation:break-gate-error` | Gets a break-glass pass for a final gate of the installation in error. |
+| `installation:grant-gate-breaker` | Gives and takes away the break-glass actions of a gate in error, without holding them. |
 | `installation:manage-gates` | Saves and deletes the gates, the access limits and the approval rules that act on every namespace. |
 | `installation:read-gates` | Reads the gates, the access limits, the approval rules and the decision records of every namespace. |
 | `installation:store-check` | Runs the deep check of the blob store, and writes throwaway objects in it. |
 | `namespace:break-freeze` | Starts a job through an active change freeze. |
 | `namespace:manage-ip-allowlist` | Changes the addresses that can reach a namespace. |
+| `principal:issue-enrollment-code` | Issues the code that adds the first factor of another person, and so can help an attacker who has the password of that person. |
 | `principal:manage-tokens` | Makes the tokens of a service principal, and so acts as that principal with its grants. |
 | `server:backup` | Starts a backup, and reads the data of the installation. |
 | `server:create-namespace` | Creates a namespace, and gives its creator the admin role on it. |
@@ -430,6 +439,7 @@ These actions are sensitive:
 | `server:sweep-artifacts` | Deletes the expired job artifacts of the installation. |
 | `server:sweep-blobs` | Deletes the expired blobs of the installation. |
 | `server:sweep-checkpoints` | Deletes the superseded checkpoints of the installation. |
+| `server:sweep-registry` | Deletes the registry files of the installation that no release names. |
 | `server:sweep-source` | Deletes the old code of runner jobs of the installation. |
 
 Each `server:read-*` action is not in the table:
@@ -517,6 +527,10 @@ not trusted adds no membership. The server
 writes an audit entry with the action `group-claim:refuse-member` for it. To
 let the identity provider add members to one protected group, or to every
 group, see [Trust the identity provider for a group](group-trust-identity-provider.md).
+
+The role `gate-breaker` does not protect a group. The identity provider can add
+members to a group that holds it, and then the provider decides who holds the
+break-glass pass. Grant that role to a person directly.
 
 When the group claims of a person no longer name a protected group, the
 server suspends the membership in that group. It does not end it. The person

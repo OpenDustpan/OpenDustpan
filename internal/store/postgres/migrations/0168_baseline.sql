@@ -1179,6 +1179,21 @@ CREATE TABLE member_removals (
     CONSTRAINT member_removals_source_kind_check CHECK ((source_kind = ANY (ARRAY['identity-provider'::text, 'scim-token'::text])))
 );
 
+CREATE TABLE mfa_enrollment_codes (
+    id text NOT NULL,
+    person_id text NOT NULL,
+    digest text NOT NULL,
+    created_by text NOT NULL,
+    reason text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT mfa_enrollment_codes_check CHECK ((((expires_at_ms - created_at_ms) >= 600000) AND ((expires_at_ms - created_at_ms) <= 604800000))),
+    CONSTRAINT mfa_enrollment_codes_created_by_check CHECK (((length(created_by) >= 1) AND (length(created_by) <= 128) AND (created_by <> person_id))),
+    CONSTRAINT mfa_enrollment_codes_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT mfa_enrollment_codes_id_check CHECK ((("left"(id, 4) = 'enc-'::text) AND (length(id) <= 128))),
+    CONSTRAINT mfa_enrollment_codes_reason_check CHECK (((length(reason) >= 1) AND (length(reason) <= 500)))
+);
+
 CREATE TABLE mfa_pending_sign_ins (
     digest text NOT NULL,
     id text NOT NULL,
@@ -1627,7 +1642,7 @@ CREATE TABLE profile_retractions (
     namespace_id text NOT NULL,
     profile_id text NOT NULL,
     number bigint NOT NULL,
-    replacement bigint NOT NULL,
+    replacement bigint,
     reason text NOT NULL,
     retracted_by text NOT NULL,
     retracted_at_ms bigint NOT NULL,
@@ -1764,6 +1779,8 @@ CREATE TABLE redactions (
     CONSTRAINT redactions_item_key UNIQUE (namespace_id, tool, unit_id, kind, item_id)
 );
 
+CREATE INDEX mfa_enrollment_codes_expiry ON mfa_enrollment_codes USING btree (expires_at_ms);
+
 CREATE INDEX mfa_pending_sign_ins_expiry ON mfa_pending_sign_ins USING btree (expires_at_ms);
 
 CREATE INDEX mfa_totp_attempts_totp ON mfa_totp_attempts USING btree (totp_id);
@@ -1843,6 +1860,13 @@ CREATE TABLE registry_releases (
     release_state TEXT NOT NULL DEFAULT 'published' CHECK (release_state IN ('published', 'deprecated', 'retracted', 'revoked')),
     CONSTRAINT registry_releases_corrupt_files_check CHECK (((octet_length(corrupt_files) <= 8192) AND CASE WHEN pg_input_is_valid(corrupt_files, 'jsonb'::text) THEN (jsonb_typeof((corrupt_files)::jsonb) = 'object'::text) ELSE false END)),
     CONSTRAINT registry_releases_stored_files_check CHECK (((octet_length(stored_files_json) <= 1048576) AND ((stored_files_json = ''::text) OR pg_input_is_valid(stored_files_json, 'jsonb'::text))))
+);
+
+CREATE TABLE registry_sweep_cursor (
+    id bigint NOT NULL,
+    after_key text NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT registry_sweep_cursor_id_check CHECK ((id = 1))
 );
 
 CREATE TABLE remote_runs (
@@ -2175,7 +2199,10 @@ CREATE TABLE sign_in_providers (
     header_signer_arn text DEFAULT ''::text NOT NULL,
     header_client_id text DEFAULT ''::text NOT NULL,
     header_trusted_proxies text DEFAULT '[]'::text NOT NULL,
-    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text, 'cas'::text, 'header'::text]))),
+    directory_url text DEFAULT ''::text NOT NULL,
+    directory_settings text DEFAULT ''::text NOT NULL,
+    CONSTRAINT sign_in_providers_directory CHECK ((((mode = 'ldap'::text) = (directory_url <> ''::text)) AND ((mode = 'ldap'::text) = (directory_settings <> ''::text)))),
+    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text, 'cas'::text, 'header'::text, 'ldap'::text]))),
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))
 );
 
@@ -2270,6 +2297,51 @@ CREATE TABLE temp_admins (
     review_opened_at_ms bigint
 );
 
+CREATE TABLE tombstone_targets (
+    tombstone_id text NOT NULL,
+    ordinal bigint NOT NULL,
+    kind text NOT NULL,
+    ref text NOT NULL,
+    state text NOT NULL,
+    done_at_ms bigint DEFAULT 0 NOT NULL,
+    attempts bigint DEFAULT 0 NOT NULL,
+    last_try_at_ms bigint DEFAULT 0 NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    CONSTRAINT tombstone_targets_pkey PRIMARY KEY (tombstone_id, ordinal),
+    CONSTRAINT tombstone_targets_ref_key UNIQUE (tombstone_id, ref),
+    CONSTRAINT tombstone_targets_ordinal_check CHECK ((ordinal >= 0)),
+    CONSTRAINT tombstone_targets_kind_check CHECK ((kind = ANY (ARRAY['live'::text, 'backup'::text]))),
+    CONSTRAINT tombstone_targets_ref_check CHECK ((ref <> ''::text)),
+    CONSTRAINT tombstone_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'done'::text]))),
+    CONSTRAINT tombstone_targets_done_at_ms_check CHECK ((done_at_ms >= 0)),
+    CONSTRAINT tombstone_targets_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT tombstone_targets_last_try_at_ms_check CHECK ((last_try_at_ms >= 0)),
+    CONSTRAINT tombstone_targets_live_check CHECK (((kind = 'live'::text) = (ref = '@live'::text)))
+);
+
+CREATE TABLE tombstones (
+    id text NOT NULL PRIMARY KEY,
+    namespace_id text NOT NULL,
+    namespace_name text NOT NULL,
+    owner_kind text NOT NULL,
+    tool text NOT NULL,
+    unit_id text NOT NULL,
+    actor_subject text NOT NULL,
+    actor_token_id text NOT NULL,
+    actor_job_id text NOT NULL,
+    audit_hash text NOT NULL,
+    item_key_ids text DEFAULT '[]'::text NOT NULL,
+    prefixes text NOT NULL,
+    purged_at_ms bigint NOT NULL,
+    CONSTRAINT tombstones_id_check CHECK ((substr(id, 1, 4) = 'tmb-'::text AND length(id) BETWEEN 5 AND 100)),
+    CONSTRAINT tombstones_namespace_id_check CHECK ((namespace_id <> ''::text)),
+    CONSTRAINT tombstones_namespace_name_check CHECK ((namespace_name <> ''::text)),
+    CONSTRAINT tombstones_tool_check CHECK (((owner_kind <> 'unit'::text) OR (tool <> ''::text))),
+    CONSTRAINT tombstones_unit_id_check CHECK ((unit_id <> ''::text)),
+    CONSTRAINT tombstones_actor_subject_check CHECK ((actor_subject <> ''::text)),
+    CONSTRAINT tombstones_owner_key UNIQUE (namespace_id, owner_kind, tool, unit_id)
+);
+
 CREATE TABLE triggers (
     namespace_id text NOT NULL,
     id text NOT NULL,
@@ -2349,6 +2421,8 @@ CREATE TABLE unit_settings (
     version bigint NOT NULL,
     body text NOT NULL,
     updated_at_ms bigint NOT NULL,
+    approved_connection text NOT NULL,
+    approved_repository text NOT NULL,
     CONSTRAINT unit_settings_version_check CHECK ((version >= 1))
 );
 
@@ -2643,6 +2717,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-registry-sweep', 'housekeeping:registry-sweep', 'housekeeping:registry-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-source-sweep', 'housekeeping:source-sweep', 'housekeeping:source-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
@@ -2904,6 +2979,15 @@ ALTER TABLE ONLY member_removal_alerts
 ALTER TABLE ONLY member_removals
     ADD CONSTRAINT member_removals_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY mfa_enrollment_codes
+    ADD CONSTRAINT mfa_enrollment_codes_digest_key UNIQUE (digest);
+
+ALTER TABLE ONLY mfa_enrollment_codes
+    ADD CONSTRAINT mfa_enrollment_codes_person_id_key UNIQUE (person_id);
+
+ALTER TABLE ONLY mfa_enrollment_codes
+    ADD CONSTRAINT mfa_enrollment_codes_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY mfa_pending_sign_ins
     ADD CONSTRAINT mfa_pending_sign_ins_id_key UNIQUE (id);
 
@@ -3057,6 +3141,9 @@ ALTER TABLE ONLY registry_keys
 ALTER TABLE ONLY registry_releases
     ADD CONSTRAINT registry_releases_pkey PRIMARY KEY (namespace_id, kind, name, system, version);
 
+ALTER TABLE ONLY registry_sweep_cursor
+    ADD CONSTRAINT registry_sweep_cursor_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY remote_runs
     ADD CONSTRAINT remote_runs_pkey PRIMARY KEY (id);
 
@@ -3161,6 +3248,9 @@ ALTER TABLE ONLY state_versions
 
 ALTER TABLE ONLY temp_admins
     ADD CONSTRAINT temp_admins_pkey PRIMARY KEY (principal_id);
+
+ALTER TABLE ONLY tombstone_targets
+    ADD CONSTRAINT tombstone_targets_tombstone_id_fkey FOREIGN KEY (tombstone_id) REFERENCES tombstones(id);
 
 ALTER TABLE ONLY triggers
     ADD CONSTRAINT triggers_pkey PRIMARY KEY (namespace_id, id);
@@ -3303,6 +3393,8 @@ CREATE INDEX forge_account_links_principal ON forge_account_links USING btree (p
 
 CREATE INDEX forge_link_requests_principal ON forge_link_requests USING btree (principal_id, expires_at_ms);
 
+CREATE UNIQUE INDEX gate_break_glass_passes_record ON gate_break_glass_passes USING btree (namespace_id, record_id);
+
 CREATE INDEX gate_objects_kind_id ON gate_objects USING btree (kind, id);
 
 CREATE INDEX gate_objects_namespace ON gate_objects USING btree (namespace_id, level);
@@ -3346,6 +3438,8 @@ CREATE INDEX imports_created ON imports USING btree (namespace_id, created_at_ms
 CREATE INDEX inventory_changes_unit ON inventory_changes USING btree (namespace_id, tool, unit_id, seq) INCLUDE (at_ms);
 
 CREATE INDEX inventory_deleted_namespace ON inventory_deleted USING btree (namespace, tool, name);
+
+CREATE INDEX inventory_deleted_namespace_unit_id ON inventory_deleted USING btree (namespace, unit_id);
 
 CREATE INDEX inventory_deleted_purge_after ON inventory_deleted USING btree (purge_after_ms, tool COLLATE "C", unit_id COLLATE "C");
 
@@ -3479,6 +3573,8 @@ CREATE UNIQUE INDEX sessions_digest ON sessions USING btree (digest);
 CREATE INDEX sessions_principal ON sessions USING btree (principal_id, created_at_ms DESC, id COLLATE "C" DESC);
 
 CREATE INDEX sign_in_failures_window_end ON sign_in_failures USING btree (window_end_ms);
+
+CREATE UNIQUE INDEX sign_in_providers_directory_url ON sign_in_providers USING btree (directory_url) WHERE (directory_url <> ''::text);
 
 CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs USING btree (job_id);
 
@@ -3665,6 +3761,9 @@ ALTER TABLE ONLY local_users
 ALTER TABLE ONLY manual_locks
     ADD CONSTRAINT manual_locks_namespace_fkey FOREIGN KEY (namespace) REFERENCES namespaces(name);
 
+ALTER TABLE ONLY mfa_enrollment_codes
+    ADD CONSTRAINT mfa_enrollment_codes_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);
+
 ALTER TABLE ONLY mfa_pending_sign_ins
     ADD CONSTRAINT mfa_pending_sign_ins_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);
 
@@ -3760,9 +3859,6 @@ ALTER TABLE ONLY quota_reservations
 
 ALTER TABLE ONLY redaction_targets
     ADD CONSTRAINT redaction_targets_redaction_id_fkey FOREIGN KEY (redaction_id) REFERENCES redactions(id);
-
-ALTER TABLE ONLY redactions
-    ADD CONSTRAINT redactions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY registry_blob_holds
     ADD CONSTRAINT registry_blob_holds_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
@@ -3923,6 +4019,8 @@ CREATE TABLE installation (
     kind text,
     housekeeping_installed_at_ms bigint,
     failover_version_floor bigint DEFAULT 0 NOT NULL,
+    maintenance_entries bigint DEFAULT 0 NOT NULL,
+    maintenance_leaves bigint DEFAULT 0 NOT NULL,
     CONSTRAINT installation_failover_version_floor_check CHECK ((failover_version_floor >= 0)),
     CONSTRAINT installation_id_check CHECK ((id = 1)),
     CONSTRAINT installation_kind_check CHECK (((kind IS NULL) OR (kind = ANY (ARRAY['dev'::text, 'production'::text])))),
@@ -4003,6 +4101,8 @@ CREATE TABLE restores (
     error text DEFAULT ''::text NOT NULL,
     dev_report text DEFAULT ''::text NOT NULL,
     maintenance_entered boolean DEFAULT false NOT NULL,
+    maintenance_entry bigint DEFAULT '-1'::bigint NOT NULL,
+    maintenance_leaves bigint DEFAULT '-1'::bigint NOT NULL,
     audit_events text DEFAULT '[]'::text NOT NULL,
     cleanup_deferrals integer DEFAULT 0 NOT NULL,
     cleanup_wait text DEFAULT ''::text NOT NULL,

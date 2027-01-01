@@ -48,7 +48,7 @@ func TestCheckNewDirRefuses(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "entry")
 			tt.make(t, path)
 
-			in := &IO{Stdin: nil, Stdout: nil, Environ: nil, Sys: System{
+			in := &IO{Files: nil, Stdin: nil, Stdout: nil, Environ: nil, Sys: System{
 				Harden: nil, Umask: nil, Kill: nil, File: nil, Euid: func() int { return os.Geteuid() + tt.euidShift },
 			}}
 

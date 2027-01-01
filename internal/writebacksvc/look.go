@@ -36,6 +36,9 @@ type look struct {
 	job   *job.Job
 	fence namespace.Fence
 	host  CleanupHost
+	// reopened is true after the Git host refused the credential and the look opened
+	// the connection again. The next refusal is final.
+	reopened bool
 }
 
 // run does the look and records its result. An error means that a retry can
@@ -51,10 +54,7 @@ func (l *look) run(ctx context.Context) error {
 		return err
 	}
 
-	ns := l.job.Spec.Unit.Namespace()
-
-	l.host, err = l.c.cfg.OpenHost(ctx, l.entry("the cleanup cannot open the connection"), ns,
-		l.job.Spec.Location.Connection)
+	err = l.open(ctx)
 	if err != nil {
 		return l.failed(ctx, "open the Git host connection", err)
 	}
@@ -90,6 +90,53 @@ func (l *look) run(ctx context.Context) error {
 	}
 
 	return l.branch(ctx, commit)
+}
+
+// open opens the connection of the job.
+func (l *look) open(ctx context.Context) error {
+	host, err := l.c.cfg.OpenHost(ctx, l.entry("the cleanup cannot open the connection"), l.job.Spec.Unit.Namespace(),
+		l.job.Spec.Location.Connection)
+	if err != nil {
+		return err
+	}
+
+	l.host = host
+
+	return nil
+}
+
+// ask calls the Git host with fn. When the Git host refuses the credential, it
+// opens the connection again and calls fn one more time, one time for each look.
+// The server keeps an open connection and its tokens for some time, and the Git
+// host can end a token earlier.
+func (l *look) ask(ctx context.Context, fn func() error) error {
+	err := fn()
+	if !errors.Is(err, forge.ErrAuth) || l.reopened {
+		return err
+	}
+
+	l.reopened = true
+
+	if openErr := l.open(ctx); openErr != nil {
+		return openErr
+	}
+
+	return fn()
+}
+
+// head returns the commit at the head of the branch ref.
+func (l *look) head(ctx context.Context, ref string) (forge.Commit, error) {
+	var c forge.Commit
+
+	err := l.ask(ctx, func() error {
+		var headErr error
+
+		c, headErr = l.host.Head(ctx, l.repo(), ref)
+
+		return headErr
+	})
+
+	return c, err
 }
 
 // noCommit records why the search for the commit of the job gave an error.
@@ -146,9 +193,18 @@ func (l *look) authorize(ctx context.Context) (bool, error) {
 // connection opened it. The zero Review, which has no state, means that there is
 // none.
 func (l *look) review(ctx context.Context) (forge.Review, bool, error) {
-	var none forge.Review
+	var (
+		none, got forge.Review
+		own       bool
+	)
 
-	got, own, err := l.host.FindReview(ctx, l.repo(), l.job.Intent.Branch, l.job.Spec.Location.Ref)
+	err := l.ask(ctx, func() error {
+		var findErr error
+
+		got, own, findErr = l.host.FindReview(ctx, l.repo(), l.job.Intent.Branch, l.job.Spec.Location.Ref)
+
+		return findErr
+	})
 	if errors.Is(err, forge.ErrNotFound) {
 		return none, false, nil
 	}
@@ -169,12 +225,20 @@ func (l *look) review(ctx context.Context) (forge.Review, bool, error) {
 
 // commit returns the ID of the commit of the job on its branch, or an empty ID.
 func (l *look) commit(ctx context.Context) (string, error) {
+	var c forge.Commit
+
 	j := l.job
 
-	c, err := l.host.FindCommit(ctx, l.repo(), j.Intent.Branch, forge.Delivery{
-		Trailer: job.TrailerJob + ": " + string(j.ID), Base: j.Spec.Location.Revision, Branch: j.Intent.Branch,
-		Changes: j.Intent.Changes,
-	}, searchSince(j))
+	err := l.ask(ctx, func() error {
+		var findErr error
+
+		c, findErr = l.host.FindCommit(ctx, l.repo(), j.Intent.Branch, forge.Delivery{
+			Trailer: job.TrailerJob + ": " + string(j.ID), Base: j.Spec.Location.Revision, Branch: j.Intent.Branch,
+			Changes: j.Intent.Changes,
+		}, searchSince(j))
+
+		return findErr
+	})
 	if errors.Is(err, forge.ErrNotFound) {
 		return "", nil
 	}
@@ -215,10 +279,14 @@ func (l *look) closeReview(ctx context.Context, review *forge.Review) error {
 		return err
 	}
 
-	_, err = l.host.UpsertComment(ctx, l.repo(), review.ID, forge.CommentRequest{
-		Marker: commentMarker,
-		Body: fmt.Sprintf("OpenDustpan closes this review request, because its job %s ended with the state %s.",
-			l.job.ID, l.job.State),
+	err = l.ask(ctx, func() error {
+		_, commentErr := l.host.UpsertComment(ctx, l.repo(), review.ID, forge.CommentRequest{
+			Marker: commentMarker,
+			Body: fmt.Sprintf("OpenDustpan closes this review request, because its job %s ended with the state %s.",
+				l.job.ID, l.job.State),
+		})
+
+		return commentErr
 	})
 
 	// A connection without the permission for comments, or a locked
@@ -232,7 +300,7 @@ func (l *look) closeReview(ctx context.Context, review *forge.Review) error {
 			slog.String("error", durable.ErrorClass(err)))
 	}
 
-	err = l.host.CloseReview(ctx, l.repo(), review.ID)
+	err = l.ask(ctx, func() error { return l.host.CloseReview(ctx, l.repo(), review.ID) })
 	if errors.Is(err, forge.ErrConflict) {
 		return forge.Unavailable(0, "the review request merged during the cleanup")
 	}
@@ -248,7 +316,7 @@ func (l *look) closeReview(ctx context.Context, review *forge.Review) error {
 // commit. The Git host makes a new branch at the base commit, so a refused
 // commit leaves a branch with nothing in it.
 func (l *look) branch(ctx context.Context, commit string) error {
-	head, err := l.host.Head(ctx, l.repo(), l.job.Intent.Branch)
+	head, err := l.head(ctx, l.job.Intent.Branch)
 	if errors.Is(err, forge.ErrNotFound) {
 		if l.job.Cleanup != nil && l.job.Cleanup.State == job.CleanupDeleting {
 			return l.gone(ctx, job.CleanupDeleted)
@@ -278,7 +346,7 @@ func (l *look) remove(ctx context.Context, head string) error {
 		return err
 	}
 
-	err := l.host.DeleteBranch(ctx, l.repo(), l.job.Intent.Branch, head)
+	err := l.ask(ctx, func() error { return l.host.DeleteBranch(ctx, l.repo(), l.job.Intent.Branch, head) })
 
 	switch {
 	case err == nil:
@@ -298,7 +366,7 @@ func (l *look) remove(ctx context.Context, head string) error {
 // the same answer for a repository that it does not show, so the target branch
 // must answer first. After the record of a start, the branch counts as deleted.
 func (l *look) gone(ctx context.Context, result job.CleanupState) error {
-	_, err := l.host.Head(ctx, l.repo(), l.job.Spec.Location.Ref)
+	_, err := l.head(ctx, l.job.Spec.Location.Ref)
 	if errors.Is(err, forge.ErrNotFound) {
 		return l.unseen(ctx, reasonRepository, l.entry("the cleanup cannot see the branch: "+reasonRepository))
 	}

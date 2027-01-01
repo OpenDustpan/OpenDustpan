@@ -26,8 +26,8 @@ const (
 // StateChange is what a write changes in the state of its unit, as the server
 // read it from the current state and the new state. It is tool-neutral: the
 // adapter of a tool computes it from its own state format. The server holds
-// both states only for a rollback and for an unlocked write of the OpenTofu
-// HTTP backend, so only these two give a StateChange.
+// both states only for a rollback, for an unlocked write of the OpenTofu HTTP
+// backend and for a Pulumi stack import, so only these give a StateChange.
 // The facts state.resources and state.removed come from it, and from nothing
 // else.
 type StateChange struct {
@@ -71,16 +71,16 @@ func (sc *StateChange) validate(op OperationKind) error {
 	// store gives valid values. This check stays so that a new adapter, or a
 	// bug in one, cannot put an invented fact into a decision. It does not
 	// rely on the adapter.
-	if op != OperationRollback && op != OperationUnlockedWrite {
-		return fmt.Errorf("%w: a state change is valid for the operations %q and %q only, not %q",
-			ErrInvalid, OperationRollback, OperationUnlockedWrite, op)
+	if op != OperationRollback && op != OperationUnlockedWrite && op != OperationStateImport {
+		return fmt.Errorf("%w: a state change is valid for the operations %q, %q and %q only, not %q",
+			ErrInvalid, OperationRollback, OperationUnlockedWrite, OperationStateImport, op)
 	}
 
 	// A rollback restores a version over the current one, so a current
-	// version exists. An unlocked write can be the first state of its unit:
-	// then the change names no current version, and the adapter writes only
-	// if the unit still has no state.
-	if (sc.Current == "" && op != OperationUnlockedWrite) || len(sc.Current) > MaxVersionIDBytes ||
+	// version exists. An unlocked write and an import can be the first state
+	// of their unit: then the change names no current version, and the adapter
+	// writes only if the unit still has no state.
+	if (sc.Current == "" && op == OperationRollback) || len(sc.Current) > MaxVersionIDBytes ||
 		hasControl(sc.Current) {
 		return fmt.Errorf("%w: the state change names no valid current state version", ErrInvalid)
 	}

@@ -17,6 +17,9 @@ const (
 	PrincipalBreakGlassPassword = "principal.break-glass-password"
 	// PrincipalDisabled means that the principal is disabled, so the request cannot change it.
 	PrincipalDisabled = "principal.disabled"
+	// PrincipalExternalAccount means that an access token is for an external service principal, whose account the
+	// server cannot check in its source.
+	PrincipalExternalAccount = "principal.external-token"
 	// PrincipalHousekeeping means that a credential, a session, an access token or a trust rule names a housekeeping
 	// principal, which acts only in the process of the server.
 	PrincipalHousekeeping = "principal.housekeeping"
@@ -71,6 +74,12 @@ func principalSpecs() []Spec {
 		},
 		{Code: PrincipalBreakGlassPassword, Meaning: "a break-glass account has a local password", Args: nil},
 		{Code: PrincipalDisabled, Meaning: "the principal is disabled, so the request cannot change it", Args: nil},
+		{
+			Code: PrincipalExternalAccount,
+			Meaning: "an access token is for an external service principal, whose account the server cannot check in its " +
+				"source",
+			Args: nil,
+		},
 		{Code: PrincipalInvalid, Meaning: "the principal or the group is not valid", Args: nil},
 		noWorkingBreakGlassSpec(),
 		{

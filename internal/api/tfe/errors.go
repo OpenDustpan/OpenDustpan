@@ -538,6 +538,13 @@ func classifyNotFound(err error) (errorClass, bool) {
 // classifyAccess maps a missing credential to 401 and a refusal to 403. ok is
 // false for any other error.
 func classifyAccess(err error) (errorClass, bool) {
+	if ended, ok := errors.AsType[*sessionauth.EndedError](err); ok && ended != nil {
+		return errorClass{
+			status: http.StatusUnauthorized, title: titleUnauthorized, detail: "the session ended: sign in again",
+			code: errcode.SessionEnded, args: nil,
+		}, true
+	}
+
 	switch {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return errorClass{

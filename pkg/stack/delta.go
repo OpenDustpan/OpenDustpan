@@ -66,7 +66,7 @@ func (s *Updates) SaveCheckpointDelta(
 	}
 
 	err = s.storeNewCheckpoint(ctx, checkpointSave{
-		ref: ref, id: id, stackID: save.stackID, fence: save.fence, lease: save.lease,
+		ref: ref, id: id, stackID: save.stackID, fence: save.fence, lease: save.lease, current: nil,
 		in: CheckpointInput{
 			Features:      features,
 			Deployment:    result,

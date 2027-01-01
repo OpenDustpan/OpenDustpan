@@ -128,18 +128,26 @@ func (t *workspaceClaimTx) Claims(ctx context.Context) ([]workspace.Claim, error
 	return readWorkspaceClaims(ctx, t.q, t.ws)
 }
 
-// CurrentVersion implements workspace.ClaimTx.
-func (t *workspaceClaimTx) CurrentVersion(ctx context.Context) (workspace.StateVersionID, error) {
-	id, err := t.q.GetWorkspaceCurrentVersionID(ctx, t.ws.String())
+// CurrentVersion implements workspace.ClaimTx. A version that the join does not find
+// has the bit ClientEncryptedUnknown.
+func (t *workspaceClaimTx) CurrentVersion(
+	ctx context.Context,
+) (workspace.StateVersionID, workspace.ClientEncrypted, error) {
+	row, err := t.q.GetWorkspaceCurrentVersionBit(ctx, t.ws.String())
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", workspace.ErrNotFound
+		return "", workspace.ClientEncryptedUnknown, workspace.ErrNotFound
 	}
 
 	if err != nil {
-		return "", fmt.Errorf("select the current state version: %w", err)
+		return "", workspace.ClientEncryptedUnknown, fmt.Errorf("select the current state version: %w", err)
 	}
 
-	return workspace.StateVersionID(id), nil
+	if row.CurrentStateVersionID == "" {
+		return "", workspace.ClientEncryptedNo, nil
+	}
+
+	return workspace.StateVersionID(row.CurrentStateVersionID),
+		codec.ClientEncryptedOf(clientEncryptedBit(row.ClientEncrypted)), nil
 }
 
 // Touches implements workspace.ClaimTx.

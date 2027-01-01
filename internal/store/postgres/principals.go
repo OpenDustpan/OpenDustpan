@@ -16,7 +16,6 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -465,21 +464,21 @@ func endGroupMemberships(ctx context.Context, q *db.Queries, id string, at int64
 // end.members and the grants of subject, at the time of e and in the
 // transaction of e. It returns ErrNotFound when end.record ends no row.
 func (s *Store) endRecord(ctx context.Context, e audit.Entry, subject access.Subject, end ending) error {
-	return s.inAuditedTx(ctx, e, s.endRecordTx(ctx, e, subject, end))
+	return s.inAuditedTxOf(ctx, &e, s.endRecordTx(ctx, e, subject, end))
 }
 
 // endRecordTx returns the body of the transaction of endRecord. It locks the
 // namespaces of the grants of subject before the row of the subject.
 func (s *Store) endRecordTx(
 	ctx context.Context, e audit.Entry, subject access.Subject, end ending,
-) func(q *db.Queries) error {
-	return func(q *db.Queries) error {
-		locks, err := lockGrantNamespaces(ctx, q, subject, e)
+) func(tx serverAuditTx) error {
+	return func(tx serverAuditTx) error {
+		locks, err := lockGrantNamespaces(ctx, tx, subject)
 		if err != nil {
 			return err
 		}
 
-		return s.endLockedRecord(ctx, q, e, locks, end)
+		return s.endLockedRecord(ctx, tx.q, e, locks, end)
 	}
 }
 
@@ -674,7 +673,7 @@ func (s *Store) AddMember(
 			return err
 		}
 
-		if err := check(ctx, grantReads(tx)); err != nil {
+		if err := check(ctx, grantReads{q: tx.q}); err != nil {
 			return err
 		}
 
@@ -799,26 +798,30 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, principalID string, e
 	return s.inBreakGlassGroupTx(
 		ctx,
 		e,
-		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
-			if err := localGroup(ctx, q, groupID); err != nil {
-				return err
-			}
+		s.guardBreakGlassGroup(
+			ctx,
+			groupID,
+			onQueries(guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
+				if err := localGroup(ctx, q, groupID); err != nil {
+					return err
+				}
 
-			n, err := q.RemoveGroupMember(ctx, db.RemoveGroupMemberParams{
-				RemovedAtMs: nullMillis(codec.Millis(e.At)),
-				GroupID:     groupID,
-				PrincipalID: principalID,
-			})
-			if err != nil {
-				return fmt.Errorf("end group member: %w", err)
-			}
+				n, err := q.RemoveGroupMember(ctx, db.RemoveGroupMemberParams{
+					RemovedAtMs: nullMillis(codec.Millis(e.At)),
+					GroupID:     groupID,
+					PrincipalID: principalID,
+				})
+				if err != nil {
+					return fmt.Errorf("end group member: %w", err)
+				}
 
-			if n == 0 {
-				return principal.ErrNotFound
-			}
+				if n == 0 {
+					return principal.ErrNotFound
+				}
 
-			return nil
-		})),
+				return nil
+			})),
+		),
 	)
 }
 
@@ -1184,18 +1187,48 @@ func (s *Store) inGuardedServerAuditTx(ctx context.Context, fn func(tx serverAud
 func countSiteAdministrators(
 	ctx context.Context, facts signinpath.Facts, q *db.Queries,
 ) (db.CountSiteAdministratorsRow, error) {
+	able, err := signInAdministrators(ctx, facts, q)
+	if err != nil {
+		return db.CountSiteAdministratorsRow{}, err
+	}
+
 	n, err := q.CountSiteAdministrators(ctx, db.CountSiteAdministratorsParams{
-		Role:                access.RoleSiteAdministrator,
-		ConfiguredProviders: facts.ConfiguredProviders(),
-		StaticPassword:      facts.StaticPasswordSignIn(),
-		ServerScope:         serverScopeID,
-		PasswordSetting:     localuser.SettingEnabled,
+		Role: access.RoleSiteAdministrator, CanSignIn: able,
 	})
 	if err != nil {
 		return db.CountSiteAdministratorsRow{}, fmt.Errorf("count site administrators: %w", err)
 	}
 
 	return n, nil
+}
+
+// signInAdministrators returns the IDs of the site administrators that can sign
+// in, in the form of signinpath.JoinIDs. It reads the providers and the setting
+// of the password sign-in in the transaction of q. The count of the last site
+// administrator and the warning before it expires both use it.
+func signInAdministrators(ctx context.Context, facts signinpath.Facts, q *db.Queries) (string, error) {
+	rd := signInPathReader{q: q}
+
+	providers, err := rd.providers(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	stored, _, err := rd.PasswordSignInStored(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	in := facts.SignIn(providers, stored)
+
+	ids, err := q.ListSiteAdministratorsWithSignIn(ctx, db.ListSiteAdministratorsWithSignInParams{
+		Role: access.RoleSiteAdministrator, PasswordSignIn: in.Password, Providers: in.Providers,
+	})
+	if err != nil {
+		return "", fmt.Errorf("list the site administrators that can sign in: %w", err)
+	}
+
+	return signinpath.JoinIDs(ids), nil
 }
 
 // SetSignInFacts sets the values of the configuration that decide who can sign

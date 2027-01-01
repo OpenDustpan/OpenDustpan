@@ -38,8 +38,8 @@ func (c *callCounter) ReadSession(
 	return c.svc.ReadSession(ctx, a, ns, id, paths)
 }
 
-func (c *callCounter) EndDeniedSession(ctx context.Context, a *profile.Actor, ns namespace.Name, id string) {
-	c.svc.EndDeniedSession(ctx, a, ns, id)
+func (c *callCounter) EndDeniedSession(ctx context.Context, a *profile.Actor, ns namespace.Name, id string) error {
+	return c.svc.EndDeniedSession(ctx, a, ns, id)
 }
 
 // countedFixture returns a fixture whose handler calls the open service

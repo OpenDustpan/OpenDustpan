@@ -46,7 +46,11 @@ as canceled".
    - The record names a step that the job does not have.
    - A direct push began and the job has no record of its delivery. The commit can
      be on the branch of a person. The reason says that this is not known, and names
-     the trailer to search for.
+     the trailer to search for. One record of the server makes an exception: the job
+     ends `canceled` when the write-back executor recorded that it made no commit. The
+     executor is a part of the server, and no runner can write this record. It is
+     written in the transaction that ends the claim, and only by the claim that began
+     the push. That claim must know the answer to each of its calls.
    - The open of a review request began and the job has no record of its delivery. A
      person can merge the request at once. The reason says that it is not known if
      the request exists or is merged, and names its branch.
@@ -84,10 +88,11 @@ them. They are not words of the owner.
   log only.
 - A deliver phase that fails during a cancel with no record of a delivery ends the
   job `failed`. Its commit can be in git although the phase failed.
-- A direct push that surely did not reach the branch also ends `failed`, because the
-  server has no record that says so. A lookup of the trailer after the stop could
-  tell. A lookup that finds no commit proves nothing while the call can still arrive
-  at the Git host, or when the lookup fails.
+- A direct push that did not reach the branch still ends `failed` when the server
+  cannot know it: a call got no clear answer and can still arrive for up to 30
+  minutes, the server stopped during the push, or the search of the branch failed.
+  The server does not look again after the job ended. The lead decided the record of
+  "no commit" and these limits on 27 December 2026, from decision 1.
 - An apply job that a person cancels before the first step of its apply phase can
   read `failed`, because decision 3 cannot tell "no step began" from "no record".
   It reads `failed` only when the executor reports the phase as failed. When the
@@ -99,13 +104,14 @@ them. They are not words of the owner.
 - A damaged job, whose stored record the server cannot read, ends `failed` when a
   person cancels it. The server cannot read its steps, so a change can have begun.
   The lead decided this on 23 December 2026, from decision 1.
-- Two paths do not follow decision 3. A job that waits for the merge of its review
-  request ends `canceled`, and the server abandons the delivery. This is an older
-  rule of the cancel, and this decision does not change it.
-
-  The other path is a gap, which issue #6011 records. A direct push or an open of
-  a review request that began, and whose executor then gave back its claim, waits
-  for the next claim. A cancel in that time ends the job `canceled` at once, and no
-  reason says what to search for.
+- A job that waits for the merge of its review request ends `canceled`, and the
+  server abandons the delivery.
+- A direct push or an open of a review request that began, and whose executor then
+  gave back its claim, waits for the next claim. No executor can tell of the change
+  when a person cancels in that time. So the store decides in the transaction of the
+  cancel, and the job ends `failed` by decision 3 (issue #6011). A recorded review
+  request whose executor gave back its claim before the end of the phase also ends
+  `failed` at a cancel, and not `awaiting-state`: nobody read whether it merged. The
+  server cleans up that request and its branch.
 - An apply whose change began and whose last phase succeeds during a cancel still
   ends `succeeded`: the change happened (ADR 100 decision 7).

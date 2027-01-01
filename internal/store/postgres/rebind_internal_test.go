@@ -21,6 +21,9 @@ func TestDirectoryRebindConformance(t *testing.T) {
 
 		return dirrebindtest.Harness{
 			Store: st, Rebinder: st, Configs: st, Outbox: st.Notifications(), Audit: st, State: st,
+			Groups: func(m principal.GroupMapper) principal.GroupClaimApplier {
+				return st.GroupClaimApplier(m, dirrebindtest.NoProtectedGroups, dirrebindtest.CoverAll)
+			},
 			Exec: func(t *testing.T, statement string) {
 				t.Helper()
 
@@ -40,7 +43,7 @@ func TestInsertBindingKeepsARecord(t *testing.T) {
 	st := openChangeOrderStore(t)
 	at := time.Unix(1, 0)
 
-	if err := insertBinding(t.Context(), st.queries, "corp", "ldap:ldaps://a.example", at); err != nil {
+	if err := insertBinding(t.Context(), st.queries, "corp", "ldap:ldaps://a.example#entryUUID", at); err != nil {
 		t.Fatalf("first binding: %v", err)
 	}
 
@@ -52,13 +55,13 @@ func TestInsertBindingKeepsARecord(t *testing.T) {
 		t.Fatalf("create the person: %v", err)
 	}
 
-	err = insertBinding(t.Context(), st.queries, "corp", "ldap:ldaps://b.example", at)
+	err = insertBinding(t.Context(), st.queries, "corp", "ldap:ldaps://b.example#entryUUID", at)
 	if err != nil {
 		t.Fatalf("second binding: %v", err)
 	}
 
 	got, err := st.queries.GetOIDCProviderIssuer(t.Context(), "corp")
-	if err != nil || got != "ldap:ldaps://a.example" {
+	if err != nil || got != "ldap:ldaps://a.example#entryUUID" {
 		t.Fatalf("record = %q, %v, want the first one", got, err)
 	}
 }

@@ -21,6 +21,12 @@ const (
 	ActionSignIn = "session:sign-in"
 	// ActionSignOut is the action of a sign-out.
 	ActionSignOut = "session:sign-out"
+	// ActionRenew is the action of a renewal of a session after its person
+	// changed a credential.
+	ActionRenew = "session:renew"
+	// ActionAuthenticate is the audit action of a session that ended before the
+	// server read the complete body of a request. No role holds it.
+	ActionAuthenticate = "session:authenticate"
 	// ActionGenerationBumped is the action of a bump of the session
 	// generation of a person. Its changes name the cause and the new
 	// generation.
@@ -131,9 +137,10 @@ func (s *Sessions) Now() time.Time {
 
 // Start names a new session. AuthTime is the time of the authentication at
 // the identity provider; a time after the start of the session takes the
-// start. Stored reports that Provider is a stored provider: the session is
-// then created through ProviderSessionStore, which checks the provider in
-// the same write. Generation is the session generation of the principal
+// start. Stored is what the sign-in read of the stored provider Provider, or nil
+// for a provider that is not stored. When Stored is non-nil, ProviderSessionStore
+// compares it with the provider in the same write that creates the session.
+// Generation is the session generation of the principal
 // that the sign-in read in the same read as the credential, or 0 to take the
 // stored generation in the write that stores the session. A generation that
 // is not the stored one makes Start fail with ErrGenerationChanged.
@@ -144,7 +151,7 @@ type Start struct {
 	SourceIP    string
 	UserAgent   string
 	Generation  uint64
-	Stored      bool
+	Stored      *ProviderConfig
 	// Reason is the text that the person typed at the sign-in of a break-glass
 	// account. The stored session keeps it, and the audit entry of each request
 	// of the session holds it. It is empty for every other sign-in.
@@ -176,7 +183,7 @@ type AlertStore interface {
 // secret. The generation is the stored one, also when in names none. e is the
 // entry of the caller; Start sets its time, scope, kind, outcome and
 // object. It returns the errors of Store.CreateSession, or of
-// ProviderSessionStore.CreateProviderSession when in.Stored.
+// ProviderSessionStore.CreateProviderSession when in.Stored is not nil.
 func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session, Secret, error) {
 	secret, err := NewSecret()
 	if err != nil {
@@ -227,6 +234,34 @@ func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session,
 	return stored, secret, nil
 }
 
+// Renew gives the session old a new secret and the generation that a change of
+// a credential of its person wrote, and returns both. The session keeps its
+// ID, its start and its sign-in time, so its deadlines do not move. e is the
+// entry of the caller; Renew sets its time, scope, kind, outcome and object.
+// It returns the errors of Store.RenewSession: a session that ended in the
+// meantime stays ended.
+func (s *Sessions) Renew(ctx context.Context, e audit.Entry, old Session, generation uint64) (Session, Secret, error) {
+	secret, err := NewSecret()
+	if err != nil {
+		return Session{}, Secret{}, err
+	}
+
+	// Defense in depth: the store validates the renewal too. This check stays
+	// so that no store takes a renewal with no generation.
+	if err := old.ValidateRenewal(generation); err != nil {
+		return Session{}, Secret{}, err
+	}
+
+	change := entry(e, s.Now(), FullRef(old.PrincipalID, old.ID))
+	if err := s.store.RenewSession(ctx, old, generation, DigestOf(secret), change); err != nil {
+		return Session{}, Secret{}, fmt.Errorf("renew session: %w", err)
+	}
+
+	old.Generation = generation
+
+	return old, secret, nil
+}
+
 // Authenticate returns the session with the secret and its owner when the
 // session can authenticate at the time of the clock: it has not ended, is
 // not idle or expired under the current policy, and its owner is a person
@@ -253,6 +288,14 @@ func (s *Sessions) Authenticate(ctx context.Context, secret Secret, e audit.Entr
 // write an entry. The end of the session writes its own entry.
 func (s *Sessions) AuthenticateSignOut(ctx context.Context, secret Secret, e audit.Entry) (Match, error) {
 	return s.resolve(ctx, secret, &e, admitSignOut)
+}
+
+// AuthenticateAgain is the second check of a request that Authenticate let pass
+// before, for example after the last byte of its body. It applies the same rules,
+// and it writes no audit entry: Authenticate wrote the entry of the request, and
+// the caller writes the entry of a refusal here.
+func (s *Sessions) AuthenticateAgain(ctx context.Context, secret Secret) (Match, error) {
+	return s.resolve(ctx, secret, nil, admitAgain)
 }
 
 // SignOut ends the session id with the reason ReasonSignOut. e is the
@@ -364,13 +407,13 @@ func entry(e audit.Entry, at time.Time, object string) audit.Entry {
 	return e
 }
 
-// create stores sess, through the provider session store when in.Stored.
+// create stores sess, through the provider session store when in.Stored is non-nil.
 func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest, e audit.Entry) (Session, error) {
 	if in.Alert != nil {
 		return s.createWithAlert(ctx, in, sess, d, e)
 	}
 
-	if !in.Stored {
+	if in.Stored == nil {
 		return s.store.CreateSession(ctx, sess, d, e)
 	}
 
@@ -378,7 +421,7 @@ func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest,
 		return Session{}, fmt.Errorf("%w: provider session store", ErrMissingDependency)
 	}
 
-	return s.providers.CreateProviderSession(ctx, sess, d, e)
+	return s.providers.CreateProviderSession(ctx, sess, in.Stored, d, e)
 }
 
 // createWithAlert stores sess and the alert of the Start together. It
@@ -388,7 +431,7 @@ func (s *Sessions) createWithAlert(
 	ctx context.Context, in Start, sess Session, d Digest, e audit.Entry,
 ) (Session, error) {
 	alerts, ok := s.store.(AlertStore)
-	if !ok || in.Stored {
+	if !ok || in.Stored != nil {
 		return Session{}, fmt.Errorf(
 			"%w: a store that writes a session and an alert in one transaction", ErrMissingDependency,
 		)
@@ -441,8 +484,18 @@ type admission func(ctx context.Context, m *Match, e *audit.Entry, now time.Time
 // with no entry, because the end of the session writes its own.
 func admitSignOut(context.Context, *Match, *audit.Entry, time.Time) error { return nil }
 
+// admitAgain is the admission of the second check of a request: a break-glass
+// session needs its valid reason still, and gets no entry.
+func admitAgain(_ context.Context, m *Match, _ *audit.Entry, _ time.Time) error {
+	if _, ok := m.Session.BreakGlassReason(); m.Owner.BreakGlass && !ok {
+		return fmt.Errorf("%w: %w", ErrUnauthenticated, ErrNoSignInReason)
+	}
+
+	return nil
+}
+
 // resolve reads the session of secret and checks that it can authenticate the
-// request e. admit runs after the checks and before the write of the use.
+// request e. A nil e writes no entry of a refusal. admit runs after the checks and before the write of the use.
 func (s *Sessions) resolve(ctx context.Context, secret Secret, e *audit.Entry, admit admission) (Match, error) {
 	m, err := s.store.GetSessionByDigest(ctx, DigestOf(secret))
 	if errors.Is(err, ErrNotFound) {

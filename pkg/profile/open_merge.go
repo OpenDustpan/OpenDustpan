@@ -127,6 +127,14 @@ func evalError(err error, p Profile, key string) error {
 		)
 	}
 
+	if errors.Is(err, ErrLimit) {
+		return fmt.Errorf(
+			"%w: the expression at path %q of profile %q is too large, or it needs more work than one run allows. "+
+				"Make the expression simpler, or make the values that it reads smaller",
+			ErrLimit, key, p.Name,
+		)
+	}
+
 	return fmt.Errorf("%w: profile %q has an expression that does not compute", ErrReference, p.Name)
 }
 

@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -85,14 +86,14 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 
 	var write jobTx
 
-	err := pgx.BeginTxFunc(ctx, r.s.txs, writeTxOptions(), func(tx pgx.Tx) error {
+	err := r.s.runAttemptTx(ctx, attempt, func(tx pgx.Tx) error {
 		if _, err := readWritable(ctx, tx, readStateSQL, nil, r.s.binaryVersion); err != nil {
 			return err
 		}
 
 		q := r.s.queries.WithTx(tx)
 
-		locked, err := auditlock.Fence(ctx, q, fence)
+		locked, err := auditlock.Fence(ctx, auditlock.NewOpen(q), fence)
 		if err != nil {
 			return err
 		}
@@ -107,7 +108,7 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 		return attempt.beforeCommit()
 	})
 	if err != nil {
-		return fmt.Errorf("transaction: %w", attempt.attemptError(err))
+		return err
 	}
 
 	r.s.starts.Publish(write.starts...)
@@ -172,6 +173,11 @@ func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, err
 	}
 
 	return value, true, nil
+}
+
+// Classified implements jobstore.Tx.
+func (t *jobTx) Classified(ctx context.Context, principalID string) (bool, error) {
+	return isClassified(ctx, t.q, principalID)
 }
 
 // PrincipalKind implements jobstore.Tx. It reads the principal of the subject
@@ -310,6 +316,21 @@ func (t *jobTx) UnitNamespace(ctx context.Context, unitID string) (namespace.Nam
 	}
 
 	return namespace.Name(ns), true, nil
+}
+
+// ProfileLive implements jobstore.Tx.
+func (t *jobTx) ProfileLive(ctx context.Context, ns namespace.Name, id profile.ID) (bool, error) {
+	nsID, err := profileNamespaceID(ctx, t.q, ns)
+	if err != nil {
+		return false, err
+	}
+
+	_, err = liveProfile(ctx, t.q, nsID, id)
+	if errors.Is(err, profile.ErrNotFound) {
+		return false, nil
+	}
+
+	return err == nil, err
 }
 
 // HolderOf implements jobstore.Tx.
@@ -658,6 +679,12 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 	if err != nil {
 		return "", err
 	}
+	// Defense in depth: the durable store reuses the operation of an
+	// existing key. It may have a lower version than the phase needs.
+	if !job.AssignmentMatches(op.Version, req.Version) {
+		return "", durable.ErrKeyConflict
+	}
+
 	if created {
 		t.starts = append(t.starts, req.Kind)
 	}

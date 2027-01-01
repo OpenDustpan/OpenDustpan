@@ -41,8 +41,11 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    `namespace.ParseName`. The answer holds one entry for each namespace where
    the caller holds `registry:read` and a plugin of that name has a version
    that `latest` selects, ordered by namespace name. A namespace where the
-   caller has no read access is left out and is not audited one by one: the
-   answer writes one audit entry with the count of entries.
+   caller has no read access is left out, and neither the answer nor its
+   continuation token tells that. Each URL writes the entry of its issue
+   (decision 10), so a count entry would add nothing. A list that left out a
+   namespace writes one denied entry in the installation scope, through the
+   denial limiter. The entry names no namespace.
 4. **Life cycle.** `latest` selects the highest version in the state
    `published` or `deprecated`. The list uses the same rule. An exact version
    in the state `retracted` resolves (a pinned install keeps working). An exact
@@ -212,15 +215,30 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
 14. **Fallback B, `opendustpan registry plugin install`.** The command takes
     `<namespace>/<name> <version>`, with `--os` and `--arch` (default: the
     platform of the process) and `--pulumi` (default: `pulumi` from `PATH`,
-    through `exec.LookPath`). It checks each argument with the allowlists of
+    through `exec.LookPath`). It refuses a program that `PATH` finds at a
+    relative path or in the current directory, also through a full path or a
+    link. A `--pulumi` value with `/` is the choice of the person, and a
+    relative one starts at the current directory. It prints the full path of
+    the program before it runs it. It checks each argument with the allowlists of
     decision 2 before it sends a request. It downloads from the existing token
     route into a file of mode 0600 in a new directory from `os.MkdirTemp`, with
     a bound of 512 MiB and the timeout of the client. It compares the SHA-256 of
     the bytes with `X-Dustpan-Archive-SHA256` and refuses a mismatch or a
     missing header. It then runs
     `exec.Command(pulumi, "plugin", "install", "resource", name, version, "--file", path)`
-    with an argument list, never a shell, and with an environment that holds no
-    variable of the OpenDustpan CLI that carries a token. It deletes the
+    with an argument list, never a shell, and with a fixed list of variables, which
+    the docs page names. The list holds no proxy variable, because the install
+    sends no request through a proxy, and no variable for a token. The command
+    refuses a variable of the list whose value holds one of its tokens, before
+    the download: with no `PULUMI_HOME`, the Pulumi CLI would install the plugin
+    in another directory and report success. On Linux
+    it deletes the name of the archive first and gives the open file as
+    `/dev/fd/3`: Pulumi CLI 3.200.0, 3.250.0, 3.262.0 and 3.282.0 read it. On
+    macOS nothing proves this read, so `path` stays in the directory of mode
+    0700. On both systems another process of the same user can still change the
+    archive, on Linux through `/proc`. A sealed memory file would not help:
+    such a process can do more than that. The directory stays open for the run,
+    and the command checks its mode and its owner. It deletes the
     directory at the end, also on failure. It prints the plugin, the version,
     the platform and the SHA-256, and it exits with the exit code of the Pulumi
     CLI.
@@ -425,11 +443,12 @@ of the session key ring.
 ### CLI output
 
 `opendustpan registry plugin install acme/payments 1.0.0` on success prints
-one line to standard error before the Pulumi CLI runs, and the output of the
+two lines to standard error before the Pulumi CLI runs, and the output of the
 Pulumi CLI after it:
 
 ```text
 downloaded plugin acme/payments version 1.0.0 for linux-amd64, sha256 <hex>
+running "/usr/local/bin/pulumi"
 ```
 
 On a SHA-256 mismatch it prints, exit code 1:
@@ -490,7 +509,7 @@ which sends the input straight to that layer as if each other layer failed.
 | Boundary check | Allowlists of decision 2 for the arguments, `--os` and `--arch`; refusal before any request, with no audit entry. | Table of hostile arguments; a fake server records no request. |
 | Encode | `exec.Command` with an argument list; the archive path is in a new temporary directory. | A name such as `a;touch x` is refused at the boundary; with the check removed through a test hook, the fake `pulumi` binary receives it as one argument and no shell runs. |
 | Limit | 512 MiB bound; the timeout of the client; file mode 0600; the directory is deleted at the end. | A fake server sends 512 MiB plus one byte; expect refusal and no file left. |
-| Authorize | The token goes only to the configured server; the environment of the Pulumi CLI holds no token variable of the OpenDustpan CLI. | The fake `pulumi` binary writes its environment names to a file; the test finds no token variable name. |
+| Authorize | The token goes only to the configured server; the environment of the Pulumi CLI is a fixed list with no token variable. | The fake `pulumi` binary probes the names of the token variables; `TestPulumiEnv_FixedList` compares the names with the list. |
 | Fail closed | A missing or wrong `X-Dustpan-Archive-SHA256` stops the command before the Pulumi CLI runs. | A fake server sends a wrong header; the fake `pulumi` binary is not run; exit code 1. |
 
 ## Risks

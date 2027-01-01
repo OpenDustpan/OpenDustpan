@@ -11,8 +11,11 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/generationstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 var _ stepup.TOTPStore = (*Store)(nil)
@@ -37,13 +40,19 @@ func (s *Store) EnrollTOTP(ctx context.Context, f stepup.TOTP, e, refusalEntry a
 		ctx,
 		f.PersonID,
 		stepup.ErrInvalid,
-		&personEntries{success: e, denial: refusalEntry},
+		&personEntries{success: e, denial: refusalEntry, before: nil},
 		func(q *db.Queries) error {
 			// Defense in depth: the service builds the factor. This check does
 			// not rely on it, so that a new caller cannot store an active
 			// factor, a counter or a lock through the enroll.
 			if err := checkNewTOTP(f); err != nil {
 				return refusal{err}
+			}
+
+			// Defense in depth: the service refuses a break-glass account too, and
+			// a disabled person has no session. This check does not rely on them.
+			if err := requireEnrollable(ctx, q, f.PersonID); err != nil {
+				return totpRefusal(err)
 			}
 
 			_, err := q.GetTOTPFactor(ctx, f.ID)
@@ -134,33 +143,99 @@ func (s *Store) inRefusingTx(ctx context.Context, refusalEntry audit.Entry, fn f
 
 // ConfirmTOTP implements stepup.TOTPStore. A refusal commits the entry
 // refusalEntry.
-func (s *Store) ConfirmTOTP(ctx context.Context, r stepup.TOTPRef, at time.Time, e, refusalEntry audit.Entry) error {
+func (s *Store) ConfirmTOTP(
+	ctx context.Context, c stepup.TOTPConfirm, e, refusalEntry audit.Entry,
+) (uint64, error) {
 	if err := validServerEntry(e); err != nil {
-		return err
+		return 0, err
 	}
 
 	if err := validServerEntry(refusalEntry); err != nil {
-		return err
+		return 0, err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inRefusingTx(ctx, refusalEntry, func(q *db.Queries) error {
-		if err := confirmTOTPIn(ctx, q, r, at); err != nil {
+	var generation uint64
+
+	err := s.inRefusingTx(ctx, refusalEntry, func(q *db.Queries) error {
+		if err := confirmTOTPIn(ctx, q, c); err != nil {
 			return err
 		}
 
-		return appendEntryIn(ctx, q, e)
+		change := &stepup.FactorChange{Entry: e, Cause: stepup.FactorAdded}
+		if err := endCodeOfFactor(ctx, q, c.PersonID, change); err != nil {
+			return err
+		}
+
+		if err := appendEntryIn(ctx, q, e); err != nil {
+			return err
+		}
+
+		// A generation that changed is not a refusal: it rolls the activation
+		// back too.
+		g, err := bumpFor(ctx, q, generationstore.Request{
+			ID: c.PersonID, Cause: session.BumpFactor, Expected: c.Generation,
+		}, &e)
+		generation = g
+
+		return err
 	})
+	if err != nil {
+		return 0, err
+	}
+
+	return generation, nil
 }
 
-// confirmTOTPIn activates the pending factor r in the transaction of q. It
-// returns a refusal for a factor that does not exist, is not the pending
-// factor, or expired at the time at.
-func confirmTOTPIn(ctx context.Context, q *db.Queries, r stepup.TOTPRef, at time.Time) error {
-	f, err := q.GetPendingTOTPFactor(ctx, r.PersonID)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && f.ID != r.ID) {
+// totpRefusal returns err with stepup.ErrInvalid when err is a refusal.
+func totpRefusal(err error) error {
+	if r, ok := errors.AsType[refusal](err); ok {
+		return refusal{fmt.Errorf("%w: %w", stepup.ErrInvalid, r.err)}
+	}
+
+	return err
+}
+
+// endCodeOfFactor deletes the open enrollment code of the person personID, who
+// changes a factor, and records the change that ended the code.
+func endCodeOfFactor(
+	ctx context.Context,
+	q *db.Queries,
+	personID string,
+	change *stepup.FactorChange,
+) error {
+	var ended personEntries
+
+	err := endEnrollmentCode(ctx, q, personID, &ended, func(old mfa.EnrollmentCode) audit.Entry {
+		return change.EnrollmentCodeEnded(old.ID)
+	})
+	if err != nil {
+		return err
+	}
+
+	for i := range ended.before {
+		if err := appendEntryIn(ctx, q, ended.before[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// confirmTOTPIn activates the pending factor of c in the transaction of q. It
+// returns a refusal for a step below 1, and for a factor that does not exist,
+// is not the pending factor, or expired at the time of c.
+func confirmTOTPIn(ctx context.Context, q *db.Queries, c stepup.TOTPConfirm) error {
+	// Defense in depth: the service passes the step that its check returned.
+	// This check stays so that a caller with no checked code activates nothing.
+	if c.Step < 1 {
+		return refusal{fmt.Errorf("%w: the step %d", stepup.ErrInvalid, c.Step)}
+	}
+
+	f, err := q.GetPendingTOTPFactor(ctx, c.PersonID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && f.ID != c.ID) {
 		return refusal{stepup.ErrNotFound}
 	}
 
@@ -168,15 +243,22 @@ func confirmTOTPIn(ctx context.Context, q *db.Queries, r stepup.TOTPRef, at time
 		return fmt.Errorf("select pending TOTP factor: %w", err)
 	}
 
-	if f.PendingUntilMs < codec.Millis(at) {
+	// Defense in depth: the service and the enroll refuse a break-glass account
+	// and the demo person too, and a disabled person has no session. This check
+	// does not rely on them.
+	if enrollErr := requireEnrollable(ctx, q, c.PersonID); enrollErr != nil {
+		return totpRefusal(enrollErr)
+	}
+
+	if f.PendingUntilMs < codec.Millis(c.At) {
 		return refusal{stepup.ErrExpired}
 	}
 
-	if _, delErr := q.DeleteActiveTOTPFactor(ctx, r.PersonID); delErr != nil {
+	if _, delErr := q.DeleteActiveTOTPFactor(ctx, c.PersonID); delErr != nil {
 		return fmt.Errorf("delete active TOTP factor: %w", delErr)
 	}
 
-	n, err := q.ActivateTOTPFactor(ctx, db.ActivateTOTPFactorParams{ID: r.ID, PersonID: r.PersonID})
+	n, err := q.ActivateTOTPFactor(ctx, db.ActivateTOTPFactorParams{Step: c.Step, ID: c.ID, PersonID: c.PersonID})
 	if err != nil {
 		return fmt.Errorf("activate TOTP factor: %w", err)
 	}
@@ -186,6 +268,23 @@ func confirmTOTPIn(ctx context.Context, q *db.Queries, r stepup.TOTPRef, at time
 	}
 
 	return nil
+}
+
+// PendingTOTP implements stepup.TOTPStore.
+func (s *Store) PendingTOTP(ctx context.Context, personID string) (stepup.TOTP, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	r, err := s.queries.GetPendingTOTPFactor(ctx, personID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return stepup.TOTP{}, stepup.ErrNotFound
+	}
+
+	if err != nil {
+		return stepup.TOTP{}, fmt.Errorf("select pending TOTP factor: %w", err)
+	}
+
+	return totpOf(r), nil
 }
 
 // TOTP implements stepup.TOTPStore.
@@ -636,6 +735,64 @@ func countSignInFailure(
 	}
 
 	return count, nil
+}
+
+// RemoveTOTP implements stepup.TOTPStore. A refusal commits the entry
+// refusalEntry.
+func (s *Store) RemoveTOTP(
+	ctx context.Context, r stepup.TOTPRemoval, e, refusalEntry audit.Entry,
+) (uint64, error) {
+	if err := validServerEntry(e); err != nil {
+		return 0, err
+	}
+
+	if err := validServerEntry(refusalEntry); err != nil {
+		return 0, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var generation uint64
+
+	err := s.inRefusingTx(ctx, refusalEntry, func(q *db.Queries) error {
+		// Defense in depth: the handler and the service check the ID too. This
+		// check stays so that a new caller cannot skip it.
+		if !ident.Valid(r.PersonID, totpIDMax) || !ident.Valid(r.ID, totpIDMax) {
+			return refusal{fmt.Errorf("%w: an ID is not valid", stepup.ErrInvalid)}
+		}
+
+		n, err := q.DeleteTOTPFactor(ctx, db.DeleteTOTPFactorParams{PersonID: r.PersonID, ID: r.ID})
+		if err != nil {
+			return fmt.Errorf("delete TOTP factor: %w", err)
+		}
+
+		if n != 1 {
+			return refusal{stepup.ErrNotFound}
+		}
+
+		change := &stepup.FactorChange{Entry: e, Cause: stepup.FactorRemoved}
+		if endErr := endCodeOfFactor(ctx, q, r.PersonID, change); endErr != nil {
+			return endErr
+		}
+
+		if entryErr := appendEntryIn(ctx, q, e); entryErr != nil {
+			return entryErr
+		}
+
+		// A generation that changed is not a refusal: it rolls the delete back
+		// too.
+		generation, err = bumpFor(ctx, q, generationstore.Request{
+			ID: r.PersonID, Cause: session.BumpFactor, Expected: r.Generation,
+		}, &e)
+
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return generation, nil
 }
 
 // ResetTOTP implements stepup.TOTPStore.

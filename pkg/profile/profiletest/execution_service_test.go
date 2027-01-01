@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/execution"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
@@ -358,10 +359,10 @@ func TestLongTextOfADocumentIsCut(t *testing.T) {
 	}
 }
 
-// TestRefusalStaysWithAnAuditFault refuses a block, and a change that needs profile:open,
-// while the audit store does not answer. The answer is the refusal, with no text of the
-// store, and nothing is stored.
-func TestRefusalStaysWithAnAuditFault(t *testing.T) {
+// TestRefusalAnswersTheFaultWithAnAuditFault refuses a block, and a change that needs
+// profile:open, while the audit store does not answer. The answer is the fault with
+// no text of the refusal or of the store, and nothing is stored.
+func TestRefusalAnswersTheFaultWithAnAuditFault(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
@@ -378,13 +379,13 @@ func TestRefusalStaysWithAnAuditFault(t *testing.T) {
 		f.m.failAppend = true
 
 		_, _, err := f.svc.Create(t.Context(), actor("writer"), f.ns, newProfileInput("clone", tc.doc, ""))
-		if !errors.Is(err, tc.want) || errors.Is(err, errAppend) {
-			t.Errorf("%s: create = %v, want %v alone", name, err, tc.want)
+		if err == nil || errors.Is(err, tc.want) || !errors.Is(err, errAppend) {
+			t.Errorf("%s: create = %v, want the fault of the audit store alone", name, err)
 		}
 
 		err = saveDocument(t, f, actor("writer"), target, tc.doc)
-		if !errors.Is(err, tc.want) || errors.Is(err, errAppend) {
-			t.Errorf("%s: save = %v, want %v alone", name, err, tc.want)
+		if err == nil || errors.Is(err, tc.want) || !errors.Is(err, errAppend) {
+			t.Errorf("%s: save = %v, want the fault of the audit store alone", name, err)
 		}
 
 		p, err := f.svc.Get(t.Context(), actor("admin"), target)
@@ -396,9 +397,9 @@ func TestRefusalStaysWithAnAuditFault(t *testing.T) {
 	}
 }
 
-// TestRefusalStaysWithNoFence refuses a block in a namespace that the server cannot read. The
-// answer is the refusal, because no entry can be written.
-func TestRefusalStaysWithNoFence(t *testing.T) {
+// TestRefusalAnswersTheFaultWithNoFence refuses a block in a namespace that the server
+// cannot read. The answer is the fault, because no entry can be written.
+func TestRefusalAnswersTheFaultWithNoFence(t *testing.T) {
 	t.Parallel()
 
 	var logs bytes.Buffer
@@ -406,8 +407,9 @@ func TestRefusalStaysWithNoFence(t *testing.T) {
 	f := newFixtureWithLog(t, slog.New(slog.NewTextHandler(&logs, nil)))
 	in := newProfileInput("exec", withoutBlock+"execution: { pool: big }\n", "")
 
-	if _, _, err := f.svc.Create(t.Context(), actor("admin"), "missing", in); !errors.Is(err, profile.ErrInvalid) {
-		t.Errorf("error = %v, want ErrInvalid", err)
+	if _, _, err := f.svc.Create(t.Context(), actor("admin"), "missing", in); err == nil ||
+		errors.Is(err, profile.ErrInvalid) || !errors.Is(err, namespace.ErrNotFound) {
+		t.Errorf("error = %v, want the fault of the missing namespace, not ErrInvalid", err)
 	}
 
 	checkDenialLog(t, logs.String(), "missing")

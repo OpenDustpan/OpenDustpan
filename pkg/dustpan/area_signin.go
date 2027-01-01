@@ -503,10 +503,8 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 
 	// A store without the counts or their key leaves both nil: the sign-in of
 	// a password method then refuses every request.
-	var (
-		locks    authgate.NameLockCounter
-		nameKeys signinsvc.NameKeys
-	)
+	var locks authgate.NameLockCounter
+	var nameKeys signinsvc.NameKeys
 
 	if counter, hasCounter := in.store.(authgate.NameLockCounter); hasCounter {
 		locks = counter
@@ -516,11 +514,17 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 		nameKeys = keys
 	}
 
+	accounts, ok := in.store.(signinsvc.Accounts)
+	if !ok {
+		return nil, fmt.Errorf("%w: it runs no service classification rules", errSignInStore)
+	}
+
 	svc, err := signinsvc.New(signinsvc.Config{
 		SecondFactor:   in.secondFactor,
 		NextToSSO:      in.nextToSSO,
 		Bindings:       in.bindings,
 		Principals:     in.principals,
+		Accounts:       accounts,
 		Disabler:       records,
 		Generations:    generations,
 		Sessions:       in.sessions,

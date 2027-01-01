@@ -142,6 +142,7 @@ func TestTakeError(t *testing.T) {
 		{"a lock", &wholeclaim.LockedError{Holder: "pat"}, job.ErrUnitHeld},
 		{"another state version", &workspace.TouchedBaseError{Version: "sv-2"}, job.ErrPlanStale},
 		{"a workspace that is gone", workspace.ErrNotFound, job.ErrUnitGone},
+		{"an unknown encryption", wholeclaim.ErrEncryptionUnknown, job.ErrStateEncryptionUnknown},
 		{"any other error", context.Canceled, context.Canceled},
 	} {
 		if err := takeError(tt.err); !errors.Is(err, tt.want) {

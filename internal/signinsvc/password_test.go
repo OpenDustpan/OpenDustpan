@@ -193,7 +193,7 @@ func ldapAssertion(subject, userName string) session.Assertion {
 
 // ldapProvider returns the LDAP provider of a route.
 func ldapProvider() signinsvc.Provider {
-	return signinsvc.Provider{ID: ldapID, Kind: session.MethodLDAP, AutoCreate: true, Stored: false}
+	return signinsvc.Provider{AddressSetting: "", ID: ldapID, Kind: session.MethodLDAP, AutoCreate: true, Stored: nil}
 }
 
 // keyReader answers the key of the counts, or an error.
@@ -241,7 +241,7 @@ func newPasswordHarness(t *testing.T, keys signinsvc.NameKeys) passwordHarness {
 
 	svc, err := signinsvc.New(signinsvc.Config{
 		Bindings:   w,
-		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil,
+		Principals: w, Accounts: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil,
 		Removals: nil, States: w, SecondFactor: w.gate(), NextToSSO: w.nextToSSO, Locks: locks, NameKeys: keys,
 		Logger:         slog.New(w.logs),
 		OnAuditFailure: func() { w.auditFailed++ },
@@ -571,7 +571,8 @@ func TestPasswordRequestOutsideTheBoundaryNeverReachesTheMethod(t *testing.T) {
 		{"bytes that are not UTF-8", "alice\xff", "right", ldapProvider(), session.MethodLDAP, signinsvc.ReasonInput},
 		{"a provider of another kind", "alice", "right", oidc, session.MethodLDAP, signinsvc.ReasonProviderKind},
 		{"the local provider", "alice", "right", signinsvc.Provider{
-			ID: session.LocalProviderID, Kind: session.MethodLDAP, AutoCreate: false, Stored: false,
+			AddressSetting: "",
+			ID:             session.LocalProviderID, Kind: session.MethodLDAP, AutoCreate: false, Stored: nil,
 		}, session.MethodLDAP, signinsvc.ReasonProviderKind},
 		{
 			"a method of another kind", "alice", "right", ldapProvider(), session.MethodSAML,
@@ -675,9 +676,23 @@ func checkNoLockoutStore(t *testing.T) {
 	w := newWorld()
 
 	svc, err := signinsvc.New(signinsvc.Config{
-		Bindings: w, Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil,
-		Removals: nil, States: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs), OnAuditFailure: nil,
-		SecondFactor: nil, NextToSSO: nil,
+		Bindings:       w,
+		Principals:     w,
+		Accounts:       w,
+		Disabler:       w,
+		Generations:    w,
+		Sessions:       w,
+		Audit:          w,
+		TempAdmins:     w,
+		Groups:         nil,
+		Removals:       nil,
+		States:         nil,
+		Locks:          nil,
+		NameKeys:       nil,
+		Logger:         slog.New(w.logs),
+		OnAuditFailure: nil,
+		SecondFactor:   nil,
+		NextToSSO:      nil,
 	})
 	if err != nil {
 		t.Fatalf("New() = %v", err)

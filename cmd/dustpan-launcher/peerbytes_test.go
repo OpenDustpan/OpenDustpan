@@ -91,9 +91,9 @@ func sessionAnswer(t *testing.T, job string) string {
 		Assignment: protocol.Assignment{
 			Namespace: "acme", Unit: "opentofu/acme/net", Tool: "opentofu", Job: job, Phase: "plan", Sweep: "",
 			ServerURL: "https://dustpan.example.com", Source: nil, Plan: nil, GitCredentials: "none", GitHelper: "",
-			Profile: "", FileSet: nil, Variables: false, TimeLimit: 0, Steps: []protocol.Step{{
+			Profile: "", FileSet: nil, Variables: false, TimeLimit: 0, Profiles: nil, Steps: []protocol.Step{{
 				Name: "tool", Role: "tool", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0, AllowFailure: false,
-				ChangesResources: false, CountResources: false, Outputs: nil,
+				ChangesResources: false, CountResources: false, TakesValues: false, Outputs: nil,
 			}},
 		},
 	})
@@ -378,9 +378,28 @@ func teachMask(t *testing.T, mask *run.LogMask, log *slog.Logger, token string) 
 		Client: &session.Client{
 			Server: "https://dustpan.example.com", Transport: noServer{}, Release: "0.0.1", Now: nil, StepUser: nil,
 		},
-		Handoff: "", WorkDir: workDir, Path: "", Logger: log, LogMask: mask, Stop: nil, Grace: nil, RenewEvery: 0,
-		ChunkSize: 0, FlushEvery: 0, Retry: time.Millisecond, Sleep: nil, Clock: nil, StepState: store,
-		Audit: logAudit{log: log}, StepUser: nil, SecretsDir: memDir, Capabilities: run.ReadCapabilities,
+		Handoff:    "",
+		WorkDir:    workDir,
+		Path:       "",
+		Logger:     log,
+		LogMask:    mask,
+		Stop:       nil,
+		Grace:      nil,
+		RenewEvery: 0,
+		ChunkSize:  0,
+		FlushEvery: 0,
+		Retry:      time.Millisecond,
+		Sleep:      nil,
+		Clock:      nil,
+		StepState:  store,
+		Audit: logAudit{
+			log: log,
+		},
+		StepUser:     nil,
+		SecretsDir:   memDir,
+		Capabilities: run.ReadCapabilities,
+		MarkPlan:     nil,
+		FileSets:     nil,
 	}
 	cfg.Handoff = token
 

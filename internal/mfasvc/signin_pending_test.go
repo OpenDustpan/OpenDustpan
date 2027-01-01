@@ -23,6 +23,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/session/sessiontest"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // fixedPolicy is a policy source with one answer.
@@ -69,7 +71,7 @@ func newGateFixture(t *testing.T) *gateFixture {
 	f := newFixture(t)
 
 	sessions, err := session.NewSessions(session.SessionsConfig{
-		Store: f.store, Providers: nil, Inactivity: nil, Now: f.clock.now,
+		Store: f.store, Providers: f.store, Inactivity: nil, Now: f.clock.now,
 	})
 	if err != nil {
 		t.Fatalf("sessions: %v", err)
@@ -139,8 +141,14 @@ func (g *gateFixture) enroll(t *testing.T) {
 		t.Fatalf("enroll: %v", err)
 	}
 
-	if err := g.store.ConfirmTOTP(t.Context(), ref, at, e, refused); err != nil {
-		t.Fatalf("confirm: %v", err)
+	_, confirmErr := g.store.ConfirmTOTP(
+		t.Context(),
+		stepup.TOTPConfirm{TOTPRef: ref, Step: 1, At: at, Generation: 0},
+		e,
+		refused,
+	)
+	if confirmErr != nil {
+		t.Fatalf("confirm: %v", confirmErr)
 	}
 
 	ds := make([]mfa.Digest, 0, mfa.RecoveryCodeCount)
@@ -167,7 +175,7 @@ func (g *gateFixture) first(t *testing.T, id string) *mfasvc.FirstFactor {
 
 	return &mfasvc.FirstFactor{
 		AuthTime: g.clock.now(), PersonID: id, Provider: session.LocalProviderID,
-		Generation: st.Generation, SSOProviderExists: false, LocalPasswordSet: false,
+		Stored: nil, Generation: st.Generation, SSOProviderExists: false, LocalPasswordSet: false,
 		Counts: nil,
 	}
 }
@@ -363,6 +371,13 @@ func TestSecondFactorGivesOneSession(t *testing.T) {
 		sess, err := g.answer(t, cookie, m, code(g))
 		if err != nil || sess.PrincipalID != alice || sess.Provider != session.LocalProviderID {
 			t.Fatalf("%s: session %+v, %v", m, sess, err)
+		}
+
+		// The sealer needs the nonzero generation of the stored session
+		// to make the access cookie.
+		if stored, err := g.store.GetSession(t.Context(), sess.ID); err != nil || sess.Generation == 0 ||
+			sess.Generation != stored.Generation {
+			t.Errorf("%s: generation %d, want the stored %d (%v)", m, sess.Generation, stored.Generation, err)
 		}
 
 		if g.refusals(t) != 0 {
@@ -562,9 +577,18 @@ func TestSealedClaimsAloneGiveNoFullSession(t *testing.T) {
 
 		g.cfg.States = staleStates{state: same}
 		g.cfg.Sealer = fixedClaims{StateSealer: g.cfg.Sealer, claims: session.PendingClaims{
-			CreatedAt: at, ExpiresAt: at.Add(mfa.PendingLifetime), AuthTime: at, PrincipalID: alice,
-			Provider: session.LocalProviderID, Restriction: tc.restriction, Generation: tc.generation,
-			RefreshKey: session.Thumbprint{}, Counts: nil,
+			CreatedAt:        at,
+			ExpiresAt:        at.Add(mfa.PendingLifetime),
+			AuthTime:         at,
+			PrincipalID:      alice,
+			Provider:         session.LocalProviderID,
+			DirectoryURL:     "",
+			DirectorySubject: "",
+			DirectoryVersion: 0,
+			Restriction:      tc.restriction,
+			Generation:       tc.generation,
+			RefreshKey:       session.Thumbprint{},
+			Counts:           nil,
 		}}
 		g.rebuild(t)
 		g.wantRefused(t, name, "any", mfasvc.SecondFactorTOTP, g.code())
@@ -1158,5 +1182,110 @@ func TestPasskeyBinding(t *testing.T) {
 	g.lock(t)
 	if _, err := bind(cookie); !errors.Is(err, mfasvc.ErrSecondFactorFailed) {
 		t.Fatalf("locked replay: %v", err)
+	}
+}
+
+// TestSecondFactorChecksStoredDirectory changes the stored provider after
+// the password. A valid second factor cannot start a session on the old check.
+func TestSecondFactorChecksStoredDirectory(t *testing.T) {
+	t.Parallel()
+
+	for _, change := range []string{"unchanged", "disable", "new version"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+
+			checkStoredDirectoryAfterPassword(t, change)
+		})
+	}
+}
+
+func checkStoredDirectoryAfterPassword(t *testing.T, change string) {
+	t.Helper()
+	g := newGateFixture(t)
+	provider := sessiontest.NewDirectoryConfig("dir", "ldaps://dir.example.org")
+	entry := storetest.ServerChange(g.clock.now(), "sign-in-provider:dir")
+	allow := func(context.Context, principal.GroupReads, []string, []string) error { return nil }
+	if err := g.store.CreateProviderConfig(t.Context(), provider, entry, allow); err != nil {
+		t.Fatal(err)
+	}
+
+	first := g.first(t, alice)
+	first.Provider, first.Stored = provider.ID, provider.Used()
+	pending, err := g.gate.Begin(t.Context(), g.entryBase(), first)
+	if err != nil || !pending.Needed {
+		t.Fatalf("begin = %v, want a pending sign-in", err)
+	}
+
+	if change == "unchanged" {
+		sess, err := g.answer(t, pending.Cookie, mfasvc.SecondFactorTOTP, g.code())
+		if err != nil || sess.Provider != provider.ID {
+			t.Fatalf("sign-in with the same provider: %v", err)
+		}
+		return
+	}
+
+	provider.Version++
+	provider.UpdatedAt = provider.UpdatedAt.Add(time.Second)
+	provider.Enabled = change != "disable"
+	provider.DisplayName = "new name"
+	if err := g.store.UpdateProviderConfig(t.Context(), provider, entry, nil, allow); err != nil {
+		t.Fatal(err)
+	}
+	g.wantRefused(t, change, pending.Cookie, mfasvc.SecondFactorTOTP, g.code())
+}
+
+func TestBeginRefusesAnotherStoredDirectory(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*session.ProviderConfig){
+		"another ID": func(p *session.ProviderConfig) { p.ID = "other" },
+		"disabled":   func(p *session.ProviderConfig) { p.Enabled = false },
+		"damaged":    func(p *session.ProviderConfig) { p.Directory = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newGateFixture(t)
+			provider := sessiontest.NewDirectoryConfig("dir", "ldaps://dir.example.org")
+			first := g.first(t, alice)
+			first.Provider, first.Stored = provider.ID, provider.Used()
+			change(first.Stored)
+			pending, err := g.gate.Begin(t.Context(), g.entryBase(), first)
+			if !errors.Is(err, mfasvc.ErrSecondFactorFailed) || pending.Needed || g.refusals(t) != 1 {
+				t.Fatalf("Begin = %v, want one refusal and no pending sign-in", err)
+			}
+		})
+	}
+}
+
+// TestRefuseIncompletePendingDirectory checks the gate even when a sealer
+// answers a claim that the first factor would not have written.
+func TestRefuseIncompletePendingDirectory(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*session.PendingClaims){
+		"no version":     func(c *session.PendingClaims) { c.DirectoryVersion = 0 },
+		"no URL":         func(c *session.PendingClaims) { c.DirectoryURL = "" },
+		"no subject":     func(c *session.PendingClaims) { c.DirectorySubject = "" },
+		"local provider": func(c *session.PendingClaims) { c.Provider = session.LocalProviderID },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newGateFixture(t)
+			cookie := g.pending(t)
+			c, err := g.cfg.Sealer.OpenPending(t.Context(), cookie, g.clock.now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Provider = "dir"
+			c.DirectoryVersion, c.DirectoryURL, c.DirectorySubject = 1, "ldaps://dir.example.org", "entryUUID"
+			change(&c)
+			g.cfg.Sealer = fixedClaims{StateSealer: g.cfg.Sealer, claims: c}
+			g.rebuild(t)
+			g.wantRefused(t, name, cookie, mfasvc.SecondFactorTOTP, g.code())
+
+			entries := g.entries(t, mfasvc.ActionSecondFactorRefused)
+			if len(entries) != 1 || len(entries[0].Changes) != 1 ||
+				entries[0].Changes[0].New != "the pending directory is not valid" {
+				t.Fatal("the pending directory check did not record its refusal")
+			}
+		})
 	}
 }

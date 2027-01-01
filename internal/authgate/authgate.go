@@ -362,6 +362,14 @@ func SourceKey(source string) string {
 	return prefix.String()
 }
 
+// WithoutRequest returns ctx with no request of the gate. A lookup with it reads
+// the store again, and it waits for no penalty and uses no budget. Only a second
+// lookup of a token that this request resolved before may use it: that caller is
+// not a guess.
+func WithoutRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, key{}, (*request)(nil))
+}
+
 // AuthenticateToken implements identity.Authenticator. A token that the
 // request resolved before gets the same answer with no lookup. Every other
 // token is looked up, after the penalty when its source is over the budget.

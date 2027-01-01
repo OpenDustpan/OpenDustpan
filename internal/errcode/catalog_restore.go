@@ -22,6 +22,10 @@ const RestoreLiveBlobsMissing = "restore.live-blobs-missing"
 // live data.
 const RestorePreBackupForeign = "restore.pre-backup-foreign"
 
+// RestorePreBackupFailed means that the backup of the live data before a
+// restore failed. The restore stopped before any change of the live data.
+const RestorePreBackupFailed = "restore.pre-backup-failed"
+
 // RestoreDataNotChecked means that a restore stopped after its swap, before
 // the end of the check of the restored data. The restored data is live.
 const RestoreDataNotChecked = "restore.data-not-checked"
@@ -84,6 +88,11 @@ func restoreSpecs() []Spec {
 		{
 			Code:    RestorePreBackupForeign,
 			Meaning: "the backup before the restore is not one that the restore started, so it changed nothing",
+			Args:    nil,
+		},
+		{
+			Code:    RestorePreBackupFailed,
+			Meaning: "the backup of the live data before the restore failed, so the restore changed nothing",
 			Args:    nil,
 		},
 		{

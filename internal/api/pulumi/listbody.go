@@ -96,6 +96,7 @@ type bodyRoute[T any] struct {
 	// tooLarge is the error of the domain for a body that needs too much.
 	tooLarge error
 	decode   func(*bodyDecoder) (T, error)
+	start    func(*bodygate.Lease)
 	// use gets the value of a body that decode accepts, and the writer for the
 	// answer. The reservation of the memory ends after it, so the writer limits the
 	// time of a client that does not read.
@@ -117,6 +118,9 @@ func serveBody[T any](h *Handler, w http.ResponseWriter, r *http.Request, route 
 	}
 
 	defer lease.Release()
+	if route.start != nil {
+		route.start(lease)
+	}
 
 	value, err := decodeCharged(w, r, lease, route)
 	if err != nil {
@@ -164,7 +168,10 @@ func decodeCharged[T any](
 
 // end checks that nothing comes after the value, as Unmarshal does.
 func (d *bodyDecoder) end() error {
-	if _, err := d.json.Token(); !errors.Is(err, io.EOF) {
+	// Defense in depth: a refusal of the caller after the body never matches
+	// io.EOF. The exact comparison stays so that no error that wraps io.EOF
+	// ends the body.
+	if _, err := d.json.Token(); err != io.EOF {
 		if err == nil || isSyntax(err) {
 			return fmt.Errorf("%w: more than one value", errInvalidBody)
 		}

@@ -63,6 +63,50 @@ type Method struct {
 
 var _ session.PasswordMethod = (*Method)(nil)
 
+// compiled holds the parsed forms of the DNs and the filters of a Config.
+type compiled struct {
+	base          *ldap.DN
+	groupBase     *ldap.DN
+	bindDN        string
+	baseText      string
+	groupBaseText string
+	filter        int
+	groupFilter   int
+}
+
+// compile parses each DN and each filter of cfg.
+func compile(cfg Config) (compiled, error) {
+	var (
+		none, c compiled
+		err     error
+	)
+
+	if c.bindDN, _, err = canonicalDN(cfg.BindDN); err != nil {
+		return none, fieldError(FieldBindDN, "the bind DN is not a valid DN")
+	}
+
+	if c.baseText, c.base, err = canonicalDN(cfg.BaseDN); err != nil {
+		return none, fieldError(FieldBaseDN, "the base DN is not a valid DN")
+	}
+
+	if cfg.Groups.Source != GroupsOff {
+		if c.groupBaseText, c.groupBase, err = canonicalDN(cfg.Groups.BaseDN); err != nil {
+			return none, fieldError(FieldGroupBaseDN, "the group base DN is not a valid DN")
+		}
+	}
+
+	if c.filter, err = filterNodes(strings.ReplaceAll(cfg.UserFilter, UserPlaceholder, "x")); err != nil {
+		return none, fieldError(FieldUserFilter, "the user filter does not compile")
+	}
+
+	c.groupFilter, err = filterNodes(groupFilter(cfg.Groups, "x"))
+	if cfg.Groups.Source == GroupsSearch && err != nil {
+		return none, fieldError(FieldGroupFilter, "the group filter does not compile")
+	}
+
+	return c, nil
+}
+
 // NewMethod returns the method of cfg. It returns ErrConfig for a setting
 // that is not valid. The error never holds the password of the service
 // account.
@@ -72,45 +116,19 @@ func NewMethod(cfg Config) (*Method, error) {
 		return nil, err
 	}
 
-	bindDN, _, err := canonicalDN(cfg.BindDN)
+	c, err := compile(cfg)
 	if err != nil {
-		return nil, configError("the bind DN is not a valid DN")
-	}
-
-	baseText, base, err := canonicalDN(cfg.BaseDN)
-	if err != nil {
-		return nil, configError("the base DN is not a valid DN")
-	}
-
-	var (
-		groupBase     *ldap.DN
-		groupBaseText string
-	)
-
-	if cfg.Groups.Source != GroupsOff {
-		if groupBaseText, groupBase, err = canonicalDN(cfg.Groups.BaseDN); err != nil {
-			return nil, configError("the group base DN is not a valid DN")
-		}
-	}
-
-	nodes, err := filterNodes(strings.ReplaceAll(cfg.UserFilter, UserPlaceholder, "x"))
-	if err != nil {
-		return nil, configError("the user filter does not compile")
-	}
-
-	groupNodes, err := filterNodes(groupFilter(cfg.Groups, "x"))
-	if cfg.Groups.Source == GroupsSearch && err != nil {
-		return nil, configError("the group filter does not compile")
+		return nil, err
 	}
 
 	return &Method{
 		enabled: cfg.Enabled, allowPlainFn: cfg.AllowPlain, now: orNow(cfg.Now), logger: orDiscard(cfg.Logger),
 		tlsPolicy: cfg.TLS,
-		rootCAs:   cfg.RootCAs, baseDN: base, groupBaseDN: groupBase, providerID: cfg.ProviderID, bindDN: bindDN,
-		baseDNText: baseText, groupBaseText: groupBaseText, userFilter: cfg.UserFilter,
+		rootCAs:   cfg.RootCAs, baseDN: c.base, groupBaseDN: c.groupBase, providerID: cfg.ProviderID, bindDN: c.bindDN,
+		baseDNText: c.baseText, groupBaseText: c.groupBaseText, userFilter: cfg.UserFilter,
 		userNameAttr: cfg.UserNameAttribute, emailAttr: cfg.EmailAttribute, nameAttr: cfg.NameAttribute,
 		bindPassword: cfg.BindPassword, endpoint: ep, subject: cfg.Subject, disabled: cfg.Disabled,
-		groups: cfg.Groups, egress: cfg.Egress, filterNodes: nodes, groupFilterNodes: groupNodes,
+		groups: cfg.Groups, egress: cfg.Egress, filterNodes: c.filter, groupFilterNodes: c.groupFilter,
 		groupTimeout:   orDefault(cfg.GroupTimeout, MaxGroupTimeout),
 		connectTimeout: orMax(cfg.ConnectTimeout), operationTimeout: orMax(cfg.OperationTimeout),
 	}, nil
@@ -248,7 +266,7 @@ func (m *Method) signIn(ctx context.Context, c session.Credentials, gate session
 		return none, err
 	}
 
-	return m.assertion(entry, c.UserName, subject, groups, authTime)
+	return m.assertion(entry, subject, groups, authTime)
 }
 
 // checkInput is the boundary check of the credentials and the gate.
@@ -475,16 +493,13 @@ func (m *Method) bindUser(ctx context.Context, conn *ldap.Conn, dn string, passw
 	}
 }
 
-// assertion builds the Assertion of the entry e and checks it.
+// assertion builds the Assertion of the entry e and checks it. Every value
+// comes from the directory. The username decides whether the account is a
+// service principal, so the text that the person typed is never the username.
 func (m *Method) assertion(
-	e *ldap.Entry, typed, subject string, groups []string, authTime time.Time,
+	e *ldap.Entry, subject string, groups []string, authTime time.Time,
 ) (session.Assertion, error) {
 	var none session.Assertion
-
-	userName := typed
-	if m.userNameAttr != "" {
-		userName = e.GetEqualFoldAttributeValue(m.userNameAttr)
-	}
 
 	var names []string
 	if v := m.attr(e, m.nameAttr); v != "" {
@@ -492,9 +507,9 @@ func (m *Method) assertion(
 	}
 
 	a := session.Assertion{
-		AuthTime: authTime, ProviderID: m.providerID, PrincipalID: "", Subject: subject, UserName: userName,
-		Email: m.attr(e, m.emailAttr), Method: session.MethodLDAP, Names: names, Groups: groups,
-		Factors: []session.Factor{session.FactorPassword}, EmailVerified: false,
+		AuthTime: authTime, ProviderID: m.providerID, PrincipalID: "", Subject: subject,
+		UserName: m.attr(e, m.userNameAttr), Email: m.attr(e, m.emailAttr), Method: session.MethodLDAP,
+		Names: names, Groups: groups, Factors: []session.Factor{session.FactorPassword}, EmailVerified: false,
 		GroupsPresent: m.groups.Source != GroupsOff, AuthTimeKnown: true,
 	}
 

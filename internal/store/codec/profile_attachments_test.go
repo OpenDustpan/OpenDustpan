@@ -102,3 +102,36 @@ func TestRemovedProfileAttachments(t *testing.T) {
 		t.Errorf("change of 103 IDs = %d lines, last %q, want 101 and the count", len(lines), lines[len(lines)-1])
 	}
 }
+
+// TestProfileAttachmentsOfUnit proves that a unit that does not exist, a unit with no
+// attachment and a damaged row give three different answers.
+func TestProfileAttachmentsOfUnit(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type row struct{ attached bool }
+
+	convert := func(r row) (codec.ProfileAttachmentRow, bool) {
+		var empty codec.ProfileAttachmentRow
+
+		return empty, r.attached
+	}
+
+	if _, err = codec.ProfileAttachmentsOfUnit(unit, nil, convert); !errors.Is(err, profile.ErrUnknownObject) {
+		t.Errorf("no row = %v, want ErrUnknownObject", err)
+	}
+
+	got, err := codec.ProfileAttachmentsOfUnit(unit, []row{{attached: false}}, convert)
+	if err != nil || len(got) != 0 {
+		t.Errorf("a unit with no attachment = %v, %v, want none and no error", got, err)
+	}
+
+	_, err = codec.ProfileAttachmentsOfUnit(unit, []row{{attached: true}}, convert)
+	if !errors.Is(err, profile.ErrInvalid) {
+		t.Errorf("an attached row with no ID = %v, want ErrInvalid", err)
+	}
+}

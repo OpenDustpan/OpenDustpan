@@ -37,6 +37,7 @@ func TestJournalCompleteAnswers503OnBuildTimeoutHTTP(t *testing.T) {
 		allowAll(),
 		tokenAuthenticator{},
 		fixtureOptions{
+			gate:   nil,
 			manual: nil, jobs: nil,
 			checker:   nil,
 			limit:     0,

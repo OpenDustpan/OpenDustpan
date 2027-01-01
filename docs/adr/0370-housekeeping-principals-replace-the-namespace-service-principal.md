@@ -5,6 +5,7 @@ Status: accepted · 2026-11-14. Decided by the project owner. The product manage
 Changed by:
 
 - ADR 394 changes decision 3: a wording refinement with the owner's word, the install step and each namespace creation write the grants.
+- ADR 467 extends decision 2: a housekeeping principal acts with the credential kind `server`.
 
 Changes:
 

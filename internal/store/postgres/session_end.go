@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -76,7 +75,7 @@ func lostSession(err error) error {
 }
 
 // errSinkStalled reports a backup target that stopped taking data.
-var errSinkStalled = errors.New("the backup target took no data; check the target, then start a new backup")
+var errSinkStalled = backup.ErrTargetStalled
 
 // boundSink returns sink with a bound on each write and each close of a file.
 // The database ends an idle transaction at the same bound, but the export does

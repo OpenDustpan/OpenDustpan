@@ -204,7 +204,7 @@ func TestDeliverPushAfterAWait(t *testing.T) {
 		w.calls = nil
 
 		if !lands {
-			w.fail["FindCommit"] = []error{forge.ErrAuth}
+			w.fail["FindCommit"] = refusedToken(2)
 			w.mustFail(unknownPush)
 
 			continue
@@ -262,7 +262,7 @@ func TestDeliverUnknownAfterARestore(t *testing.T) {
 		for _, lost := range []bool{false, true} {
 			w := newPush(t)
 			w.job.Phases[0].Claims, w.job.Phases[0].Waits, w.token = 1, 1, 1
-			w.fail[call] = []error{forge.ErrAuth}
+			w.fail[call] = refusedToken(2)
 
 			if lost {
 				w.token++

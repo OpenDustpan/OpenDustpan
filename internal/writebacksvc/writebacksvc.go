@@ -117,10 +117,19 @@ type Auditor interface {
 	Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error)
 }
 
+// Claimer takes, keeps and ends the claims of the deliver phases. job.DurableClaimer implements
+// it. EndWithoutPush is not part of job.Claimer, so that the runner protocol cannot reach it.
+type Claimer interface {
+	job.Claimer
+	// EndWithoutPush records that the direct push of c made no commit, and ends the claim. Its
+	// rules and its errors are the ones of job.DurableClaimer.EndWithoutPush.
+	EndWithoutPush(ctx context.Context, c job.PhaseClaim, cause job.NoPushCause, message string) error
+}
+
 // Config holds the dependencies of a Service. Every field without a default is
 // required.
 type Config struct {
-	Claimer  job.Claimer
+	Claimer  Claimer
 	Recorder job.Recorder
 	OpenHost OpenHost
 	// Ready returns an error when the installation takes no writes. The executor
@@ -319,7 +328,8 @@ func (s *Service) RunOnce(ctx context.Context) error {
 
 	r := &run{
 		s: s, job: &a.Job, claim: a.Claim, host: nil, change: nil, begun: false, canceled: false,
-		unrecorded: a.Job.Intent != nil || missesClaim(&a), late: false,
+		unrecorded: a.Job.Intent != nil || missesClaim(&a), late: false, reopened: false,
+		sent: false, unclear: false,
 	}
 	r.late = r.inFlight()
 

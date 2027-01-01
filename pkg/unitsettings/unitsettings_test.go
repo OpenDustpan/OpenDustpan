@@ -73,6 +73,7 @@ func validSettings(t *testing.T) unitsettings.Settings {
 		Steps:       nil,
 		Version:     0,
 		UpdatedAt:   time.Time{},
+		Approved:    unitsettings.ApprovedLocation{Connection: "", Repository: ""}, Approval: nil,
 	}
 }
 

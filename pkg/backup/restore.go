@@ -235,9 +235,9 @@ func portableOpener(ctx context.Context, target blob.Store, id ID, attempt strin
 	}
 }
 
-// restoreWant builds the Import want Summary from the manifest.
-func restoreWant(manifest Manifest, wantBlobs []BlobRef) Summary {
-	return Summary{
+// restoreWant builds what the staged data must hold from the manifest.
+func restoreWant(manifest Manifest, wantBlobs []BlobRef) StageWant {
+	return WantOf(Summary{
 		Dialect:              manifest.Dialect,
 		PrimaryInstallations: manifest.PrimaryInstallations,
 		WrapperIDs:           manifest.WrapperIDs,
@@ -247,7 +247,7 @@ func restoreWant(manifest Manifest, wantBlobs []BlobRef) Summary {
 		Unverified:           manifest.Unverified,
 		LeftOutJobs:          noLeftOutJobs(),
 		SchemaVersion:        manifest.SchemaVersion,
-	}
+	})
 }
 
 // registryFileEntriesOf flattens the manifest registry file sections into the

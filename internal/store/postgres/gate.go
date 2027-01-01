@@ -62,6 +62,11 @@ func (s *Store) UseBreakGlassPass(
 	return s.gate.UseBreakGlassPass(ctx, key, rec, fence, check)
 }
 
+// ObjectID implements gate.Store.
+func (s *Store) ObjectID(ctx context.Context, scope gate.Scope) (string, error) {
+	return s.gate.ObjectID(ctx, scope)
+}
+
 // Snapshot implements gate.Store.
 func (s *Store) Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Config, error) {
 	return s.gate.Snapshot(ctx, scopes)
@@ -181,6 +186,30 @@ func (t *gateTx) ScopeExists(ctx context.Context, scope gate.Scope) (bool, error
 	_, ok, err := t.rowScopeOf(ctx, scope)
 
 	return ok, err
+}
+
+// ObjectID implements gatestore.Tx.
+func (t *gateTx) ObjectID(ctx context.Context, scope gate.Scope) (string, bool, error) {
+	if scope.Level() == gate.LevelUnit {
+		return t.unitID(ctx, scope)
+	}
+
+	if scope.Level() != gate.LevelCollection {
+		return "", false, fmt.Errorf("%w: %s is not a collection scope or a unit scope", gate.ErrInvalid, scope)
+	}
+
+	row, err := t.q.GetCollection(ctx, db.GetCollectionParams{
+		Namespace: scope.Namespace().String(), NameKey: scope.Collection(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("select the collection of the scope: %w", err)
+	}
+
+	return row.ID, true, nil
 }
 
 func (t *gateTx) Get(ctx context.Context, scope gate.Scope, kind, id string) (gatestore.Row, bool, error) {
@@ -469,31 +498,31 @@ func (t *gateTx) UnitCollection(ctx context.Context, scope gate.Scope) (string, 
 	return key, true, nil
 }
 
-func (t *gateTx) InsertPass(ctx context.Context, ns namespace.Name, p gatestore.PassRow) error {
+func (t *gateTx) InsertPass(ctx context.Context, ns namespace.Name, p gatestore.PassRow) (bool, error) {
 	nsID, ok, err := t.namespaceID(ctx, ns)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if !ok || ns == audit.ServerScope {
-		return namespace.ErrNotFound
+		return false, namespace.ErrNotFound
 	}
 
-	err = t.q.InsertGateBreakGlassPass(ctx, db.InsertGateBreakGlassPassParams{
+	rows, err := t.q.InsertGateBreakGlassPass(ctx, db.InsertGateBreakGlassPassParams{
 		ID: p.ID, NamespaceID: nsID, Holder: p.Holder, UnitID: p.UnitID, OperationKind: p.Kind,
 		RecordID: p.Record, Reason: p.Reason, IssuedAtMs: p.IssuedAtMs,
 		ExpiresAtMs: p.IssuedAtMs + gate.BreakGlassPassWindow.Milliseconds(), FinalGates: p.FinalGates,
 		UnansweredGates: p.Unanswered,
 	})
 	if isUniqueViolation(err) {
-		return fmt.Errorf("%w: the break-glass pass ID %s is used", gate.ErrConflict, p.ID)
+		return false, fmt.Errorf("%w: the break-glass pass ID %s is used", gate.ErrConflict, p.ID)
 	}
 
 	if err != nil {
-		return fmt.Errorf("insert break-glass pass: %w", err)
+		return false, fmt.Errorf("insert break-glass pass: %w", err)
 	}
 
-	return nil
+	return rows == 1, nil
 }
 
 func (t *gateTx) UsePass(ctx context.Context, ns namespace.Name, u gatestore.PassUse) (gatestore.PassRow, bool, error) {

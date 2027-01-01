@@ -276,7 +276,7 @@ func storeWorkingBreakGlass(t *testing.T, svc breakGlassService, id string) {
 		t.Fatalf("validate passkey of %q: %v", id, err)
 	}
 
-	if err := svc.store.AddPasskey(ctx, key, storetest.ServerChange(at, "passkey:"+key.ID)); err != nil {
+	if _, err := svc.store.AddPasskey(ctx, key, 0, storetest.ServerChange(at, "passkey:"+key.ID)); err != nil {
 		t.Fatalf("add passkey of %q: %v", id, err)
 	}
 
@@ -392,7 +392,7 @@ func storeNamespaceWorkingBreakGlass(t *testing.T, svc breakGlassService, name n
 		t.Fatalf("validate passkey of %q: %v", id, err)
 	}
 
-	if err := svc.store.AddPasskey(ctx, key, storetest.ServerChange(at, "passkey:"+key.ID)); err != nil {
+	if _, err := svc.store.AddPasskey(ctx, key, 0, storetest.ServerChange(at, "passkey:"+key.ID)); err != nil {
 		t.Fatalf("add passkey of %q: %v", id, err)
 	}
 

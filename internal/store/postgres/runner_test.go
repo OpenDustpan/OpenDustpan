@@ -318,7 +318,8 @@ func TestRunnersOpenSessionRace(t *testing.T) {
 		ExpiresAt: at.Add(runner.HandoffTokenTTL),
 		UsedAt:    time.Time{},
 	}
-	if _, err = r.IssueHandoffToken(ctx, tok, c); err != nil {
+	err = r.IssueHandoffToken(ctx, tok, c, fence, func(runner.HandoffReplacement) []audit.Entry { return entry() })
+	if err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 

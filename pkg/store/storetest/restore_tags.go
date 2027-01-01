@@ -52,7 +52,7 @@ func testRestoreStagingRefusesHostileTagValues(t *testing.T, newStore RestoreFac
 		edited, editedDescs, editedSum := AddPortableRows(t, files, descs, sum, "stack_tags", row)
 
 		_, stageErr := ps.dst.StagePortable(
-			t.Context(), PortableOpener(edited), editedSum, editedDescs, StageAs(t, ps.dst),
+			t.Context(), PortableOpener(edited), backup.WantOf(editedSum), editedDescs, StageAs(t, ps.dst),
 		)
 
 		switch {

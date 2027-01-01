@@ -120,7 +120,8 @@ size in bytes:
 
 The field is `upload`. Keep the value of each file: the publish request below
 names it. A request with an upload token that the server does not know gets
-404 with the code `registry.not-staged`. Upload the file again.
+404 with the code `registry.not-staged`. Upload the file again. The server
+deletes an uploaded file after 24 hours when no publish used it.
 
 The example has two platforms. For a plugin with one platform, send only the
 first archive command, and remove the second archive entry from the publish
@@ -233,9 +234,11 @@ acme/payments@1.0.0 not found".
 
 Notes:
 
-1. Use the `<namespace>/<name>` form. A bare name such as `payments` can
-   install a public plugin of that name with no request to the server, for
-   example `random`.
+1. Use the `<namespace>/<name>` form. The form `private/acme/payments` does
+   the same. A bare name such as `payments` works only when one namespace that
+   you can read holds a plugin of that name: with two, the CLI reports the name
+   as ambiguous and installs nothing. A bare name can also install a public
+   plugin with no request to the server, for example `random`.
 2. Run `pulumi plugin install` before `pulumi up` on a new machine or a CI
    runner. `pulumi up` installs a missing plugin from the download URL of the
    SDK of the plugin, not through the registry lookup.
@@ -292,6 +295,100 @@ The Pulumi CLI shows only the status of a refused download, not its text:
 | 409 at the download | The version was revoked after the lookup. | Install another version. |
 | 500 | The server cannot read a record that it needs to decide, for example the principal or its grants, at the lookup or at the download. It sends no URL and no archive, and the audit log names the cause. | Read the server log and run the command again. |
 | 503 | The server cannot sign or check a URL now, or it sends the largest number of downloads. | Run the command again after the `Retry-After` time. |
+
+## Install without the registry lookup
+
+An older Pulumi CLI does not ask the registry lookup. Use one of these two ways
+with it. They also work with a new one. Both use the download of step 3, which
+needs the access token, and give the checked file to
+`pulumi plugin install --file`.
+
+### With the opendustpan command
+
+```bash
+opendustpan registry plugin install --server https://dustpan.example.com acme/payments 1.0.0
+```
+
+The command reads the access token from `DUSTPAN_ADMIN_TOKEN`, or from the file
+in `DUSTPAN_ADMIN_TOKEN_FILE`. The token needs only `registry:read` in the
+namespace. The flags come before the plugin:
+
+| Flag | Default | Use |
+| --- | --- | --- |
+| `--server` | `DUSTPAN_SERVER` | The base URL of the server. |
+| `--ca-file` | none | A PEM bundle of CA certificates for the server. |
+| `--os`, `--arch` | the platform of this machine | The platform of the archive, for example `linux` and `amd64`. |
+| `--pulumi` | `pulumi` | The Pulumi CLI to run. |
+
+The command does these steps:
+
+1. It finds the Pulumi CLI. A name without `/` comes from `PATH`. The command
+   refuses a program that `PATH` finds in the current directory or at a
+   relative path, because a project that you downloaded can hold a file named
+   `pulumi`. A value with `/` is your choice: a relative path starts at the
+   current directory.
+2. It downloads the archive, at most 512 MiB, and compares its SHA-256 with the
+   header `X-Dustpan-Archive-SHA256`. When they are different, or the header is
+   missing, it runs nothing and exits with code 1.
+3. It prints the SHA-256 and the full path of the Pulumi CLI, and runs
+   `pulumi plugin install resource payments 1.0.0 --file <archive>`. It exits
+   with the exit code of the Pulumi CLI.
+
+The checksum proves only that the bytes are the bytes that the server sent. The
+command does not check the OpenPGP signature of the release: the server checks
+it when you publish.
+
+The Pulumi CLI gets only these variables, when they have a value:
+
+| Variable | Use |
+| --- | --- |
+| `PATH`, `HOME`, `TMPDIR` | The programs, the home directory and the temporary directory. |
+| `PULUMI_HOME` | The Pulumi CLI installs the plugin in `plugins` in this directory. Without the variable, it installs the plugin in `.pulumi/plugins` in the home directory of your user account, also when `HOME` names another directory. |
+| `PULUMI_SKIP_UPDATE_CHECK` | The command sets it to `true`. |
+
+It does not get the proxy variables such as `HTTPS_PROXY`, because the install of
+a file sends no request through a proxy and the address of a proxy can hold a
+password. The download of the command itself uses them. A proxy address with a
+wrong `%` code, for example in its password, is ignored: the download then
+connects with no proxy. The Pulumi CLI does not get `PULUMI_ACCESS_TOKEN` or a
+variable of OpenDustpan.
+
+When the value of a variable of the table holds an access token of the command,
+the command names the variable and stops before the download. This check does
+not find an encoded token, for example one with `%` codes.
+
+`plugins` in the directory of `PULUMI_HOME` can be a link to another directory.
+
+Limits of the command:
+
+- The Pulumi CLI runs as your user. It can read what your user can read, for
+  example the file in `DUSTPAN_ADMIN_TOKEN_FILE` and the logins in the Pulumi
+  home. On Linux it can also read the environment of the `opendustpan` process.
+  Name only a Pulumi CLI that you trust.
+- Another process of your user can change the archive between the check and the
+  install: on Linux through `/proc`, on macOS through the file in the temporary
+  directory. Another user cannot.
+- The command deletes the archive at the end. When you cancel it, it
+  interrupts the Pulumi CLI, waits at most 10 seconds, kills it if it still
+  runs, and deletes the archive. The kill does not reach the programs that a
+  wrapper script in `--pulumi` started.
+- An interrupted Pulumi CLI can leave a part of the plugin and a `.partial` file
+  in its `plugins` directory. Run the command again to repair the plugin.
+- When the terminal closes or the process is killed, a directory
+  `opendustpan-plugin-*` can stay in the temporary directory. Delete it.
+
+### With curl
+
+```bash
+name=pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz
+curl --fail -H "Authorization: token $TOKEN" -D headers.txt -o "$name" \
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/plugins/$name"
+sum=$(tr -d '\r' < headers.txt | awk 'tolower($1) == "x-dustpan-archive-sha256:" { print $2 }')
+echo "$sum  $name" | sha256sum -c && pulumi plugin install resource payments 1.0.0 --file "$name"
+```
+
+On macOS, use `shasum -a 256 -c` in place of `sha256sum -c`. When the check
+fails, the last command does not run. Delete the file and download it again.
 
 ## What the registry refuses at download
 

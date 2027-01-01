@@ -35,6 +35,8 @@ type leaseRefusal struct {
 func (h *Handler) writeLeaseError(w http.ResponseWriter, r *http.Request, l leaseRefusal, err error) {
 	if errors.Is(err, stack.ErrJobClaimEnded) {
 		h.auditJobClaimEnded(r, l)
+	} else if errors.Is(err, stack.ErrJobWrite) {
+		h.auditJobLeaseRefusal(r, l)
 	}
 
 	h.writeError(r.Context(), w, err)

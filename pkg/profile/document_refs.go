@@ -73,7 +73,7 @@ var (
 // references collects the reads of d and refuses each read that does not
 // name a profile with a literal.
 func (d *Document) references() ([]reference, error) {
-	c := refCollector{out: nil, seen: map[reference]bool{}}
+	c := newRefCollector()
 
 	if err := c.addImports(mapGet(d.root, topImports)); err != nil {
 		return nil, err
@@ -107,6 +107,10 @@ func (d *Document) references() ([]reference, error) {
 type refCollector struct {
 	out  []reference
 	seen map[reference]bool
+}
+
+func newRefCollector() *refCollector {
+	return &refCollector{out: nil, seen: map[reference]bool{}}
 }
 
 func (c *refCollector) add(r reference) {

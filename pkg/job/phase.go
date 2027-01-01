@@ -298,7 +298,8 @@ func (j *Job) ChangeBegan() bool {
 // a deliver phase, a step that the job does not have, a recorded delivery and a direct push
 // that began. The commit of a review request does not count: it is only on the branch of the
 // job, and the cleanup of an ended job handles that branch (NeedsAbandon). The open of the
-// review request counts, because a person can merge it at once.
+// review request counts, because a person can merge it at once. The commit of a direct push
+// that made no commit does not count (NoPush).
 func (j *Job) recordedChange() (string, bool) {
 	if j.Delivery != nil || j.pushUnknown() {
 		return WriteBackStepCommit, true
@@ -309,7 +310,7 @@ func (j *Job) recordedChange() (string, bool) {
 
 		for k := range p.Steps {
 			name := p.Steps[k].Name
-			if p.Kind == PhaseDeliver && j.ownBranchStep(name) {
+			if p.Kind == PhaseDeliver && (j.ownBranchStep(name) || j.NoPush != nil && name == WriteBackStepCommit) {
 				continue
 			}
 
@@ -344,17 +345,60 @@ func (j *Job) afterRelease(ev Event, why string) (Event, string) {
 		return EventDelivered, ""
 	}
 
+	if reason, ok := j.changeReason(); ok {
+		return EventPhaseFailed, reason
+	}
+
+	return ev, why
+}
+
+// changeReason returns the reason of a job that ends with no executor that can tell of its
+// change, and false when no record tells of a change (recordedChange).
+func (j *Job) changeReason() (string, bool) {
 	name, ok := j.recordedChange()
 	if !ok {
-		return ev, why
+		return "", false
 	}
 
 	if unknown := j.deliveryUnknown(); unknown != "" {
-		return EventPhaseFailed, unknown
+		return unknown, true
 	}
 
-	return EventPhaseFailed, fmt.Sprintf("the executor stopped after it began step %q, which can have made a "+
-		"change: read the state of the unit and its repository before you start a new job", name)
+	if j.Delivery != nil && j.Delivery.Delivery == DeliveryReviewRequest {
+		return "canceled after the job recorded its review request. It is not known if the review request is merged. " +
+			"Read the delivery and the cleanup of the job.", true
+	}
+
+	return fmt.Sprintf("the executor stopped after it began step %q, which can have made a "+
+		"change: read the state of the unit and its repository before you start a new job", name), true
+}
+
+// Next returns the state of j after the event ev, with the errors of the function Next. It
+// also reads the records of j. A settled delivery refuses a cancel with ErrDelivered.
+// Otherwise, a cancel of a dispatched job whose earlier claim began a change ends the
+// job failed, because no executor looks for that change any more. A Store calls it in
+// the transaction of the change.
+func (j *Job) Next(ev Event) (State, error) {
+	to, err := Next(j.State, ev)
+	if err != nil {
+		return to, err
+	}
+
+	if j.State != StateDispatched || ev != EventCancel {
+		return to, nil
+	}
+
+	// Defense in depth: the service checks the delivery before the write.
+	// The store must also refuse a cancel of a commit already on the branch.
+	if err := CheckCancel(j); err != nil {
+		return "", err
+	}
+
+	if _, began := j.recordedChange(); began {
+		return StateFailed, nil
+	}
+
+	return to, nil
 }
 
 // failedPhase returns the event and the reason of a phase of j that its executor reports

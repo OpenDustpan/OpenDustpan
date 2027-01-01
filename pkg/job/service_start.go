@@ -24,9 +24,17 @@ import (
 
 // missingPort reports whether cfg lacks a required port.
 func (c *ServiceConfig) missingPort() bool {
-	return c.Store == nil || c.Units == nil || c.Planner == nil || c.Decider == nil || c.Authorizer == nil ||
-		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || c.SourceLimit == nil ||
-		c.FreshAccess == nil || len(c.Executors) == 0
+	for _, missing := range []bool{
+		c.Store == nil, c.Units == nil, c.Planner == nil, c.Decider == nil, c.Authorizer == nil,
+		c.Profiles == nil, c.Gates == nil, c.Fences == nil, c.Denials == nil, c.Log == nil, c.SourceLimit == nil,
+		c.FreshAccess == nil, len(c.Executors) == 0,
+	} {
+		if missing {
+			return true
+		}
+	}
+
+	return false
 }
 
 // indexExecutors returns the executors by kind. It returns ErrInvalid for a
@@ -753,18 +761,18 @@ func (s *service) newJob(a Actor, c *decided) Job {
 			[]Phase,
 			len(c.kinds),
 		),
-		Current:          0,
-		StartedBy:        a.Principal.Subject,
-		StartedByID:      c.starterID,
-		StartedWith:      startCredential(a.Principal),
-		Source:           c.source,
-		Agent:            string(a.Agent),
-		AgentMode:        a.Mode,
-		BreakGlass:       c.bg,
-		Trigger:          copyTrigger(c.req.Trigger),
-		Delivery:         nil,
-		Closed:           nil,
-		Intent:           nil,
+		Current:     0,
+		StartedBy:   a.Principal.Subject,
+		StartedByID: c.starterID,
+		StartedWith: startCredential(a.Principal),
+		Source:      c.source,
+		Agent:       string(a.Agent),
+		AgentMode:   a.Mode,
+		BreakGlass:  c.bg,
+		Trigger:     copyTrigger(c.req.Trigger),
+		Delivery:    nil,
+		Closed:      nil,
+		Intent:      nil, NoPush: nil,
 		Cleanup:          nil,
 		Verification:     VerificationNone,
 		VerificationNote: nil,
@@ -1045,14 +1053,14 @@ func (s *service) persist(
 	}
 
 	entries := []audit.Entry{e}
-	// No approval exists yet, so the policy counts no signature.
-	closedPolicy := gate.ApproverPolicy{Production: true, IsDev: nil}
-	// No approval exists here, so the setting changes nothing. true is the closed choice.
-	open := len(j.Phases) > 0 && GatesStatus(j.Phases[0].Gates, nil, j.StartedBy, closedPolicy, true) == GateOpen
 
 	var dispatch *durable.StartRequest
-	if open {
-		dispatch = dispatchOf(j)
+	if firstGateOpen(j) {
+		var err error
+		dispatch, err = dispatchOf(j)
+		if err != nil {
+			return Job{}, false, err
+		}
 
 		if err := s.checkFreezeGate(ctx, j, fence.Namespace); err != nil {
 			return Job{}, false, s.recordGateRefusal(ctx, fence, e, err)
@@ -1094,6 +1102,14 @@ func (s *service) persist(
 	}
 
 	return Job{}, false, s.recordFrozen(ctx, fence, e, fmt.Errorf("create job: %w", err))
+}
+
+// firstGateOpen reports whether the first phase can start without an approval.
+func firstGateOpen(j *Job) bool {
+	// No approval exists yet, so the policy counts no signature.
+	closedPolicy := gate.ApproverPolicy{Production: true, IsDev: nil}
+	// No approval exists here, so the setting changes nothing. true is the closed choice.
+	return len(j.Phases) > 0 && GatesStatus(j.Phases[0].Gates, nil, j.StartedBy, closedPolicy, true) == GateOpen
 }
 
 // refusedStartReason returns the reason of the audit entry of a start that the
@@ -1312,11 +1328,19 @@ func waitOf(dispatch *durable.StartRequest, err error) WaitReason {
 }
 
 // dispatchOf returns the durable start request of the current phase of j.
-func dispatchOf(j *Job) *durable.StartRequest {
+func dispatchOf(j *Job) (*durable.StartRequest, error) {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return nil, fmt.Errorf("%w: no phase to dispatch", ErrInvalid)
+	}
+	version, err := j.Spec.AssignmentVersion(j.Phases[j.Current].Kind)
+	if err != nil {
+		return nil, err
+	}
+
 	kind := RunnerKind(j.Spec.Pool)
 	if j.Spec.Executor == ExecutorWriteBack {
 		kind = KindWriteBack
 	}
 
-	return &durable.StartRequest{Key: PhaseKey(j.ID, j.Current), Kind: kind, Version: PhaseVersion, Input: nil}
+	return &durable.StartRequest{Key: PhaseKey(j.ID, j.Current), Kind: kind, Version: version, Input: nil}, nil
 }

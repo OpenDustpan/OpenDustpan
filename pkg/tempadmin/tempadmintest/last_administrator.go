@@ -151,7 +151,7 @@ func mustProvider(t *testing.T, s Store) {
 		CASServerURL: "", CASSubjectAttribute: "",
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "",
 		HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
-		Version: 1, AutoCreate: true, Enabled: true,
+		Version: 1, AutoCreate: true, Enabled: true, Directory: nil,
 	}
 
 	allowReach := func(context.Context, principal.GroupReads, []string, []string) error { return nil }

@@ -96,9 +96,10 @@ func selfServiceBlocked(t *testing.T, env *e2e.Env, name, reason string) {
 	t.Skip(reason)
 }
 
-// pgDraft is the draft of the Blueprint pg that Priya publishes.
-// It names the collection with the ID that takes the place of the verb.
-const pgDraft = `{
+// pgDraft returns the draft of the Blueprint pg that Priya publishes, with the
+// collection collectionID.
+func pgDraft(collectionID string) string {
+	return fmt.Sprintf(`{
 	"schemaVersion": 1, "name": "pg", "title": "PostgreSQL", "tool": "opentofu", "collectionID": %q,
 	"program": {"module": {"source": "registry.example.com/platform/database/aws", "version": "1.2.3"}},
 	"unitName": "'databases-' + request.name",
@@ -108,7 +109,8 @@ const pgDraft = `{
 			{"rule": "value <= 10", "message": "Give at most 10."}]}
 	],
 	"delivery": {"homes": ["opendustpan"], "default": "opendustpan"}
-}`
+}`, collectionID)
+}
 
 // pgBase is the route prefix of the Blueprint pg in the e2e namespace.
 const pgBase = blueprintListPath + "/pg"
@@ -148,7 +150,7 @@ func publishPGV1(t *testing.T, env *e2e.Env) {
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
 		UserAgent: blueprintAgent,
 		Name:      "write a draft of pg with a collection that does not exist",
-		Method:    http.MethodPut, Path: pgBase + "/draft", Body: fmt.Sprintf(pgDraft, noCollection),
+		Method:    http.MethodPut, Path: pgBase + "/draft", Body: pgDraft(noCollection),
 		Want: http.StatusOK, Scheme: "token", Check: blueprintAnswer(`"version":1`),
 	}, map[string]string{"If-Match": `"0"`, "Content-Type": "application/json"})
 
@@ -163,7 +165,7 @@ func publishPGV1(t *testing.T, env *e2e.Env) {
 	env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
 		UserAgent: blueprintAgent,
 		Name:      "write the draft of pg",
-		Method:    http.MethodPut, Path: pgBase + "/draft", Body: fmt.Sprintf(pgDraft, databases),
+		Method:    http.MethodPut, Path: pgBase + "/draft", Body: pgDraft(databases),
 		Want: http.StatusOK, Scheme: "token", Check: blueprintAnswer(`"version":2`),
 	}, map[string]string{"If-Match": `"1"`, "Content-Type": "application/json"})
 

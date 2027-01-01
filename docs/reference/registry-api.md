@@ -337,4 +337,11 @@ provider registry protocol.
 | Trusted keys for one namespace | 16 |
 | One key | 1 MiB |
 | Validity of a signed file address | 300 seconds, and 60 more seconds for the difference between the clocks of two servers |
-| Age of a staged file that no publish moved | 24 hours |
+| Age after which the server removes a staged file, or a stored file that no release names | 24 hours |
+
+The member `unusedFileAge` of `GET /limits` gives this age in seconds. No
+setting changes it. A sweep removes the files one time each hour, and writes one
+audit entry with the action `registry:sweep-delete` for each file. Publish a
+staged file within 24 hours, or upload it again. The page
+[Write attempts](write-attempts.md#the-sweeps) gives the rules of the sweep and
+tells how to find why a file stays.

@@ -48,6 +48,21 @@ func (a sourceChecks) Authorize(
 	return err
 }
 
+// Probe gives the answer of Authorize for a part of an answer that the caller
+// did not ask for, and keeps no refusal.
+func (a sourceChecks) Probe(
+	ctx context.Context,
+	p identity.Principal,
+	action identity.Action,
+	obj identity.Object,
+) error {
+	err := a.recordingAuthorizer.Probe(ctx, p, action, obj)
+	if a.fail && action == identity.ActionUnitRead && obj.String() == "pulumi:acme/app" {
+		return errDatabaseDown
+	}
+	return err
+}
+
 type detailCase struct {
 	name, path, deny                   string
 	source                             graph.Unit

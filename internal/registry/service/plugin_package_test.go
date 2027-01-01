@@ -941,10 +941,16 @@ func (s otherAddressStore) List(ctx context.Context, addr registry.Address) ([]r
 	return releases, err
 }
 
-// TestResolvePluginPackage_AnotherAddress proves that the service signs no URL
-// for a release at an address that the request does not name.
-func TestResolvePluginPackage_AnotherAddress(t *testing.T) {
-	t.Parallel()
+// serviceOverOtherAddresses returns a service over the stores of e whose lists
+// answer releases at another address.
+func serviceOverOtherAddresses(t *testing.T, e packageEnv) *service.Service {
+	t.Helper()
+	return packageServiceWith(t, e, func(cfg *service.Config) { cfg.Store = otherAddressStore{e.store} })
+}
+
+// packageServiceWith changes the ports of the service over the records of e.
+func packageServiceWith(t *testing.T, e packageEnv, change func(*service.Config)) *service.Service {
+	t.Helper()
 
 	dir, err := blobfs.Open(t.TempDir())
 	if err != nil {
@@ -958,18 +964,29 @@ func TestResolvePluginPackage_AnotherAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	e := newPackageEnv(t, map[string]registry.State{"1.0.0": registry.Published})
 	cfg := configAudit(e.store, dir, e.ns, fixtureNow(),
 		auditSinks{aud: e.aud, logger: slog.New(slog.DiscardHandler), onFail: func() {}})
-	cfg.Store, cfg.PluginURLs = otherAddressStore{e.store}, signer
-	cfg.Principals = principalStub{}
+	cfg.PluginURLs = signer
+	cfg.Principals = e.people
+	change(&cfg)
 
-	e.svc, err = service.New(cfg)
+	svc, err := service.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err = e.resolve(t, "1.0.0"); !errors.Is(err, registry.ErrNotFound) {
+	return svc
+}
+
+// TestResolvePluginPackage_AnotherAddress proves that the service signs no URL
+// for a release at an address that the request does not name.
+func TestResolvePluginPackage_AnotherAddress(t *testing.T) {
+	t.Parallel()
+
+	e := newPackageEnv(t, map[string]registry.State{"1.0.0": registry.Published})
+	e.svc = serviceOverOtherAddresses(t, e)
+
+	if _, err := e.resolve(t, "1.0.0"); !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("resolve of a release at another address = %v, want ErrNotFound", err)
 	}
 

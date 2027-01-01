@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 const (
@@ -137,19 +138,35 @@ func base(at time.Time, object string) audit.Entry {
 // actor returns the caller id in the session session. The helper stands for
 // a caller who completed a fresh step, so Fresh is true. It has no principal
 // record and no sign-in time: the steps of the own passkeys read neither.
-func actor(id, session string) mfasvc.Actor {
+func actor(id, sessionID string) mfasvc.Actor {
 	return mfasvc.Actor{
-		Entry: base(time.Now(), "x"), PrincipalID: id, SessionID: session, Caller: nil,
-		SignedInAt: time.Time{}, Fresh: true,
+		Entry: base(time.Now(), "x"), PrincipalID: id, SessionID: sessionID, Caller: nil,
+		SignedInAt: time.Time{}, Fresh: true, Generation: 1,
 	}
+}
+
+// actorNow returns the actor of the person id in a session that started now,
+// with the current session generation of the person.
+func (f *fixture) actorNow(t *testing.T, id string) mfasvc.Actor {
+	t.Helper()
+
+	st, err := f.store.PrincipalState(t.Context(), id)
+	if err != nil {
+		t.Fatalf("session generation of %s: %v", id, err)
+	}
+
+	a := actor(id, "ses-"+id)
+	a.Generation = st.Generation
+
+	return a
 }
 
 // adminActor returns the actor of a change of a break-glass account: the
 // caller id in the session session, signed in at the start of the clock of
 // the fixture. The caller is an administrator, so the checks of the action
 // and of the reach of a rotation pass; the fresh check reads the sign-in time.
-func adminActor(id, session string) *mfasvc.Actor {
-	a := actor(id, session)
+func adminActor(id, sessionID string) *mfasvc.Actor {
+	a := actor(id, sessionID)
 	a.Caller = &identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 		Subject: id, DisplayName: id, Admin: true, TokenID: "", TokenExpiresAt: time.Time{},
@@ -164,8 +181,13 @@ func adminActor(id, session string) *mfasvc.Actor {
 func anonymous() mfasvc.Actor {
 	return mfasvc.Actor{
 		Entry: base(time.Now(), "x"), PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{},
-		Fresh: true,
+		Fresh: true, Generation: 0,
 	}
+}
+
+// newKey returns the end of a ceremony with no enrollment code.
+func newKey(name string, response []byte) mfasvc.NewPasskey {
+	return mfasvc.NewPasskey{Name: name, EnrollmentCode: "", Response: response}
 }
 
 // personOf returns the WebAuthn person of id.
@@ -178,7 +200,7 @@ func personOf(id string) mfa.Person {
 func (f *fixture) register(t *testing.T, id, name string) (*webauthntest.Credential, mfa.Passkey) {
 	t.Helper()
 
-	a := actor(id, "ses-"+id)
+	a := f.actorNow(t, id)
 
 	options, err := f.svc.BeginRegistration(t.Context(), a, personOf(id))
 	if err != nil {
@@ -200,7 +222,7 @@ func (f *fixture) register(t *testing.T, id, name string) (*webauthntest.Credent
 		t.Fatalf("register: %v", err)
 	}
 
-	key, err := f.svc.FinishRegistration(t.Context(), a, personOf(id), name, response)
+	key, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(id), newKey(name, response))
 	if err != nil {
 		t.Fatalf("finish registration: %v", err)
 	}
@@ -571,11 +593,11 @@ func TestReplayedRegistration(t *testing.T) {
 	a := actor(alice, "ses-alice")
 	response := f.beginRegister(t)
 
-	if _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), "first", response); err != nil {
+	if _, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), newKey("first", response)); err != nil {
 		t.Fatalf("first finish: %v", err)
 	}
 
-	_, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), "second", response)
+	_, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), newKey("second", response))
 	f.wantRefusal(t, "replayed registration", err, mfa.ErrNotFound, mfasvc.ActionAddRefused)
 
 	keys, err := f.svc.Passkeys(t.Context(), a)
@@ -677,10 +699,20 @@ func ownRegistrationFinish(t *testing.T, f *fixture, _, _ *webauthntest.Credenti
 
 	response := f.beginRegister(t)
 
-	_, err := f.svc.FinishRegistration(t.Context(), actor(alice, "ses-other"), personOf(alice), "key", response)
+	_, _, err := f.svc.FinishRegistration(
+		t.Context(),
+		actor(alice, "ses-other"),
+		personOf(alice),
+		newKey("key", response),
+	)
 	f.wantRefusal(t, "finish in another session", err, mfa.ErrWrongPerson, mfasvc.ActionAddRefused)
 
-	_, err = f.svc.FinishRegistration(t.Context(), actor(alice, "ses-alice"), personOf(alice), "key", response)
+	_, _, err = f.svc.FinishRegistration(
+		t.Context(),
+		actor(alice, "ses-alice"),
+		personOf(alice),
+		newKey("key", response),
+	)
 	f.wantRefusal(t, "finish after the refusal", err, mfa.ErrNotFound, mfasvc.ActionAddRefused)
 }
 
@@ -742,7 +774,7 @@ func ownRemoval(t *testing.T, f *fixture, _, _ *webauthntest.Credential) {
 		t.Fatalf("passkeys of bob = %d, %v", len(keys), err)
 	}
 
-	err = f.svc.RemovePasskey(t.Context(), actor(alice, "ses-alice"), keys[0].ID)
+	_, err = f.svc.RemovePasskey(t.Context(), f.actorNow(t, alice), keys[0].ID)
 	f.wantRefusal(t, "remove a passkey of bob", err, mfa.ErrNotFound, mfasvc.ActionRemoveRefused)
 }
 
@@ -767,7 +799,7 @@ func TestBoundaryRefusesBadInput(t *testing.T) {
 	a := actor(alice, "ses-alice")
 
 	for _, name := range []string{"", "my key", "key\r\nforged: yes", strings.Repeat("k", 101), "-key", "ключ"} {
-		_, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), name, []byte("{}"))
+		_, _, err := f.svc.FinishRegistration(t.Context(), a, personOf(alice), newKey(name, []byte("{}")))
 		f.wantRefusal(t, "name "+strconv.Quote(name), err, mfa.ErrInvalid, mfasvc.ActionAddRefused)
 	}
 
@@ -780,7 +812,7 @@ func TestBoundaryRefusesBadInput(t *testing.T) {
 	}
 
 	for _, id := range []string{"", "pky-1\r\nX", "../pky-1", strings.Repeat("p", 200)} {
-		err := f.svc.RemovePasskey(t.Context(), a, id)
+		_, err := f.svc.RemovePasskey(t.Context(), a, id)
 		f.wantRefusal(t, "remove "+strconv.Quote(id), err, mfa.ErrNotFound, mfasvc.ActionRemoveRefused)
 	}
 
@@ -832,9 +864,9 @@ func TestRemovePasskey(t *testing.T) {
 
 	f := newFixture(t)
 	_, key := f.register(t, alice, "laptop")
-	a := actor(alice, "ses-alice")
+	a := f.actorNow(t, alice)
 
-	if err := f.svc.RemovePasskey(t.Context(), a, key.ID); err != nil {
+	if _, err := f.svc.RemovePasskey(t.Context(), a, key.ID); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 
@@ -843,9 +875,15 @@ func TestRemovePasskey(t *testing.T) {
 	}
 
 	noCaller := mfasvc.Actor{
-		Entry: a.Entry, PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{}, Fresh: false,
+		Entry:       a.Entry,
+		PrincipalID: "",
+		SessionID:   "",
+		Caller:      nil,
+		SignedInAt:  time.Time{},
+		Fresh:       false,
+		Generation:  0,
 	}
-	err := f.svc.RemovePasskey(t.Context(), noCaller, key.ID)
+	_, err := f.svc.RemovePasskey(t.Context(), noCaller, key.ID)
 	f.wantRefusal(t, "remove with no caller", err, mfa.ErrWrongPerson, mfasvc.ActionRemoveRefused)
 }
 
@@ -872,8 +910,8 @@ type lastAdministratorStore struct {
 	mfa.PasskeyStore
 }
 
-func (lastAdministratorStore) RemovePasskey(context.Context, string, string, audit.Entry) error {
-	return access.ErrLastSiteAdministrator
+func (lastAdministratorStore) RemovePasskey(context.Context, string, string, uint64, audit.Entry) (uint64, error) {
+	return 0, access.ErrLastSiteAdministrator
 }
 
 // TestRemovePasskeyOfTheLastAdministrator checks that the denied entry of the
@@ -898,7 +936,7 @@ func TestRemovePasskeyOfTheLastAdministrator(t *testing.T) {
 		t.Fatalf("service: %v", err)
 	}
 
-	err = svc.RemovePasskey(t.Context(), actor(alice, "ses-alice"), "pky-1")
+	_, err = svc.RemovePasskey(t.Context(), actor(alice, "ses-alice"), "pky-1")
 	f.wantRefusal(t, "remove", err, access.ErrLastSiteAdministrator, mfasvc.ActionRemoveRefused)
 
 	entries := f.entries(t, mfasvc.ActionRemoveRefused)
@@ -986,5 +1024,69 @@ func TestFailsClosed(t *testing.T) {
 	_, err = quiet.BeginRegistration(t.Context(), actor(alice, "ses-alice"), personOf(bob))
 	if !errors.Is(err, mfa.ErrWrongPerson) || !errors.Is(err, errAppend) {
 		t.Fatalf("refusal with no audit log: err = %v, want ErrWrongPerson joined with the append error", err)
+	}
+}
+
+// TestPasskeyChangesNeedTheGeneration proves that a caller whose sign-in ended,
+// or who names no session generation, adds and removes no passkey. Each refusal
+// writes one denial entry.
+
+// registerWithGeneration proves that an add and a remove of a passkey with
+// generation fail with ErrGenerationChanged.
+func registerWithGeneration(t *testing.T, f *fixture, name string, generation uint64, keyID string) {
+	t.Helper()
+
+	a := f.actorNow(t, alice)
+	a.Generation = generation
+
+	options, err := f.svc.BeginRegistration(t.Context(), a, personOf(alice))
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	c, err := webauthntest.ChallengeOf(options)
+	if err != nil {
+		t.Fatalf("challenge: %v", err)
+	}
+
+	cred, err := webauthntest.NewCredential([]byte(alice), true)
+	if err != nil {
+		t.Fatalf("credential: %v", err)
+	}
+
+	response, err := f.auth.Register(cred, webauthntest.For(c))
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	_, _, err = f.svc.FinishRegistration(t.Context(), a, personOf(alice), newKey("second", response))
+	if !errors.Is(err, session.ErrGenerationChanged) {
+		t.Errorf("add with %s: err = %v, want ErrGenerationChanged", name, err)
+	}
+
+	if _, err = f.svc.RemovePasskey(t.Context(), a, keyID); !errors.Is(err, session.ErrGenerationChanged) {
+		t.Errorf("remove with %s: err = %v, want ErrGenerationChanged", name, err)
+	}
+}
+
+func TestPasskeyChangesNeedTheGeneration(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	_, key := f.register(t, alice, "laptop")
+
+	for name, generation := range map[string]uint64{"no generation": 0, "an ended sign-in": 1} {
+		registerWithGeneration(t, f, name, generation, key.ID)
+	}
+
+	for _, action := range []string{mfasvc.ActionAddRefused, mfasvc.ActionRemoveRefused} {
+		if got := len(f.entries(t, action)); got != 2 {
+			t.Errorf("entries of %s = %d, want 2", action, got)
+		}
+	}
+
+	keys, err := f.svc.Passkeys(t.Context(), actor(alice, "ses-alice"))
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("passkeys = %d, %v; want 1", len(keys), err)
 	}
 }

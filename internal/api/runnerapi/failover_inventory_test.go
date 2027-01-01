@@ -60,8 +60,8 @@ func runnerFailoverInventory(t *testing.T, b backend) {
 	t.Helper()
 	log := newTestAudit()
 	// The store compares the time of each proof with its own clock, so the clock
-	// of the test starts at the time of the machine.
-	clock := &fakeClock{mu: sync.Mutex{}, at: fresh(t).at.UTC().Truncate(time.Millisecond)}
+	// of the test starts 5 minutes ahead. It stands still while the store goes on.
+	clock := &fakeClock{mu: sync.Mutex{}, at: fresh(t).at.Add(5 * time.Minute).UTC().Truncate(time.Millisecond)}
 	e := newEnvServing(t, b.open, func(s stores, o *serveOptions) {
 		o.now = clock.Now
 		o.claimer = job.NewClaimer(

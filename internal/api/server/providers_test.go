@@ -96,7 +96,7 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 
 		return apiserver.SignInProvider{
 			Method: method, Header: nil, ID: id, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
-			AutoCreate: p.AutoCreate, Stored: true,
+			AutoCreate: p.AutoCreate, Stored: p.Used(),
 		}, casErr == nil, casErr
 	}
 
@@ -105,7 +105,7 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 
 		return apiserver.SignInProvider{
 			Method: nil, Header: method, ID: id, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
-			AutoCreate: p.AutoCreate, Stored: true,
+			AutoCreate: p.AutoCreate, Stored: p.Used(),
 		}, headerErr == nil, headerErr
 	}
 
@@ -147,7 +147,7 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 		ClientID:    "",
 		Scopes:      nil,
 		AutoCreate:  p.AutoCreate,
-		Stored:      true,
+		Stored:      p.Used(),
 	}, true, nil
 }
 
@@ -301,7 +301,9 @@ func newProviderEnvLockout(
 			}
 
 			admin, err = session.NewProviderAdmin(session.ProviderAdminConfig{
-				Store: configs, Secrets: secrets, Now: clock.Now, Static: static,
+				// The settings of a directory have their own tests in pkg/dustpan.
+				Directory: func(context.Context, session.ProviderConfig) error { return nil },
+				Store:     configs, Secrets: secrets, Now: clock.Now, Static: static,
 				// A lockout env takes the providers of the configuration out of
 				// the sign-in, so its rule has none.
 				Guard: signinpath.New(lockout == nil, nil), Logger: slog.New(slog.DiscardHandler),

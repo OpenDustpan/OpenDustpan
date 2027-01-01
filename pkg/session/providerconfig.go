@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/directoryconf"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -108,7 +110,9 @@ func SubjectPrefix(id string) string {
 // the preset HeaderPresetAWSALB, HeaderSignerARN takes the place of the
 // audience, and HeaderClientID is optional. The Header fields are empty in each
 // other mode.
+// A provider in ModeLDAP has only Directory and no client or scopes.
 type ProviderConfig struct {
+	Directory            json.RawMessage
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 	ID                   string
@@ -129,19 +133,20 @@ type ProviderConfig struct {
 	HeaderSignerARN      string
 	HeaderClientID       string
 	HeaderTrustedProxies []netip.Prefix
-	// Unreadable names the lists of a stored provider that the store cannot
-	// decode, from SettingScopes and SettingTrustedProxies. Such a list is empty
-	// here. No store keeps this field. Validate refuses the provider, so it signs
-	// nobody in, until a change sets each of these lists.
+	// Unreadable names the settings of a stored provider that the store cannot
+	// decode, from SettingScopes, SettingDirectory and SettingTrustedProxies.
+	// An unreadable list or directory is empty here. No store keeps this field.
+	// Validate refuses the provider until a change sets each unreadable setting.
 	Unreadable []string
 	Version    int64
 	AutoCreate bool
 	Enabled    bool
 }
 
-// Names of the lists in ProviderConfig.Unreadable. They are the names in the API.
+// Names of the settings in ProviderConfig.Unreadable. They are the names in the API.
 const (
 	SettingScopes         = "scopes"
+	SettingDirectory      = "ldap"
 	SettingTrustedProxies = "header.trustedProxies"
 )
 
@@ -156,14 +161,22 @@ func (p ProviderConfig) CanSignIn() bool {
 // Binding returns what identifies the people of p, for BindProviders.
 func (p ProviderConfig) Binding() Provider {
 	out := Provider{
-		ID:                  p.ID,
-		Issuer:              "",
-		UserinfoURL:         "",
-		DirectoryURL:        "",
+		ID:           p.ID,
+		Issuer:       "",
+		UserinfoURL:  "",
+		DirectoryURL: "", DirectorySubject: "",
 		CASServerURL:        "",
 		CASSubjectAttribute: "",
 		HeaderIssuer:        "",
 		HeaderKeySource:     "",
+	}
+
+	if p.Mode == ModeLDAP && p.Directory != nil {
+		if s, err := directoryconf.Parse(p.Directory); err == nil {
+			out.DirectoryURL, out.DirectorySubject = s.URL, s.Subject
+		}
+
+		return out
 	}
 
 	if p.Mode == ModeOAuth {
@@ -197,7 +210,33 @@ func (p ProviderConfig) NeedsReach(old ProviderConfig) bool {
 		return true
 	}
 
-	return !reflect.DeepEqual(p.guarded(), old.guarded())
+	changed, before := p, old
+
+	// Compare valid LDAP settings by the fields that affect sign-in. Keep the
+	// raw comparison for unreadable settings so that repairs still need reach.
+	if changed.Mode == ModeLDAP && before.Mode == ModeLDAP {
+		oldSettings, oldErr := directoryconf.Parse(before.Directory)
+		newSettings, err := directoryconf.Parse(changed.Directory)
+		if oldErr == nil && err == nil && oldSettings.SameTrust(newSettings) {
+			changed.Directory, before.Directory = nil, nil
+		}
+	}
+
+	return !reflect.DeepEqual(changed.guarded(), before.guarded())
+}
+
+// SettingsRefused reports whether p is an LDAP provider whose settings this
+// version of the server cannot read, for example a row of another version or of a
+// restored backup. Such a provider signs nobody in, and is no sign-in path. A
+// disable and a delete of it work.
+func (p ProviderConfig) SettingsRefused() bool {
+	if p.Mode != ModeLDAP {
+		return false
+	}
+
+	_, err := directoryconf.Parse(p.Directory)
+
+	return err != nil
 }
 
 // Validate returns ErrInvalidProvider for a provider that a store must
@@ -244,6 +283,11 @@ func (p ProviderConfig) guarded() ProviderConfig {
 
 	if len(p.HeaderTrustedProxies) == 0 {
 		p.HeaderTrustedProxies = nil
+	}
+
+	// A mode with no client has no secret.
+	if len(p.SealedSecret) == 0 {
+		p.SealedSecret = nil
 	}
 
 	return p
@@ -337,6 +381,14 @@ func (p ProviderConfig) validateMode() error {
 		return err
 	}
 
+	if p.Mode != ModeLDAP && p.Directory != nil {
+		return fmt.Errorf(
+			"%w: only a provider in the mode %q has the settings of a directory",
+			ErrInvalidProvider,
+			ModeLDAP,
+		)
+	}
+
 	switch p.Mode {
 	case ModeOIDC:
 		return p.validateOIDCMode()
@@ -350,14 +402,47 @@ func (p ProviderConfig) validateMode() error {
 		return p.validateCASMode()
 	case ModeHeader:
 		return p.validateHeaderMode()
-	case ModeSAML, ModeLDAP:
+	case ModeLDAP:
+		return p.validateDirectory()
+	case ModeSAML:
 		// Fail closed: the mode has no settings and no method yet, so a
 		// stored provider of the mode could sign no person in.
-		return fmt.Errorf("%w: the mode %q has no sign-in method in this version; the mode must be %q, %q, %q or %q",
-			ErrInvalidProvider, p.Mode, ModeOIDC, ModeOAuth, ModeCAS, ModeHeader)
+		return fmt.Errorf(
+			"%w: the mode %q has no sign-in method in this version; the mode must be %q, %q, %q, %q or %q",
+			ErrInvalidProvider,
+			p.Mode,
+			ModeOIDC,
+			ModeOAuth,
+			ModeCAS,
+			ModeHeader,
+			ModeLDAP,
+		)
 	default:
-		return fmt.Errorf("%w: the mode must be %q, %q, %q or %q", ErrInvalidProvider, ModeOIDC, ModeOAuth,
-			ModeCAS, ModeHeader)
+		return fmt.Errorf("%w: the mode must be %q, %q, %q, %q or %q", ErrInvalidProvider, ModeOIDC, ModeOAuth,
+			ModeCAS, ModeHeader, ModeLDAP)
+	}
+}
+
+// validateDirectory checks a provider in ModeLDAP. It has the settings of its
+// directory and nothing of another mode.
+func (p ProviderConfig) validateDirectory() error {
+	switch {
+	case p.Directory == nil:
+		return fmt.Errorf(
+			"%w: a provider in the mode %q needs the settings of its directory",
+			ErrInvalidProvider,
+			ModeLDAP,
+		)
+	case p.Issuer != "" || !p.OAuth.isZero() || p.ClientID != "" || len(p.SealedSecret) != 0 || len(p.Scopes) != 0:
+		return fmt.Errorf("%w: a provider in the mode %q has no issuer, endpoint, client, secret or scope",
+			ErrInvalidProvider, ModeLDAP)
+	default:
+		s, err := directoryconf.Parse(p.Directory)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidProvider, err)
+		}
+
+		return validateDirectorySettings(s)
 	}
 }
 
@@ -690,6 +775,9 @@ type ProviderConfigStore interface {
 	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
 	// It returns access.ErrLastSiteAdministrator, with no change, when no site
 	// administrator could sign in after the update.
+	// It also returns an error that matches localuser.ErrNoSignInPath when the
+	// update takes the last provider that can sign a person in (CanSignIn) while
+	// an enabled one with damage stays and the configuration has no provider.
 	// When p.NeedsReach is true for the stored provider, the same transaction
 	// runs reach before the write, as CreateProviderConfig does.
 	UpdateProviderConfig(
@@ -707,32 +795,50 @@ type ProviderConfigStore interface {
 	// returns ErrProviderNotFound for an unknown ID and ErrProviderChanged for
 	// another stored version. The same transaction applies guard after the
 	// write and returns its refusal, with no change; a nil guard applies the
-	// strictest rule of the store. It returns access.ErrLastSiteAdministrator,
+	// strictest rule of the store. It also returns an error that matches
+	// localuser.ErrNoSignInPath, with no change, when the disable takes the last
+	// provider that can sign a person in while an enabled one with damage stays,
+	// as UpdateProviderConfig does. It returns access.ErrLastSiteAdministrator,
 	// with no change, when no site administrator could sign in after the
-	// disable, unless e.Subject is a temporary administrator that did not end
-	// at e.At and e.TokenID is a live access token of the same person. Then the
-	// disable passes, the entry gets the reason ReasonNoAdministratorLeft, and
-	// the method returns true. In each other case it returns false.
+	// disable. The last two rules let the disable pass when e.Subject is a
+	// temporary administrator that did not end at e.At and e.TokenID is a live
+	// access token of the same person. When no site administrator can sign in
+	// then, the entry gets the reason ReasonNoAdministratorLeft and the method
+	// returns true. In each other case it returns false.
 	DisableProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry, guard setting.Guard) (bool, error)
 	// DeleteProviderConfig deletes the provider id. It returns
 	// ErrProviderNotFound for an unknown ID, and ErrProviderInUse while a
 	// principal, also a deleted one, has a subject that starts with
 	// SubjectPrefix(id). The same transaction applies path after the delete
 	// and returns localuser.ErrNoSignInPath or
-	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
+	// localuser.ErrSignInPathUnavailable, with no change, when path refuses. It
+	// refuses a delete that leaves only damaged providers enabled as
+	// UpdateProviderConfig does.
 	DeleteProviderConfig(ctx context.Context, id string, e audit.Entry, guard setting.Guard) error
 }
 
 // ProviderSessionStore creates the sessions of the stored providers.
 type ProviderSessionStore interface {
+	// CheckStoredProvider compares used, the provider that a sign-in read, with
+	// the stored provider and its record of now. It returns ErrProviderNotFound
+	// when the provider is gone, and else the errors of ProviderConfig.CheckCurrent. A
+	// sign-in calls it before it reaches a person. It works in maintenance mode.
+	CheckStoredProvider(ctx context.Context, used *ProviderConfig) error
 	// CreateProviderSession is Store.CreateSession for a session of the
-	// stored provider s.Provider. In the same transaction, before the
-	// insert, it reads the provider with a shared lock, so a disable that
-	// commits first refuses the session, and a disable that commits later
-	// ends it. It returns ErrProviderNotFound when the provider is gone and
-	// ErrProviderDisabled when it is disabled, and then changes nothing.
-	// Else it returns the errors of Store.CreateSession.
-	CreateProviderSession(ctx context.Context, s Session, d Digest, e audit.Entry) (Session, error)
+	// stored provider s.Provider, which the sign-in read as used. In the same
+	// transaction, before the insert, it does CheckStoredProvider with a shared
+	// lock on the provider. So a disable, a change or a rebind that commits first
+	// refuses the session, and a disable or a rebind that commits later ends it. It
+	// returns the errors of CheckStoredProvider, and ErrInvalidProvider when used is
+	// another provider than s.Provider, and then changes nothing. Else it returns
+	// the errors of Store.CreateSession.
+	CreateProviderSession(
+		ctx context.Context,
+		s Session,
+		used *ProviderConfig,
+		d Digest,
+		e audit.Entry,
+	) (Session, error)
 }
 
 // ReasonNoAdministratorLeft is the reason of the audit entry of a disable after

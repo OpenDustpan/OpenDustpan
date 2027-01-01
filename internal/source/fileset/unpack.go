@@ -17,6 +17,23 @@ const (
 	privateMode = 0o600
 )
 
+// CheckTar reads all of r and returns ErrCorrupt when it is not the tar file of s, or the
+// error of r. Unpack makes the same check, but only after it wrote the files.
+func (s *Set) CheckTar(r io.Reader) error {
+	h := sha256.New()
+
+	n, err := io.Copy(h, io.LimitReader(r, s.tar.Size+1))
+	if err != nil {
+		return fmt.Errorf("read the tar file: %w", err)
+	}
+
+	if n != s.tar.Size || hex.EncodeToString(h.Sum(nil)) != s.tar.SHA256 {
+		return fmt.Errorf("%w: the tar file does not match the manifest", ErrCorrupt)
+	}
+
+	return nil
+}
+
 // Unpack reads the tar file of s from r and writes its files to the empty
 // directory root. It parses no header: it makes each header from the manifest
 // and compares the bytes. It writes the links last, so no file goes through a

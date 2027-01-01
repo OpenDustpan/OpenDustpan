@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/handoffaudit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -430,39 +431,30 @@ func (h *Handler) handoffRefusalEntry(
 	return e
 }
 
-// recordHandoffReplacement writes the entry of a new handoff token tok that
-// replaced an earlier token of its claim: the runner, the claim, and the state
-// and the expiry of the earlier token. The replacement comes first. When the
-// append fails, the error is logged and returned, the answer holds no token,
-// and the earlier token stays void. The entry never holds a token or its hash.
-// The append uses a context that the end of the request does not stop.
-func (h *Handler) recordHandoffReplacement(
-	r *http.Request, rn *runner.Runner, tok *runner.HandoffToken, old runner.HandoffReplacement,
-) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), handoffAuditTimeout)
-	defer cancel()
+// handoffIssueFailed counts only a failed replacement entry as an audit fault.
+// The transaction can fail even after the store has appended the entry.
+func (h *Handler) handoffIssueFailed(ctx context.Context, r *http.Request, err error, rn *runner.Runner) {
+	if !errors.Is(err, handoffaudit.ErrReplacement) {
+		h.recordHandoffClaimRefusal(ctx, r, err, rn)
 
-	err := h.appendHandoffReplacement(ctx, r, rn, tok, old)
-	if err != nil {
-		faultlog.LogFault(ctx, h.logger, "audit append failed for a replaced handoff token, and the replacement stays",
-			faultlog.Cause(err), "runnerapi.handoff-replaced")
-
-		if h.onAuditErr != nil {
-			h.onAuditErr()
-		}
+		return
 	}
 
-	return err
+	faultlog.LogFault(ctx, h.logger, "audit append failed for a replaced handoff token", faultlog.Cause(err),
+		"runnerapi.handoff-replaced")
+
+	if h.onAuditErr != nil {
+		h.onAuditErr()
+	}
 }
 
-func (h *Handler) appendHandoffReplacement(
-	ctx context.Context, r *http.Request, rn *runner.Runner, tok *runner.HandoffToken, old runner.HandoffReplacement,
-) error {
-	fence, err := h.fenceOf(r.WithContext(ctx), rn.Namespace)
-	if err != nil {
-		return err
-	}
-
+// handoffReplacementEntry returns the entry of the new handoff token tok of the
+// runner rn that replaced the token old of its claim: the runner, the claim,
+// and the state and the expiry of the earlier token. The store appends it in the
+// transaction of the replacement. The entry never holds a token or its hash.
+func (h *Handler) handoffReplacementEntry(
+	r *http.Request, rn *runner.Runner, tok *runner.HandoffToken, old runner.HandoffReplacement,
+) audit.Entry {
 	e := h.entry(r, rn.Namespace, rn.ID, runner.AuditRules()[runner.EventHandoffReplaced], tok.IssuedAt)
 	e.Outcome = audit.OutcomeSuccess
 	e.Changes = []audit.Change{
@@ -473,9 +465,5 @@ func (h *Handler) appendHandoffReplacement(
 		auditChange("replacedExpiresAt", old.ExpiresAt.UTC().Format(time.RFC3339)),
 	}
 
-	if _, err = h.audit.Append(ctx, fence, e); err != nil {
-		return fmt.Errorf("append entry of a replaced handoff token: %w", err)
-	}
-
-	return nil
+	return e
 }

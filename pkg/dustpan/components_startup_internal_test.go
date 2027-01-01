@@ -88,10 +88,10 @@ func TestWorkerOnlyStartBindsNoSignInProviders(t *testing.T) {
 				binds: newProviderBinds(),
 				providers: []session.Provider{
 					{
-						ID:                  "corp",
-						Issuer:              "",
-						UserinfoURL:         "",
-						DirectoryURL:        "",
+						ID:           "corp",
+						Issuer:       "",
+						UserinfoURL:  "",
+						DirectoryURL: "", DirectorySubject: "",
 						CASServerURL:        "",
 						CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 					},
@@ -118,7 +118,7 @@ func TestSignInBindingsRefuseAnUnknownProvider(t *testing.T) {
 			{
 				ID: "corp", Issuer: "", UserinfoURL: "",
 				CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
-				DirectoryURL: "",
+				DirectoryURL: "", DirectorySubject: "",
 			},
 		},
 	}
@@ -139,7 +139,7 @@ func TestSignInBindingsRefuseAnUnknownProvider(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := signInBindings{now: time.Now, binding: tc.binding}.Bind(t.Context(), tc.id)
+			err := signInBindings{now: time.Now, stored: nil, binding: tc.binding}.Bind(t.Context(), tc.id)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Bind(%q) = %v, want %v", tc.id, err, tc.want)
 			}

@@ -558,7 +558,7 @@ func backupService(source, target blob.Store, opener StateOpener) *Service {
 		runner:        nil,
 		operations:    nil,
 		lease:         0,
-		logger:        slog.New(slog.DiscardHandler),
+		logger:        slog.New(slog.DiscardHandler), onFailure: nil,
 	}
 }
 

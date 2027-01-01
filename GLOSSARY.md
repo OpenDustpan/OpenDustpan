@@ -437,6 +437,10 @@ _Avoid_: Timeout (that is a bound on one request), lease
 The schedule `job.artifact-sweep` that deletes the plan and log blobs of a job that no row names. It runs one time each hour. It waits the grace period of `blob.UnnamedGracePeriod` after the write of a blob, and it deletes nothing while a backup or a restore runs. It is not the **Orphan cleanup** of key blobs.
 _Avoid_: Job reaper, garbage collection
 
+**Registry sweep**:
+The schedule `registry.blob-sweep`. It deletes the files of the private registry that nothing uses. These are a staged file that is 24 hours old, and a content blob of this age that no release names. It runs one time each hour in all namespaces. It writes an audit entry before each delete, and takes a **Blob hold** before it deletes a content blob. It deletes nothing while a backup or a restore runs. It is not a **Cloud sweep** and uses no runner.
+_Avoid_: Garbage collection, cleanup
+
 **Blob purge record**:
 A row that a purge writes for a unit whose blobs may still exist. A save that started before the purge can write a blob after the purge deletes the blobs. The retention expiry deletes the blobs again when the record is older than 24 hours, and then finishes the record. In code this time is `BlobPurgeGrace`. It is not the retention period. It covers the live blob store only. The tombstone of the purge covers the backup targets (ADR 151).
 _Avoid_: Tombstone (that is the shred record of a purged unit)
@@ -512,7 +516,7 @@ _Avoid_: User (when the caller can be a machine), actor
 _Copy says_: "principal", explained once where it first shows: "a person, a service or a workload".
 
 **Principal kind**:
-What a principal is: `person`, `service`, `workload` or `agent` (ADR 52, ADR 354). Each request carries the kind of its principal, from the record that the authenticator reads (ADR 240). The kind is the kind of the principal record. The request also carries its credential: `session`, `access-token`, `job-token` or `trust-token`. A console session and a personal token give `person`. A service token gives `service`. A token from a trust rule (ADR 54) gives `workload` (ADR 240 decision 3, ADR 354 decision 7). A trust rule names a service principal of its namespace, as a cloud maps a workload identity to a service account. A principal of the kind `agent` is an agent principal. An unknown kind is refused (ADR 354). A job token gives the kind of the principal that started the job. The bootstrap admin token gives no kind, and the server counts it as a person (ADR 240). The audit entry records it as `principalKind`.
+What a principal is: `person`, `service`, `workload` or `agent` (ADR 52, ADR 354). Each request carries the kind of its principal, from the record that the authenticator reads (ADR 240). The kind is the kind of the principal record. The request also carries its credential: `session`, `access-token`, `job-token` or `trust-token`. Work that the server starts by itself has the credential `server` (ADR 467). A console session and a personal token give `person`. A service token gives `service`. A token from a trust rule (ADR 54) gives `workload` (ADR 240 decision 3, ADR 354 decision 7). A trust rule names a service principal of its namespace, as a cloud maps a workload identity to a service account. A principal of the kind `agent` is an agent principal. An unknown kind is refused (ADR 354). A job token gives the kind of the principal that started the job. The bootstrap admin token gives no kind, and the server counts it as a person (ADR 240). The audit entry records it as `principalKind`.
 _Avoid_: Principal type, account type, token kind (a token kind is `personal` or `service`)
 
 **External principal**:
@@ -645,6 +649,10 @@ _Avoid_: Half session, partial login
 **Factor lockout**:
 The lock of the second factors of a person after 10 wrong factors in a row, across every pending sign-in, for 30 minutes. A good password does not end it.
 _Avoid_: MFA lock, TOTP lock
+
+**Enrollment code**:
+A code that an administrator issues for one person, so that the person can enroll the first factor. It has 128 random bits, works one time and has a short life. The server shows it one time and stores only its hash (ADR 301). It is never a fresh authentication.
+_Avoid_: activation code, access pass, invitation code
 
 **Recovery code**:
 A one-use code for a sign-in when a person lost each factor. The server shows a set of 10 one time and stores only their digests.
@@ -1099,11 +1107,11 @@ A public OpenPGP key that a namespace registers for its registry. A provider rel
 _Avoid_: Signing certificate, GPG key (the format is OpenPGP), trusted publisher
 
 **Staged file**:
-A file of an upload that the server holds under a staging key until a publish moves it. It is not readable through the registry. A publish measures it again, checks it, and copies it to its content key. A staged file that no publish moved is deleted after 24 hours.
+A file of an upload that the server holds under a staging key until a publish moves it. It is not readable through the registry. A publish measures it again, checks it, and copies it to its content key. The **Registry sweep** deletes a staged file that is 24 hours old.
 _Avoid_: Temporary file, pending upload
 
 **Blob hold**:
-A row that keeps one content blob of the private registry for one publish, or for one delete of a cleanup. A publish holds each content hash of its release from before the copy until the store has the release, at most 30 minutes. While a publish holds a blob, no delete of it starts. While a delete holds a blob, no publish of the same content starts. A backup does not contain it, and a restore ends it.
+A row that keeps one content blob of the private registry for one publish, or for one delete of the **Registry sweep**. A publish holds each content hash of its release from before the copy until the store has the release, at most 30 minutes. While a publish holds a blob, no delete of it starts. While a delete holds a blob, no publish of the same content starts. A backup does not contain it, and a restore ends it.
 _Avoid_: Mark, lock (that is the lock of a unit), reservation
 
 **Self-service**:
@@ -1425,7 +1433,7 @@ A gate in `enforce` mode with `onError` `fail` whose condition gave an error at 
 _Avoid_: Broken gate, failed gate, errored gate
 
 **Break-glass pass**:
-A stored permission for one write of state through a gate in error (ADR 224 decision 13, ADR 373). It has an ID that starts with `bgp-`. It is for one person, one unit and one operation kind, works one time, and expires after 15 minutes. A person gets it with `namespace:break-gate-error`, a reason and a fresh authentication. The write names it in the header `X-Dustpan-Break-Glass-Pass`.
+A stored permission for one write of state through a gate in error (ADR 224 decision 13, ADR 373). It has an ID that starts with `bgp-`. It is for one person, one unit and one operation kind, works one time, and expires after 15 minutes. One refused write gives one pass, in the 24 hours after the refusal. A person gets it with `namespace:break-gate-error`, a reason and a fresh authentication. The write names it in the header `X-Dustpan-Break-Glass-Pass`.
 _Avoid_: Override token, bypass, break-glass token
 
 **Path set**:

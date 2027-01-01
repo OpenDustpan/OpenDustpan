@@ -70,8 +70,17 @@ func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now t
 		return err
 	}
 
+	if err := job.RecordNoPush(next, c, now); err != nil {
+		return fmt.Errorf("record a push with no commit: %w", err)
+	}
+
 	markReported(next, c.End, now)
 
+	return changeOf(ctx, tx, next, c, now)
+}
+
+// changeOf makes the change of the event of c on next, and checks its rules.
+func changeOf(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Time) error {
 	//nolint:exhaustive // Every event that is not listed changes the state only.
 	switch c.Event {
 	case job.EventDispatch:
@@ -80,6 +89,8 @@ func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now t
 		return claim(ctx, tx, next, c, now)
 	case job.EventHold:
 		return hold(next, c)
+	case job.EventDefer:
+		return c.ValidateDefer(next)
 	case job.EventReplan:
 		return replan(next, c.Reason, now)
 	case job.EventPhaseDone, job.EventLastPhaseDone, job.EventDelivered:

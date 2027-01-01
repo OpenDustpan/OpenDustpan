@@ -9,7 +9,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/principal/principaltest"
@@ -119,9 +118,7 @@ func checkAndSwapKept(t *testing.T, r *stagedRestore) keptAnswers {
 	ctx := t.Context()
 	area := r.stage(t, r.held.Claim.Token)
 
-	if err := r.dst.SetState(ctx, maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	r.enterForSwap(t, r.held.Claim)
 
 	checkErr := r.staging.CheckKeptAccess(ctx, area)
 

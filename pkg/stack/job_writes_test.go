@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/jobwritestest"
+	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -17,6 +18,7 @@ import (
 type jobPort interface {
 	jobwritestest.Port[stack.ID]
 	jobwritestest.EncryptPort[stack.ID]
+	jobwritestest.LeasePort[stack.ID]
 }
 
 // TestJobWritesConformance runs the suite of the port on the adapter in
@@ -25,6 +27,9 @@ func TestJobWritesConformance(t *testing.T) {
 	t.Parallel()
 
 	jobwritestest.RunSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.Port[stack.ID] {
+		return jobwritestest.Jobs[stack.ID]{j}
+	})
+	jobwritestest.RunLeaseSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.LeasePort[stack.ID] {
 		return jobwritestest.Jobs[stack.ID]{j}
 	})
 	jobwritestest.RunEncryptSuite(t,
@@ -42,6 +47,7 @@ type brokenJobs struct{}
 func (brokenJobs) CheckStateWrite(context.Context, string, stack.ID) error { return errJobStoreDown }
 
 func (brokenJobs) CheckEncrypt(context.Context, string, stack.ID) error { return errJobStoreDown }
+func (brokenJobs) CheckLease(context.Context, string, stack.ID) error   { return errJobStoreDown }
 
 // jobWriter is the job that starts updates in the tests of the port.
 const jobWriter = "job-a"
@@ -567,5 +573,176 @@ func TestRefusedImportOfAJobEndsItsUpdate(t *testing.T) {
 		if id != held.ID && (u.Status != stack.StatusCanceled || u.Kind != stack.KindImport || u.JobID != jobWriter) {
 			t.Errorf("second update = %s %s %s, want the canceled import of the job", u.Kind, u.Status, u.JobID)
 		}
+	}
+}
+
+// leaseOfJob starts an update of plan as the job job, on a service whose port allows
+// each job.
+func leaseOfJob(t *testing.T, f updatesFixture, plan stack.Plan, job string) stack.Started {
+	t.Helper()
+
+	svc := withManualLocksAndStacks(t, f, nil, jobwritestest.AnyJob[stack.ID]{}, f.store)
+
+	u, err := svc.Create(stack.WithJob(t.Context(), job), f.ref, plan)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	s, err := svc.StartBy(t.Context(), f.ref, u.ID,
+		stack.StartedBy{TokenID: "", JobID: job, CLIVersion: "", GateRevision: ""}, 0)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	return s
+}
+
+// TestALeaseEndsWithItsJob sends each lease request of an update that a job started to a
+// service whose port gives another answer about the job. The lease itself is valid. Each
+// refused request changes nothing: the update still runs with the same lease, and the
+// stack has the same version.
+func TestALeaseEndsWithItsJob(t *testing.T) {
+	t.Parallel()
+
+	type held = jobwritestest.Job[stack.ID]
+
+	live := func(id stack.ID) held {
+		return held{ID: jobWriter, Holds: id, PassedApply: true, Ended: false, Canceling: false, StepRuns: false}
+	}
+
+	for _, tc := range []struct {
+		name string
+		job  string
+		port func(id stack.ID) jobPort
+		// update and preview are the refusals of an update that changes the stack and of a
+		// preview.
+		update, preview error
+	}{
+		{"a live job", jobWriter, func(id stack.ID) jobPort { return jobwritestest.Jobs[stack.ID]{live(id)} }, nil, nil},
+		{"a canceling job", jobWriter, func(id stack.ID) jobPort {
+			j := live(id)
+			j.Canceling = true
+
+			return jobwritestest.Jobs[stack.ID]{j}
+		}, nil, nil},
+		{"a job that ended", jobWriter, func(id stack.ID) jobPort {
+			j := live(id)
+			j.Ended = true
+
+			return jobwritestest.Jobs[stack.ID]{j}
+		}, stack.ErrJobWrite, stack.ErrJobWrite},
+		{"a job without the apply decision", jobWriter, func(id stack.ID) jobPort {
+			j := live(id)
+			j.PassedApply = false
+
+			return jobwritestest.Jobs[stack.ID]{j}
+		}, stack.ErrJobWrite, nil},
+		{"a job of another stack", jobWriter, func(stack.ID) jobPort {
+			return jobwritestest.Jobs[stack.ID]{live("another-stack")}
+		}, stack.ErrJobWrite, stack.ErrJobWrite},
+		{
+			"an unknown job", jobWriter, func(stack.ID) jobPort { return jobwritestest.Jobs[stack.ID]{} },
+			stack.ErrJobWrite, stack.ErrJobWrite,
+		},
+		{"no port", jobWriter, func(stack.ID) jobPort { return nil }, stack.ErrJobWrite, stack.ErrJobWrite},
+		{
+			"a port that cannot answer", jobWriter, func(stack.ID) jobPort { return brokenJobs{} },
+			errJobStoreDown, errJobStoreDown,
+		},
+		{"a person with no port", "", func(stack.ID) jobPort { return nil }, nil, nil},
+	} {
+		for _, r := range leaseRequests() {
+			t.Run(tc.name+"/update/"+r.name, func(t *testing.T) {
+				t.Parallel()
+				checkLeaseOfJob(t, tc.port, r, leaseCase{
+					plan: planOf(stack.KindUpdate, false), job: tc.job, refusal: tc.update,
+				})
+			})
+			t.Run(tc.name+"/preview/"+r.name, func(t *testing.T) {
+				t.Parallel()
+				checkLeaseOfJob(t, tc.port, r, leaseCase{
+					plan: planOf(stack.KindUpdate, true), job: tc.job, refusal: tc.preview,
+				})
+			})
+		}
+	}
+}
+
+// leaseCase is an update of plan that the job called job starts, and the refusal of its lease or
+// nil.
+type leaseCase struct {
+	plan    stack.Plan
+	job     string
+	refusal error
+}
+
+// checkLeaseOfJob starts an update of plan as job, and sends r to a service with the
+// port of newPort. It fails t unless r gives refusal, or no refusal of a job for nil.
+func checkLeaseOfJob(t *testing.T, newPort func(stack.ID) jobPort, r leaseRequest, c leaseCase) {
+	t.Helper()
+
+	plan, job, refusal := c.plan, c.job, c.refusal
+
+	f := newUpdates(t)
+	s := leaseOfJob(t, f, plan, job)
+
+	st, err := f.store.GetStack(t.Context(), f.ref)
+	if err != nil {
+		t.Fatalf("read the stack: %v", err)
+	}
+
+	svc := withManualLocksAndStacks(t, f, nil, newPort(st.ID), f.store)
+
+	err = r.do(svc, f, s)
+	if refusal == nil {
+		// A request can fail for its own reason, for example a preview that saves state.
+		if errors.Is(err, identity.ErrDenied) {
+			t.Fatalf("%s = %v, want no refusal of the job", r.name, err)
+		}
+
+		return
+	}
+
+	if !errors.Is(err, refusal) {
+		t.Fatalf("%s = %v, want %v", r.name, err, refusal)
+	}
+
+	after, err := svc.Get(t.Context(), f.ref, s.Update.ID)
+	if err != nil || after.Status != stack.StatusRunning || !after.Lease.ExpiresAt.Equal(s.Update.Lease.ExpiresAt) {
+		t.Fatalf("update after the refusal = %s with a lease to %s, %v", after.Status, after.Lease.ExpiresAt, err)
+	}
+
+	if now, readErr := f.store.GetStack(t.Context(), f.ref); readErr != nil || now.Version != st.Version {
+		t.Fatalf("version after the refusal = %d, %v, want %d", now.Version, readErr, st.Version)
+	}
+}
+
+// TestAForeignTokenLearnsNothingOfTheJob sends each lease request with a token that is
+// not the lease, for an update of a job that ended. The answer is the one for a wrong
+// lease, and not the refusal of the job.
+func TestAForeignTokenLearnsNothingOfTheJob(t *testing.T) {
+	t.Parallel()
+
+	for _, r := range leaseRequests() {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newUpdates(t)
+			s := leaseOfJob(t, f, planOf(stack.KindUpdate, false), jobWriter)
+
+			foreign, err := token.New()
+			if err != nil {
+				t.Fatalf("new token: %v", err)
+			}
+
+			s.Token = foreign
+
+			svc := withManualLocksAndStacks(t, f, nil, jobwritestest.Jobs[stack.ID]{}, f.store)
+
+			err = r.do(svc, f, s)
+			if !errors.Is(err, stack.ErrLeaseInvalid) || errors.Is(err, stack.ErrJobWrite) {
+				t.Fatalf("%s = %v, want %v", r.name, err, stack.ErrLeaseInvalid)
+			}
+		})
 	}
 }

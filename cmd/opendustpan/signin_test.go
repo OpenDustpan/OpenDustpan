@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/secretfile"
 )
 
 func TestSignInOptions(t *testing.T) {
@@ -49,7 +50,7 @@ func TestSignInOptions(t *testing.T) {
 		},
 		{
 			name: "secret in a shared file", issuer: "https://idp.example", provider: "corp",
-			vars: map[string]string{oidcSecretFileEnvVar: shared}, want: 0, wantErr: errSecretFilePermissions,
+			vars: map[string]string{oidcSecretFileEnvVar: shared}, want: 0, wantErr: secretfile.ErrPermissions,
 		},
 		{name: "no secret", issuer: "https://idp.example", provider: "corp", vars: nil, want: 0, wantErr: errNoOIDCSecret},
 	} {

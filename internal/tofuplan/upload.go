@@ -28,7 +28,7 @@ const (
 // saved plan mode. Even a match must never authorize an upload. False means that
 // the displays differ, or that one of them is not valid, has another version of
 // the tool or of the format, or is over a limit. So false is no proof of a forged
-// display.
+// display. A display after MarkTexts is not equal to a new render.
 func EqualUploadDisplays(uploaded, rendered []byte) bool {
 	want := readDisplay(rendered)
 	if want == nil {

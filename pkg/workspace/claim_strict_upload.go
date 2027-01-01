@@ -78,9 +78,13 @@ func (s *Service) strictWriteClaim(
 	if err != nil {
 		return none, fmt.Errorf("list claims of %s: %w", ws, err)
 	}
-	held := liveStrictClaim(claims, ws, s.clock())
+	now, err := s.leaseTime(ctx, claims...)
+	if err != nil {
+		return none, err
+	}
+	held := liveStrictClaim(claims, ws, now)
 	if held == nil {
-		return none, refuseEndedWhole(claims, ws, jobID, s.clock())
+		return none, refuseEndedWhole(claims, ws, jobID, now)
 	}
 	if !jobHolds(held, jobID) {
 		return none, &WholeUnitHeldError{Claim: held.ID, Job: held.JobID, Case: held.StrictCase}

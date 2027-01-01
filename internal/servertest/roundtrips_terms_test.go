@@ -139,10 +139,12 @@ func restoreTerms1() []tripTerm {
 		// statement, and is now a transaction that checks the minimum binary version first:
 		// begin, minimum version, write, commit. The count does not grow with the units.
 		{"endedBackupMinimum", 3},
-		// The swap keeps restore locks, sets and resets the search path, reads
+		// The swap keeps restore locks, reads live jobs, sets and resets the search path, reads
 		// the database clock and open jobs, and records the lock inventory.
 		// This fixture has no open job, so the cost is fixed at both sizes.
-		{"endedJobs", 8},
+		{"endedJobs", 9},
+		// The swap reads the clock, counts notifications, skips deliveries and moves the dispatcher cursors.
+		{"endedNotifications", 4},
 		// The change in the fixed part for the end of the sessions in the swap transaction: it
 		// reads the clock of the database and ends the console sessions.
 		// The backup of this test holds no session, so the swap writes no audit entry.
@@ -197,11 +199,17 @@ func restoreTerms2() []tripTerm {
 		// unlocked. This gives settings_state its only row in this test. The restore loads that
 		// row in one batch before the swap. A swap retry repeats no part of the load.
 		{"inheritedLockBatch", batchTransactionTrips},
+		// The issuer-key carry and drop, the redaction and tombstone carry in the swap, and
+		// the staged checks of those records add 44 fixed round trips. The measured runs at 3
+		// and at 30 stacks and workspaces both hold the same count, so it does not grow with the
+		// units.
+		{"issuerAndShredCarry", 44},
 		// The change in the fixed part for job_artifact_sweep_cursor, the place of the walk of
 		// the job artifact sweep. A backup holds none of its rows, and the restore only reads it
 		// for its column check, 1 round trip, where perOther gives 2.
 		{"jobSweepCursor", -1},
 		{"keptFullSync", keptFullSyncTrips},
+		{"keptRetraction", 2},
 		// The change in the fixed part for the comparison of the runners and the join tokens with
 		// the data before the swap: it locks the two tables, reads the clock of the database,
 		// reads the runners, reads the join tokens, and reads whether the installation was empty.
@@ -219,11 +227,13 @@ func restoreTerms2() []tripTerm {
 		// running updates of the namespace with one statement. The count does not grow with the
 		// units.
 		{"maintenanceScanSaved", -6},
-		// The change in the fixed part for the two emptied tables of the second factors,
-		// mfa_pending_sign_ins and mfa_recovery_codes. The restore only reads each of them for
-		// its column check, 1 round trip, and perOther gives 2, so the fixed part takes 1 off for
-		// each.
-		{"mfaEmptiedTable", -2},
+		// Enter and leave each store the stay, and leave reads it.
+		{"maintenanceStay", 3},
+		// The change in the fixed part for the three emptied tables of the second factors,
+		// mfa_enrollment_codes, mfa_pending_sign_ins and mfa_recovery_codes. The restore only
+		// reads each of them for its column check, 1 round trip, and perOther gives 2, so the
+		// fixed part takes 1 off for each.
+		{"mfaEmptiedTable", -3},
 		{"mfaFactorStep", mfaFactorStepTrips},
 		// This term removes the extra round trip that perOther counts for plan_upload_attempts. Restore
 		// leaves the table empty and checks its columns once before the swap, even when the swap
@@ -280,6 +290,8 @@ func restoreTerms2() []tripTerm {
 		// strip does not count. No run measured one table alone, so the term holds only the sum.
 		// A backup matched the model.
 		{"redactionTables", -4},
+		// The restore only reads registry_sweep_cursor for its column check.
+		{"registrySweepCursor", -1},
 		// The change in the fixed part for the two tables of the remote runs,
 		// configuration_versions and remote_runs. No workspace of this test has a remote run, so
 		// the tables hold no row. Each adds 9 round trips, 2 fewer than perTable gives. The
@@ -393,6 +405,8 @@ func restoreTerms3() []tripTerm {
 		{"swapFirstPass", swapFirstPassTrips},
 		{"swapHousekeeping", swapHousekeepingTrips},
 		{"swapLockSavepoint", -swapLockSavepointTrips},
+		// Each swap attempt reads the stay under the installation lock.
+		{"swapStayRead", 1},
 		{"swapTryCount", swapTryCountTrips},
 		// The number of round trips of the read of the restore access setting row in the swap
 		// transaction: one SELECT after the swap and before the step record, so the record holds
@@ -445,6 +459,8 @@ func swapRetryTerms() []tripTerm {
 		// The data of this test holds no break-glass account in a namespace, so the list adds no
 		// count of a namespace. The list after the swap does not run.
 		{"breakGlassScopeListRetry", 1},
+		// The swap reads the clock, counts notifications, skips deliveries and moves the dispatcher cursors.
+		{"endedNotifications", 4},
 		// The dev strip counts external_principals once per attempt.
 		{"externalStripClass", 1},
 		{"forgeStripClass", forgeStripClassTrips},
@@ -474,6 +490,8 @@ func swapRetryTerms() []tripTerm {
 		{"swapFirstPass", swapFirstPassTrips},
 		{"swapHousekeeping", swapHousekeepingTrips},
 		{"swapLockSavepoint", -swapLockSavepointTrips},
+		// Each swap attempt reads the stay under the installation lock.
+		{"swapStayRead", 1},
 		{"swapTryCount", swapTryCountTrips},
 		{"totpStripClass", totpStripClassTrips},
 	}

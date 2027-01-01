@@ -13,7 +13,6 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
@@ -79,14 +78,23 @@ func (s *Store) ListLastSiteAdministratorExpiries(
 ) ([]tempadmin.TempAdmin, error) {
 	facts := s.facts()
 
-	rows, err := s.queries.ListLastSiteAdministratorExpiries(ctx, db.ListLastSiteAdministratorExpiriesParams{
-		NowMs:               codec.Millis(now),
-		UntilMs:             codec.Millis(until),
-		ConfiguredProviders: facts.ConfiguredProviders(),
-		StaticPassword:      facts.StaticPasswordSignIn(),
-		ServerScope:         serverScopeID,
-		PasswordSetting:     localuser.SettingEnabled,
-		Role:                access.RoleSiteAdministrator,
+	var rows []db.TempAdmin
+
+	// The providers, the setting and the records come from one snapshot.
+	err := s.inSnapshotTx(ctx, func(q *db.Queries) error {
+		able, err := signInAdministrators(ctx, facts, q)
+		if err != nil {
+			return err
+		}
+
+		rows, err = q.ListLastSiteAdministratorExpiries(ctx, db.ListLastSiteAdministratorExpiriesParams{
+			NowMs: codec.Millis(now), UntilMs: codec.Millis(until), CanSignIn: able, Role: access.RoleSiteAdministrator,
+		})
+		if err != nil {
+			return fmt.Errorf("select the records: %w", err)
+		}
+
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the last site administrators that expire: %w", err)
@@ -173,8 +181,8 @@ func (s *Store) MarkTempAdminReviewOpened(ctx context.Context, principalID strin
 func (s *Store) ExpireTempAdmin(ctx context.Context, principalID string, e audit.Entry) error {
 	rev := revocation{kind: maintenance.RevokedTempAdmin, target: principalID, endReason: ""}
 
-	return s.inRevokingTxOf(ctx, &e, rev, func(q *db.Queries) error {
-		kept, err := expireTempAdminTx(ctx, q, principalID, &e)
+	return s.inRevokingTxOf(ctx, &e, rev, func(tx serverAuditTx) error {
+		kept, err := expireTempAdminTx(ctx, tx, principalID, &e)
 		if kept {
 			e = maintenance.KeptExpiryEntry(e)
 		}
@@ -184,12 +192,14 @@ func (s *Store) ExpireTempAdmin(ctx context.Context, principalID string, e audit
 }
 
 // expireTempAdminTx ends one temporary administrator in the transaction of
-// q. Of two concurrent expiries, the update of the record lets one end it,
+// tx. Of two concurrent expiries, the update of the record lets one end it,
 // and the other answers ErrExpired. It returns kept when the principal is the
 // last enabled break-glass person of its scope: the record ends, and the
 // account stays enabled with its grants, group memberships and tokens, so the
 // scope keeps a way in. The caller then writes a denied entry.
-func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e *audit.Entry) (bool, error) {
+func expireTempAdminTx(ctx context.Context, tx serverAuditTx, principalID string, e *audit.Entry) (bool, error) {
+	q := tx.q
+
 	if _, err := q.GetTempAdmin(ctx, principalID); errors.Is(err, pgx.ErrNoRows) {
 		return false, tempadmin.ErrNotFound
 	} else if err != nil {
@@ -197,7 +207,7 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 	}
 
 	// The locks of the namespaces come before the row of the principal.
-	locks, err := lockGrantNamespaces(ctx, q, access.Subject{Kind: access.SubjectPrincipal, ID: principalID}, *e)
+	locks, err := lockGrantNamespaces(ctx, tx, access.Subject{Kind: access.SubjectPrincipal, ID: principalID})
 	if err != nil {
 		return false, err
 	}

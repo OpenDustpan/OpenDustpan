@@ -302,6 +302,27 @@ type ReplaceObjects[T Object] interface {
 	Replace(ctx context.Context, next, stored T, fence namespace.Fence, e audit.Entry) (int64, error)
 }
 
+// ScopeReader reads what whole scopes hold, and which object a scope names.
+type ScopeReader interface {
+	// Snapshot returns each kind of object and each setting of each scope
+	// of scopes, in one read transaction, for the evaluation of one unit.
+	// The caller gives the chain of the unit and the scopes that a change
+	// adds: a blueprint version or a profile, whose objects come from the
+	// store of that object and are empty here. It returns ErrInvalid for a
+	// zero scope.
+	Snapshot(ctx context.Context, scopes []Scope) (Config, error)
+	// ObjectID returns the stable ID of the collection or the live unit that has the
+	// name of scope now. It returns ErrNotFound when none has it, and ErrInvalid for
+	// a scope of another level.
+	ObjectID(ctx context.Context, scope Scope) (string, error)
+}
+
+// storeReaders groups the read ports that share the same snapshot method.
+type storeReaders interface {
+	ConfigReader
+	ScopeReader
+}
+
 // Store bundles the persistence ports of the package. Each SQL adapter
 // serves them from one database, so a check that reads several kinds runs
 // in one transaction.
@@ -313,5 +334,5 @@ type Store interface {
 	PathSets() Objects[PathSet]
 	Settings() Settings
 	Records() Records
-	ConfigReader
+	storeReaders
 }

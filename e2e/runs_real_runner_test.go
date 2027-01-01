@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -35,8 +37,9 @@ const (
 	// one lease of 30 seconds from its start at least. The rest is a margin for
 	// the start of the first launcher.
 	realRunLeaseGap = 25 * time.Second
-	// realRunHangup is the longest time that a tool may run after its runner died. A
-	// launcher that stays alive renews its claim, so its tool does not end by itself.
+	// realRunHangup is the longest time that a tool may run after its runner died, or
+	// after a cancel, which the runner gets within a third of the lease. It is shorter
+	// than the lease, so the end of a claim cannot be the reason that the tool ended.
 	realRunHangup = 20 * time.Second
 	// realRunTick is the time between two reads of a job.
 	realRunTick = 250 * time.Millisecond
@@ -45,6 +48,8 @@ const (
 // realRunner is a runner that the cases of this file start, stop and kill.
 type realRunner interface {
 	ID() string
+	// Output returns what the runner and its launchers wrote.
+	Output() string
 	Stop() error
 	Kill()
 }
@@ -53,8 +58,10 @@ type realRunner interface {
 type realRunnerParts struct {
 	cli      e2e.Install
 	launcher string
-	code     string
-	pool     string
+	// code is the directory of the code. It is empty when the launcher gets the code
+	// from the server.
+	code string
+	pool string
 }
 
 func (p *realRunnerParts) join(name string, labels map[string]string) e2e.RunnerJoin {
@@ -66,6 +73,8 @@ type realRunTool struct {
 	tool e2e.Tool
 	// unit is the JSON object of the unit in the start of a job.
 	unit string
+	// inventoryTool and inventoryName name the unit in the inventory.
+	inventoryTool, inventoryName string
 	// prepare makes the unit on the server.
 	prepare func(t *testing.T, env *e2e.Env)
 	// file is the name of the file that holds the code of the unit.
@@ -80,6 +89,9 @@ type realRunTool struct {
 	step string
 	// planned is the text of the log for a plan with the right result.
 	planned string
+	// interrupted is what the tool writes when a signal asks it to stop during step. A
+	// tool that is killed writes nothing.
+	interrupted string
 }
 
 // startRealRunner starts a runner with a name and labels.
@@ -115,11 +127,30 @@ func TestRealRunnerOpenTofuPlan(t *testing.T) {
 	realRunnerPlans(t, tofuRuns(), machineRunners)
 }
 
+// TestRealRunnerPulumiPlan runs the same cases with the Pulumi CLI.
+func TestRealRunnerPulumiPlan(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" || !onMemoryVolume() {
+		t.Skip("the launcher needs Linux and " + memoryDir + " on tmpfs")
+	}
+
+	realRunnerPlans(t, pulumiRuns(), machineRunners)
+}
+
 // TestRunnerProgramOpenTofuPlan runs the same cases with the program dustpan-runner.
 func TestRunnerProgramOpenTofuPlan(t *testing.T) {
 	t.Parallel()
 
 	realRunnerPlans(t, tofuRuns(), programRunners(t, e2e.OpenTofu()))
+}
+
+// TestRunnerProgramPulumiPlan runs the cases of the Pulumi CLI with the program
+// dustpan-runner.
+func TestRunnerProgramPulumiPlan(t *testing.T) {
+	t.Parallel()
+
+	realRunnerPlans(t, pulumiRuns(), programRunners(t, e2e.Pulumi()))
 }
 
 // programRunners returns the kind of the program dustpan-runner for tool.
@@ -132,7 +163,12 @@ func programRunners(t *testing.T, cliTool e2e.Tool) realRunnerKind {
 	return func(t *testing.T, env *e2e.Env, parts *realRunnerParts) startRealRunner {
 		t.Helper()
 
-		image := env.ServeJobImage(t, e2e.JobImageConfig{CLI: parts.cli, Tool: tool, CodeDir: parts.code})
+		content := e2e.JobImageConfig{CLI: parts.cli, Tool: "", CodeDir: ""}
+		if parts.code != "" {
+			content.Tool, content.CodeDir = tool, parts.code
+		}
+
+		image := env.ServeJobImage(t, content)
 
 		return func(name string, labels map[string]string) realRunner {
 			return env.StartRunnerProgram(t.Context(), t, e2e.RunnerProgramConfig{
@@ -201,7 +237,9 @@ func checkRunnerProgram(t *testing.T, path string) string {
 // each version of the tool in the matrix. It proves that the job log streams while the tool
 // runs, that a runner that dies during a job loses its claim and another
 // runner takes the job, and that a job whose label no runner has stays
-// queued while the runner does other work, and that a runner with the label takes it.
+// queued while the runner does other work, and that a runner with the label takes it. It
+// also proves that the cancel of a job ends its tool, and that the runner then takes
+// the next job.
 func realRunnerPlans(t *testing.T, runs *realRunTool, kind realRunnerKind) {
 	t.Helper()
 
@@ -244,7 +282,9 @@ func realRunnerPlan(t *testing.T, env *e2e.Env, runs *realRunTool, parts *realRu
 	ctx := t.Context()
 	parts.pool = realRunSetup(t, env)
 	runs.prepare(t, env)
-	workspace := jobWorkspace(t, jobsUnit, readInventoryUnits(ctx, t, env, e2e.Namespace))
+	workspace := jobWorkspaceOf(
+		t, runs.inventoryTool, runs.inventoryName, readInventoryUnits(ctx, t, env, e2e.Namespace),
+	)
 
 	held := newHeldFile(t, runs.held(t))
 	parts.code = realRunCode(t, runs, held.server.URL)
@@ -255,6 +295,12 @@ func realRunnerPlan(t *testing.T, env *e2e.Env, runs *realRunTool, parts *realRu
 	// in the queue for the rest of the test.
 	unmatched := realRunStart(t, env, runs.unit, `,"requiredLabels":{"gpu":"a100"}`)
 	first := start("host-1", nil)
+
+	realRunCancels(t, env, runs, held, first)
+
+	// A tool that a cancel ended can ask for the file again before it stops.
+	// Drop the leftover request and hangup of the canceled job.
+	held.drain()
 
 	jobID := realRunStart(t, env, runs.unit, "")
 
@@ -352,6 +398,39 @@ func realRunTakesLabel(t *testing.T, env *e2e.Env, id string, start startRealRun
 	if doc := realRunRead(t, env, id); len(doc.Phases) != 1 || doc.Phases[0].Claims != 1 ||
 		doc.Phases[0].Executor != labeled.ID() {
 		t.Fatalf("phases = %+v, want one claim of the runner with the label, %s", doc.Phases, labeled.ID())
+	}
+}
+
+// realRunCancels starts a job and cancels it while its tool waits for the held file.
+// It fails if the tool does not get an interrupt and end, or if the job does not end as
+// canceled with the one claim of runner.
+func realRunCancels(t *testing.T, env *e2e.Env, runs *realRunTool, held *heldFile, runner realRunner) {
+	t.Helper()
+
+	id := realRunStart(t, env, runs.unit, "")
+	held.waitForRequest(t, env, id)
+
+	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "real runner: cancel the job", Method: http.MethodPost,
+		Path: jobPath(e2e.Namespace, id) + "/cancel", Body: `{"reason":"wrong branch"}`,
+		Want: http.StatusOK, Scheme: "token",
+		Check: claimedJobState(id, "canceling"),
+	})
+
+	// The runner learns of the cancel with its next heartbeat. Nobody releases the
+	// held file, so the tool ends only because of the cancel.
+	held.waitForHangup(t)
+	realRunWaitState(t, env, id, "canceled")
+
+	doc := realRunRead(t, env, id)
+	if len(doc.Phases) != 1 || doc.Phases[0].Claims != 1 || doc.Phases[0].Executor != runner.ID() {
+		t.Fatalf("phases of the canceled job = %+v, want one claim of runner %s", doc.Phases, runner.ID())
+	}
+
+	// A launcher that lost its claim kills the tool. After a cancel, it asks the tool to
+	// stop first.
+	if log := realRunLog(t, env, id); !strings.Contains(log, runs.interrupted) {
+		t.Fatalf("the log of the canceled job does not hold %q:\n%s", runs.interrupted, log)
 	}
 }
 
@@ -501,8 +580,7 @@ func realRunRead(t *testing.T, env *e2e.Env, id string) realRunDoc {
 	return doc
 }
 
-// realRunWait waits until the job id succeeds. It fails at once on another final
-// state.
+// realRunWait waits until the job id succeeds.
 func realRunWait(t *testing.T, env *e2e.Env, id string) {
 	t.Helper()
 
@@ -577,8 +655,9 @@ func realRunCode(t *testing.T, runs *realRunTool, heldURL string) string {
 // workspace.
 func tofuRuns() *realRunTool {
 	return &realRunTool{
-		tool:    e2e.OpenTofu(),
-		unit:    `{"tool":"opentofu","name":"` + jobsUnit + `"}`,
+		tool:          e2e.OpenTofu(),
+		unit:          `{"tool":"opentofu","name":"` + jobsUnit + `"}`,
+		inventoryTool: "OpenTofu", inventoryName: jobsUnit,
 		prepare: createJobsWorkspace,
 		file:    "main.tf",
 		code: func(url string) string {
@@ -588,7 +667,60 @@ func tofuRuns() *realRunTool {
 		waiting: "Initializing modules",
 		step:    "init",
 		planned: "1 to add, 0 to change, 0 to destroy",
+
+		interrupted: "canceled by an interrupt signal",
 	}
+}
+
+// pulumiRuns returns the cases of the Pulumi CLI: the preview downloads a provider
+// plugin. The CLI reads the stack from the server with the token of the job.
+func pulumiRuns() *realRunTool {
+	return &realRunTool{
+		tool:          e2e.Pulumi(),
+		unit:          `{"tool":"pulumi","name":"` + exportProject + "/" + exportOwn + `"}`,
+		inventoryTool: "Pulumi", inventoryName: exportProject + "/" + exportOwn,
+		prepare: func(t *testing.T, env *e2e.Env) {
+			t.Helper()
+			createStack(t.Context(), t, env, e2e.Namespace+"/"+exportProject+"/"+exportOwn)
+		},
+		file: "Pulumi.yaml",
+		code: func(url string) string {
+			return "name: " + exportProject + `
+runtime: yaml
+resources:
+  held:
+    type: pulumi:providers:terraform
+    options:
+      version: ` + e2e.TerraformPluginVersion + `
+      pluginDownloadURL: ` + url + `
+`
+		},
+		held:        pluginArchive,
+		waiting:     "Previewing update",
+		step:        "preview",
+		planned:     "+ 2 to create",
+		interrupted: "^C received",
+	}
+}
+
+// pluginArchive returns the archive of a provider plugin of the Pulumi CLI.
+func pluginArchive(t *testing.T) []byte {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), installLimit)
+	defer cancel()
+
+	path, err := sharedFetcher(t).TerraformPlugin(ctx)
+	if err != nil {
+		t.Fatalf("fetch the plugin: %v", err)
+	}
+
+	data, err := fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
+	if err != nil {
+		t.Fatalf("read the plugin: %v", err)
+	}
+
+	return data
 }
 
 // heldFile serves one archive. It holds each answer until release.
@@ -629,6 +761,8 @@ func newHeldFile(t *testing.T, archive []byte) *heldFile {
 		}
 
 		w.Header().Set("Content-Type", "application/gzip")
+		// The Pulumi CLI refuses a plugin whose answer does not name its length.
+		w.Header().Set("Content-Length", strconv.Itoa(len(archive)))
 
 		if _, err := w.Write(archive); err != nil {
 			t.Logf("send the file: %v", err)
@@ -655,7 +789,7 @@ func (h *heldFile) waitForHangup(t *testing.T) {
 	select {
 	case <-h.hungUp:
 	case <-ctx.Done():
-		t.Fatalf("the tool still runs %v after the end of its runner", realRunHangup)
+		t.Fatalf("the tool still runs after %v, but its runner died or its job was canceled", realRunHangup)
 	}
 }
 
@@ -672,13 +806,30 @@ func (h *heldFile) waitForRequest(t *testing.T, env *e2e.Env, id string) {
 	for {
 		select {
 		case <-h.requested:
-			return
+			// A tool that a cancel ended can ask again before it stops. Only a
+			// running job with a claim has a tool, and its phase has a log.
+			if doc := realRunRead(t, env, id); doc.State == "running" && len(doc.Phases) > 0 &&
+				doc.Phases[0].Claims > 0 {
+				return
+			}
 		case <-tick.C:
 			if state := realRunRead(t, env, id).State; realRunEnded(state) {
 				t.Fatalf("the job ended %s before the tool asked for the file:\n%s", state, realRunLog(t, env, id))
 			}
 		case <-ctx.Done():
 			t.Fatalf("no tool asked for the file in %v", realRunLimit)
+		}
+	}
+}
+
+// drain drops the requests and hangups of the held file that are already waiting.
+func (h *heldFile) drain() {
+	for {
+		select {
+		case <-h.requested:
+		case <-h.hungUp:
+		default:
+			return
 		}
 	}
 }

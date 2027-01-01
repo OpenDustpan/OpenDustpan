@@ -1018,3 +1018,16 @@ func TestNestedGroupsOverTheLimitAreErrMethodAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectoryAddressRefusal(t *testing.T) {
+	t.Parallel()
+	s := newSetup(t)
+	m := newMethod(
+		t,
+		s.configWith(func(c *ldapauth.Config) { c.Egress = egress.Rules{Allow: nil, LoopbackForTests: false} }),
+	)
+	_, err := m.Verify(t.Context(), credentials("alice", goodPassword), openGate{})
+	if !errors.Is(err, session.ErrDirectoryAddress) || !errors.Is(err, session.ErrMethodUnavailable) {
+		t.Fatalf("Verify() = %v, want a refused address and an unavailable method", err)
+	}
+}

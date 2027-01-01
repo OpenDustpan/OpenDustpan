@@ -129,11 +129,13 @@ func passwordProviders(cfg *settings, settingsSvc *setting.Service) ([]serverapi
 
 		out = append(out, serverapi.PasswordProvider{
 			Method: m, ID: p.ID, DisplayName: displayNameOr(p.DisplayName, p.ID), AutoCreate: p.AutoCreate,
-			SubjectFailureLimit: limit,
+			SubjectFailureLimit: limit, Stored: nil,
 			LDAP: serverapi.LDAPSettings{
-				AllowedRanges: rangeTexts(
-					p.AllowedRanges,
-				),
+				AllowedRanges:          rangeTexts(p.AllowedRanges),
+				AllowedRangesFlag:      "--ldap-allowed-ranges",
+				BindPasswordRef:        "",
+				BindPasswordSet:        true,
+				CABundle:               "",
 				URL:                    p.URL,
 				BindDN:                 p.BindDN,
 				BaseDN:                 p.BaseDN,

@@ -42,7 +42,8 @@ func samplePending(now time.Time) session.PendingClaims {
 
 	return session.PendingClaims{
 		CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), AuthTime: now, PrincipalID: "prn-alice",
-		Provider: "local", Restriction: session.RestrictionEnrollOnly, Generation: 3, RefreshKey: fill(0x55),
+		Provider: "corp", Restriction: session.RestrictionEnrollOnly, Generation: 3, RefreshKey: fill(0x55),
+		DirectoryURL: "ldaps://dir.example.org", DirectorySubject: "objectGUID", DirectoryVersion: 4,
 		Counts: [][2]string{{"digest-of-alice", "192.0.2.0/24"}},
 	}
 }

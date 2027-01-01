@@ -76,6 +76,35 @@ func TestNewSignInServiceNeedsGroupApplier(t *testing.T) {
 	}
 }
 
+// noRulesStore has each port of the sign-in service before the service
+// classification rules, and does not run the rules.
+type noRulesStore struct {
+	principal.RecordStore
+	session.PrincipalStateStore
+	groupClaimStore
+	principal.TempAdmins
+}
+
+// TestNewSignInServiceNeedsTheRules proves that a store that cannot run the
+// service classification rules fails the build of the sign-in service. No
+// sign-in runs without the rules in silence.
+func TestNewSignInServiceNeedsTheRules(t *testing.T) {
+	t.Parallel()
+
+	st := openClaimStore(t)
+
+	_, err := newSignInService(signInServiceInputs{
+		principals: nil, store: noRulesStore{
+			RecordStore: nil, PrincipalStateStore: nil, groupClaimStore: st, TempAdmins: nil,
+		}, sessions: nil, audit: nil,
+		logger: nil, onAuditFailure: nil, removals: nil, protected: nil, cover: nil,
+		secondFactor: nil, nextToSSO: nil, bindings: nil,
+	})
+	if !errors.Is(err, errSignInStore) || !strings.Contains(err.Error(), "it runs no service classification rules") {
+		t.Fatalf("newSignInService = %v, want %v for the rules", err, errSignInStore)
+	}
+}
+
 // TestProtectedGroupsOfFailsClosed proves that a protection check with no
 // reads fails, and that a missing check
 // reaches the applier as an error, and that the applier then refuses the add
@@ -96,6 +125,7 @@ func TestProtectedGroupsOfFailsClosed(t *testing.T) {
 	res, err := st.GroupClaimApplier(nil, protectedGroupsOf(nil), nil).ApplyGroupClaims(
 		t.Context(), storetest.ServerChange(at, "principal:prn-alice"),
 		principal.GroupClaims{
+			SourceCheck: nil,
 			PrincipalID: "prn-alice", Source: principal.MembershipSourceClaim, SourceID: "oidc-1",
 			Groups: []string{"team"}, Present: true,
 		},

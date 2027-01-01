@@ -115,6 +115,7 @@ func TestTokenIsRefusedAfterAPathWithNoSweep(t *testing.T) {
 
 				res, err := applier.ApplyGroupClaims(t.Context(),
 					storetest.ServerChange(rf.clock.Now(), principal.Ref(rf.holder.ID)), principal.GroupClaims{
+						SourceCheck: nil,
 						PrincipalID: rf.holder.ID, Source: principal.MembershipSourceClaim, SourceID: noSweepIDP,
 						Groups: nil, Present: true,
 					})

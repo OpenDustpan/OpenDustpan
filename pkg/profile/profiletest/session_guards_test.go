@@ -130,6 +130,15 @@ func (s canceledDelete) Delete(
 	return s.Sessions.Delete(ctx, id, owner, fence, entries)
 }
 
+// mustEnd ends the session id of the caller a. No step may have a fault.
+func mustEnd(ctx context.Context, t *testing.T, svc *profile.Service, a *profile.Actor, id string) {
+	t.Helper()
+
+	if err := svc.EndDeniedSession(ctx, a, "acme", id); err != nil {
+		t.Errorf("end the session: %v", err)
+	}
+}
+
 // TestEndDeniedSessionAfterADisconnect ends a session for a client that
 // closed its connection. The session must still end.
 func TestEndDeniedSessionAfterADisconnect(t *testing.T) {
@@ -146,7 +155,7 @@ func TestEndDeniedSessionAfterADisconnect(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	svc.EndDeniedSession(ctx, openActor("admin"), fx.ns, opened.SessionID)
+	mustEnd(ctx, t, svc, openActor("admin"), opened.SessionID)
 
 	_, err = svc.ReadSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID, nil)
 	if !errors.Is(err, profile.ErrNotFound) {
@@ -281,7 +290,7 @@ func (faultNamespaces) GetNamespace(context.Context, namespace.Name) (namespace.
 
 // TestEndDeniedSessionReportsAFailure fails each step of the end of a session
 // after a denial. The log names the step and never the fault, and the entry
-// says what happened to the session.
+// says what happened to the session. A denial with no entry answers the fault.
 func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 	t.Parallel()
 
@@ -289,30 +298,29 @@ func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 		readErr, deleteErr error
 		noNamespace        bool
 		step, reason       string
-		// lost is the number of entries that the server counts as lost.
-		lost int
+		// want is the fault that leaves the denial with no entry.
+		want error
 	}{
 		"the read fails": {
-			readErr: errGetFault, deleteErr: nil, noNamespace: false, step: "read the session", reason: "",
-			lost: 1,
+			readErr: errGetFault, deleteErr: nil, noNamespace: false, step: "read the session", reason: "", want: errGetFault,
 		},
 		"the session is gone before the read": {
 			readErr: profile.ErrNotFound, deleteErr: nil, noNamespace: false, step: "", reason: "",
-			lost: 0,
+			want: nil,
 		},
 		"the namespace read fails": {
 			readErr: nil, deleteErr: nil, noNamespace: true, step: "read the namespace", reason: "",
-			lost: 1,
+			want: errGetFault,
 		},
 		"the delete fails": {
 			readErr: nil, deleteErr: errGetFault, noNamespace: false, step: "delete the session",
 			reason: "the server could not delete the open session after a denied read",
-			lost:   0,
+			want:   nil,
 		},
 		"another read deleted the session": {
 			readErr: nil, deleteErr: profile.ErrNotFound, noNamespace: false, step: "",
 			reason: "the open session ended before the denied read could delete it",
-			lost:   0,
+			want:   nil,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -326,10 +334,8 @@ func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 				t.Fatalf("open: %v", err)
 			}
 
-			var (
-				logs strings.Builder
-				lost atomic.Int64
-			)
+			var lost atomic.Int64
+			var logs strings.Builder
 
 			svc := rebuildOpenService(t, fx, func(c *profile.Config) {
 				c.Sessions = brokenEnd{
@@ -343,14 +349,42 @@ func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 			}, profile.WithLostRefusalCount(func() { lost.Add(1) }))
 
 			before := len(fx.m.entries[fx.ns])
-			svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
+			err = svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
 			checkEndLog(t, logs.String(), tc.step)
 
-			checkLost(t, logs.String(), int(lost.Load()), tc.lost)
+			checkEndFault(t, err, tc.want, logs.String())
+
+			wantLost := int64(0)
+			if tc.want != nil {
+				wantLost = 1
+			}
+			if got := lost.Load(); got != wantLost {
+				t.Errorf("lost refusals = %d, want %d", got, wantLost)
+			}
 
 			checkReasons(t, entriesAfter(fx.m.entries[fx.ns], before), tc.reason)
 		})
 	}
+}
+
+// checkEndFault checks the answer err of the end of a session. A step that leaves the
+// denial with no entry is the answer, and the log then holds the warning.
+func checkEndFault(t *testing.T, err, want error, log string) {
+	t.Helper()
+
+	if want == nil {
+		if err != nil {
+			t.Errorf("error = %v, want none", err)
+		}
+
+		return
+	}
+
+	if !errors.Is(err, want) {
+		t.Errorf("error = %v, want %v", err, want)
+	}
+
+	checkWarning(t, log)
 }
 
 // checkEndLog checks that text names step and no detail, or that it is empty
@@ -366,20 +400,6 @@ func checkEndLog(t *testing.T, text, step string) {
 		if strings.Contains(text, detail) {
 			t.Errorf("log = %q holds %q", text, detail)
 		}
-	}
-}
-
-// checkLost checks that the service counted want lost entries, and that text holds
-// the warning of a lost entry only when there is one.
-func checkLost(t *testing.T, text string, got, want int) {
-	t.Helper()
-
-	if got != want {
-		t.Errorf("lost entries = %d, want %d", got, want)
-	}
-
-	if want > 0 {
-		checkWarning(t, text)
 	}
 }
 
@@ -421,11 +441,11 @@ func TestEndDeniedSessionRefusesHostileInput(t *testing.T) {
 		c.Sessions = brokenEnd{Sessions: c.Sessions, gets: &gets, readErr: nil, deleteErr: nil}
 	})
 
-	svc.EndDeniedSession(t.Context(), nil, fx.ns, profile.NewSessionID())
-	svc.EndDeniedSession(t.Context(), openActor(""), fx.ns, profile.NewSessionID())
+	mustEnd(t.Context(), t, svc, nil, profile.NewSessionID())
+	mustEnd(t.Context(), t, svc, openActor(""), profile.NewSessionID())
 
 	for _, id := range []string{"", "pos-../x", "pos-a\r\nb", "' OR 1=1 --", strings.Repeat("a", 5000)} {
-		svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, id)
+		mustEnd(t.Context(), t, svc, openActor("admin"), id)
 	}
 
 	if gets != 0 {
@@ -452,17 +472,17 @@ func TestEndDeniedSession(t *testing.T) {
 		return readErr
 	}
 
-	fx.svc.EndDeniedSession(t.Context(), nil, fx.ns, opened.SessionID)
-	fx.svc.EndDeniedSession(t.Context(), openActor(""), fx.ns, opened.SessionID)
-	fx.svc.EndDeniedSession(t.Context(), openActor("other"), fx.ns, opened.SessionID)
-	fx.svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, "pos-../x")
+	mustEnd(t.Context(), t, fx.svc, nil, opened.SessionID)
+	mustEnd(t.Context(), t, fx.svc, openActor(""), opened.SessionID)
+	mustEnd(t.Context(), t, fx.svc, openActor("other"), opened.SessionID)
+	mustEnd(t.Context(), t, fx.svc, openActor("admin"), "pos-../x")
 
 	if err := readIt(); err != nil {
 		t.Fatalf("read after the calls of others: %v", err)
 	}
 
 	before := len(fx.m.entries[fx.ns])
-	fx.svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
+	mustEnd(t.Context(), t, fx.svc, openActor("admin"), opened.SessionID)
 	checkReasons(t, entriesAfter(fx.m.entries[fx.ns], before),
 		"the server deletes the open session after a denied read")
 

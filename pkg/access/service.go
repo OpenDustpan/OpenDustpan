@@ -250,6 +250,12 @@ func (s *Service) CreateRole(
 // it at once, as a revoke would. A role that a current grant gives on an
 // object other than the installation keeps data actions only (ErrInUse).
 // The store runs these checks in the transaction of the write.
+//
+// The audit entry names the actions that the update gives and takes away, in
+// the changes "actionsAdded" and "actionsRemoved". The change "selfGrant" with
+// the value "true" says that the caller holds the role and gets an action. The
+// service reads the role and the grants of the caller before the write, so the
+// entry can miss a change that commits in between.
 func (s *Service) UpdateRole(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string, in RoleInput,
 ) (Role, error) {
@@ -266,12 +272,20 @@ func (s *Service) UpdateRole(
 		return Role{}, fmt.Errorf("update role %q: %w", id, err)
 	}
 
+	current := r
+
 	r.Name = in.Name
 	r.Description = in.Description
 	r.Actions = normalizeActions(in.Actions)
 	r.UpdatedAt = s.Now()
 
-	if err := validateRole(r); err != nil {
+	err = validateRole(r)
+	if err != nil {
+		return Role{}, err
+	}
+
+	e, err = s.withRoleChange(ctx, e, caller, current, r)
+	if err != nil {
 		return Role{}, err
 	}
 
@@ -281,7 +295,8 @@ func (s *Service) UpdateRole(
 	// The store runs the checks in the transaction of the write, so a
 	// revoke, a membership change, a grant or a role update that commits
 	// first is visible to them.
-	if err := s.store.UpdateRole(ctx, r, change(e, r.UpdatedAt, RoleRef(id)), w.roleCheck(caller, r)); err != nil {
+	err = s.store.UpdateRole(ctx, r, change(e, r.UpdatedAt, RoleRef(id)), w.roleCheck(caller, r))
+	if err != nil {
 		return Role{}, fmt.Errorf("update role %q: %w", id, err)
 	}
 
@@ -382,7 +397,9 @@ type GrantInput struct {
 // "tokenManagers", the same list for each service principal that is a
 // member of the group, as one line per principal in the form
 // "<principal ID>: <holder>, <holder>", with the lines sorted by principal
-// ID.
+// ID. The audit entry of a grant that the granter gives to itself, or to a
+// group with the granter as a member, holds the change "selfGrant" with the
+// value "true".
 func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Principal, in GrantInput) (Grant, error) {
 	return s.GrantWithTrust(ctx, e, granter, in, nil)
 }
@@ -392,41 +409,9 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 func grantWithReference(
 	ctx context.Context, s *Service, e audit.Entry, granter identity.Principal, in decidedInput,
 ) (Grant, *grantReference, error) {
-	if err := identity.RefuseJobChange(e.JobID, &granter); err != nil {
-		return Grant{}, nil, err
-	}
-
-	role, err := s.grantedRole(ctx, granter, in)
+	role, fence, err := s.checkGrantedRequest(ctx, e, granter, &in)
 	if err != nil {
 		return Grant{}, nil, err
-	}
-
-	if in.Object, err = s.existingObject(ctx, in.Object); err != nil {
-		return Grant{}, nil, err
-	}
-
-	fence, err := s.checkGrant(ctx, in.GrantInput, role)
-	if err != nil {
-		return Grant{}, nil, err
-	}
-
-	// Defense in depth: this reach check runs before the write transaction.
-	// The same cover check runs again in the write transaction in
-	// grantCheck. It stays here so a non-covering caller is refused before
-	// the write takes a lock, and it does not rely on the check in the
-	// transaction. The reach of the principal is read here, before the
-	// write: the reach reads the grants, the roles, the callers and the
-	// principals of the whole installation.
-	if reachErr := s.checkPrincipalReach(ctx, granter, in.Object, role); reachErr != nil {
-		return Grant{}, nil, reachErr
-	}
-
-	if escErr := s.checkEscalation(ctx, granter, in.Object, role); escErr != nil {
-		return Grant{}, nil, escErr
-	}
-
-	if agentErr := s.checkGranteeNotAgent(ctx, e, in.Subject, role); agentErr != nil {
-		return Grant{}, nil, agentErr
 	}
 
 	s, chain, err := s.prepareGrantWrite(ctx, granter, in.Object, in.moreActions()...)
@@ -435,6 +420,10 @@ func grantWithReference(
 	}
 
 	if e, err = s.withTokenManagers(ctx, e, in.Subject); err != nil {
+		return Grant{}, nil, err
+	}
+
+	if e, err = s.withSelfGrant(ctx, e, granter, in.Subject); err != nil {
 		return Grant{}, nil, err
 	}
 
@@ -1317,6 +1306,53 @@ func (s *Service) CheckMove(
 	}
 }
 
+// checkGrantedRequest checks the role, the object, the grant and the reach of
+// a grant before its write transaction, and returns its role and fence.
+func (s *Service) checkGrantedRequest(
+	ctx context.Context, e audit.Entry, granter identity.Principal, in *decidedInput,
+) (Role, namespace.Fence, error) {
+	var noFence namespace.Fence
+
+	if err := identity.RefuseJobChange(e.JobID, &granter); err != nil {
+		return Role{}, noFence, err
+	}
+
+	role, err := s.grantedRole(ctx, granter, *in)
+	if err != nil {
+		return Role{}, noFence, err
+	}
+
+	if in.Object, err = s.existingObject(ctx, in.Object); err != nil {
+		return Role{}, noFence, err
+	}
+
+	fence, err := s.checkGrant(ctx, in.GrantInput, role)
+	if err != nil {
+		return Role{}, noFence, err
+	}
+
+	// Defense in depth: this reach check runs before the write transaction.
+	// The same cover check runs again in the write transaction in
+	// grantCheck. It stays here so a non-covering caller is refused before
+	// the write takes a lock, and it does not rely on the check in the
+	// transaction. The reach of the principal is read here, before the
+	// write: the reach reads the grants, the roles, the callers and the
+	// principals of the whole installation.
+	if err := s.checkPrincipalReach(ctx, granter, in.Object, role); err != nil {
+		return Role{}, noFence, err
+	}
+
+	if err := s.checkEscalation(ctx, granter, in.Object, role); err != nil {
+		return Role{}, noFence, err
+	}
+
+	if err := s.checkGranteeNotAgent(ctx, e, in.Subject, role); err != nil {
+		return Role{}, noFence, err
+	}
+
+	return role, fence, nil
+}
+
 // namespaceDefault builds the default collection and one catch-all placement
 // rule for each tool of ns. The rules hold the creator @server, so a user can
 // tell them from the rules of a person.
@@ -1812,6 +1848,83 @@ func (s *Service) checkNamespaceTokenGranter(
 	return nil
 }
 
+// withSelfGrant returns e with the change "selfGrant" when subject is granter
+// or a group with granter as a current member. It returns e as it is for any
+// other subject.
+func (s *Service) withSelfGrant(
+	ctx context.Context, e audit.Entry, granter identity.Principal, subject Subject,
+) (audit.Entry, error) {
+	own, err := s.authz.subjectsOf(ctx, granter)
+	if err != nil {
+		return e, fmt.Errorf("read the subjects of the granter: %w", err)
+	}
+
+	if !slices.Contains(own, subject) {
+		return e, nil
+	}
+
+	return withChange(e, selfGrantKey, "true"), nil
+}
+
+// selfGrantKey is the key of the audit change that marks a self-grant.
+const selfGrantKey = "selfGrant"
+
+// withChange returns e with one more change that has no old value.
+func withChange(e audit.Entry, key, value string) audit.Entry {
+	e.Changes = append(slices.Clone(e.Changes), audit.Change{
+		Key: key, Old: nil, New: value, Layer: "", TakesEffect: "",
+	})
+
+	return e
+}
+
+// withRoleChange returns e with the actions that the update of the role current
+// to next gives and takes away, and with the mark of a self-grant when caller
+// holds the role and the update gives an action.
+func (s *Service) withRoleChange(
+	ctx context.Context, e audit.Entry, caller identity.Principal, current, next Role,
+) (audit.Entry, error) {
+	added, removed := removedActions(next, current).Actions, removedActions(current, next).Actions
+
+	if len(removed) > 0 {
+		e = withChange(e, "actionsRemoved", joinActions(removed))
+	}
+
+	if len(added) == 0 {
+		return e, nil
+	}
+
+	e = withChange(e, "actionsAdded", joinActions(added))
+
+	own, err := s.authz.subjectsOf(ctx, caller)
+	if err != nil || len(own) == 0 {
+		return e, err
+	}
+
+	for chunk := range slices.Chunk(own, MaxLimit) {
+		grants, err := s.store.GrantsOfSubjects(ctx, chunk)
+		if err != nil {
+			return e, fmt.Errorf("read the grants of the caller: %w", err)
+		}
+
+		if slices.ContainsFunc(grants, func(g Grant) bool { return g.Role == next.ID }) {
+			return withChange(e, selfGrantKey, "true"), nil
+		}
+	}
+
+	return e, nil
+}
+
+// joinActions returns actions as one line.
+func joinActions(actions []identity.Action) string {
+	names := make([]string, 0, len(actions))
+	for _, a := range actions {
+		names = append(names, string(a))
+	}
+
+	return strings.Join(names, ", ")
+}
+
 // withTokenManagers returns e with the change "tokenManagers" when subject
 // is a service principal: the sorted holders of principal:manage-tokens on
 // it. When subject is a group, it returns e with one change "tokenManagers"
@@ -1933,6 +2046,12 @@ func (s *Service) fenceOf(ctx context.Context, obj identity.Object) (namespace.F
 // namespace:manage-principal-tokens when granter holds neither every data
 // action on the namespace of obj nor server:manage-access. A grant, a
 // revoke, a change of who holds a grant and a change of a role all run it.
+//
+// One stored action opens one exception: a holder of
+// installation:grant-gate-breaker gives and takes away the break-glass
+// actions of a gate in error without holding them. An administrator then does
+// not have the pass all the time, and can still take it away. The exception
+// covers these actions only, so each other action of the role needs its own.
 func (s *Service) checkEscalation(
 	ctx context.Context,
 	granter identity.Principal,
@@ -1964,6 +2083,11 @@ func (s *Service) checkEscalation(
 		}
 	}
 
+	missing, err = s.withoutGrantableBreakGate(ctx, granter, missing)
+	if err != nil {
+		return err
+	}
+
 	if len(missing) == 0 {
 		return nil
 	}
@@ -1981,6 +2105,33 @@ func (s *Service) checkEscalation(
 			ErrEscalation, granter.Subject, missing[0].Action, obj.String()),
 		missing: missing,
 	}
+}
+
+// withoutGrantableBreakGate returns missing without the break-glass actions of
+// a gate in error when granter holds installation:grant-gate-breaker on the
+// installation. It returns missing as it is for any other granter. When the
+// read of the grants fails, it returns an error and missing as it is, so a
+// caller that reads only the actions refuses too.
+func (s *Service) withoutGrantableBreakGate(
+	ctx context.Context, granter identity.Principal, missing []HeldAction,
+) ([]HeldAction, error) {
+	grantable := breakGateActions()
+	isGrantable := func(h HeldAction) bool { return slices.Contains(grantable, h.Action) }
+
+	if !slices.ContainsFunc(missing, isGrantable) {
+		return missing, nil
+	}
+
+	err := s.authz.Authorize(ctx, granter, identity.ActionInstallationGrantGateBreaker, identity.ServerObject())
+	if errors.Is(err, identity.ErrDenied) {
+		return missing, nil
+	}
+
+	if err != nil {
+		return missing, fmt.Errorf("check who can give the break-glass of a gate in error: %w", err)
+	}
+
+	return slices.DeleteFunc(missing, isGrantable), nil
 }
 
 // escalationError reports a role with actions that the granter does not hold
@@ -2073,7 +2224,16 @@ func refuseReach(ctx context.Context, principalID string, check reachCheck, err 
 		refusal := principalReachRefusal(ctx, check.holder, principalID, check.missing, nil)
 		refusal.text += check.target.DisabledText(ctx, check.holder, check.missing)
 
-		return refusal
+		// The text names no principal that the caller cannot read, and the hint
+		// follows the same rule.
+		readable, err := check.holder.Has(
+			ctx, identity.ActionServerReadPrincipals, identity.PrincipalObject(principalID),
+		)
+		if err != nil || !readable {
+			return refusal
+		}
+
+		return WithBreakGlassHint(ctx, refusal, check.holder, check.target, check.missing)
 	}
 
 	// Defense in depth: the missing actions above are empty only when the
@@ -2087,7 +2247,8 @@ func refuseReach(ctx context.Context, principalID string, check reachCheck, err 
 }
 
 // reachCheck is the result of the reach compare of a grant: the reach of the
-// granter, the cover proof, and the actions that the granter lacks.
+// granter, the reach of the principal, the cover proof, and the actions that
+// the granter lacks.
 type reachCheck struct {
 	holder  Reach
 	target  Reach

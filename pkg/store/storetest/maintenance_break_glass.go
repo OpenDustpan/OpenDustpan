@@ -558,7 +558,7 @@ func applyNoticeBackup(t *testing.T, s any, x revExport, d backup.SwapDecision) 
 	}
 	in := backup.RestoreStageInput{
 		Open:      x.sink.read,
-		Want:      x.sum,
+		Want:      backup.WantOf(x.sum),
 		Files:     x.files,
 		Options:   StageAs(t, s),
 		Strip:     false,
@@ -567,6 +567,7 @@ func applyNoticeBackup(t *testing.T, s any, x revExport, d backup.SwapDecision) 
 	if _, _, err = st.StageRestore(t.Context(), area, in); err != nil {
 		t.Fatal(err)
 	}
+	confirmFoundStay(t, st, held.Claim.Step(backup.RestoreStepSwap), id)
 	_, err = st.ApplyRestoreArea(t.Context(), held.Claim.Step(backup.RestoreStepSwap), area, d)
 	return id, err
 }
@@ -642,7 +643,7 @@ func testDisableReplayWithoutID(t *testing.T, s RevocationStore) {
 	if len(before) != 1 {
 		t.Fatal("want one live notice")
 	}
-	if _, err := s.StagePortable(ctx, x.sink.read, x.sum, x.files, StageAs(t, s)); err != nil {
+	if _, err := s.StagePortable(ctx, x.sink.read, backup.WantOf(x.sum), x.files, StageAs(t, s)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ApplyStaging(ctx); !errors.Is(err, principal.ErrBreakGlassNoticeFailed) {

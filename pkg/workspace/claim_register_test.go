@@ -196,6 +196,7 @@ func (f *claimFixture) registry() *workspace.ClaimRegistry {
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         f.store,
+		Clock:         nil,
 		Now:           func() time.Time { return now },
 		Lease:         0,
 	})
@@ -921,6 +922,7 @@ func TestApplyClaimDeniedAfterLeaseEnd(t *testing.T) {
 				Plans:         claimplantest.Managed,
 				CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 				Store:         &leasedClaimStore{MemoryClaimStore: f.store, lease: tc.lease},
+				Clock:         nil,
 				Now:           func() time.Time { return now },
 				Lease:         0,
 			})

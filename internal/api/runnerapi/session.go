@@ -917,7 +917,7 @@ func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol
 		Session:           sess.ID,
 		ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
 		Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
-		AssignmentVersion: runner.AssignmentVersion,
+		AssignmentVersion: sp.op.Version,
 		Assignment: protocol.Assignment{
 			Namespace:      sp.pool.Namespace.String(),
 			Unit:           "",
@@ -935,7 +935,20 @@ func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol
 			GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper:      sp.pool.GitCredentials.Helper,
 			Profile:        "",
+			Profiles:       nil,
 		},
+	}
+}
+
+// assignedFiles returns the file metadata for the claimed job.
+func assignedFiles(files *job.FileSet) *protocol.FileSet {
+	if files == nil {
+		return nil
+	}
+
+	return &protocol.FileSet{
+		Digest: files.Digest, ManifestSize: files.ManifestSize, TarSize: files.TarSize,
+		Limits: protocol.FileSetLimits(files.Limits),
 	}
 }
 
@@ -969,6 +982,13 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		return none, fmt.Errorf("assignment: %w", err)
 	}
 	kind := j.Phases[sp.claim.Phase].Kind
+	// Defense in depth: a restored operation and job may disagree. Never
+	// give a launcher inputs outside the version it claimed.
+	version, err := j.Spec.AssignmentVersion(kind)
+	if err != nil || !job.AssignmentMatches(sp.op.Version, version) {
+		return none, fmt.Errorf("%w: job inputs do not match the claimed assignment", runner.ErrInvalid)
+	}
+	files, names := j.Spec.RunInputs()
 	unit := j.Spec.Unit
 
 	if kind == job.PhaseApply {
@@ -984,22 +1004,61 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 
 	resp := protocol.SessionResponse{
 		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
-		AssignmentVersion: runner.AssignmentVersion,
+		AssignmentVersion: sp.op.Version,
 		Assignment: protocol.Assignment{
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
-			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: code, FileSet: nil, Variables: false,
+			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: code,
+			FileSet: assignedFiles(files), Variables: len(names) != 0,
 			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			TimeLimit: protocol.FromStd(phaseTimeLimit(&j, sp.claim.Phase)),
-			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
+			GitHelper: sp.pool.GitCredentials.Helper, Profile: "", Profiles: assignmentProfiles(j.Spec.Profiles),
 		},
 	}
 
-	if planErr := h.fillPlan(r, &j, &sp, sess, &resp.Assignment); planErr != nil {
-		return none, planErr
+	markValueSteps(&resp.Assignment)
+
+	if err := h.checkAssignment(r, &j, &sp, sess, &resp.Assignment); err != nil {
+		return none, err
+	}
+	return resp, nil
+}
+
+// checkAssignment adds the stored plan when the phase applies one and
+// checks the claim before the server returns the run inputs.
+func (h *Handler) checkAssignment(
+	r *http.Request, j *job.Job, sp *sessionPhase, sess *runner.Session, a *protocol.Assignment,
+) error {
+	if err := h.fillPlan(r, j, sp, sess, a); err != nil {
+		return err
+	}
+	if a.FileSet == nil && !a.Variables {
+		return nil
 	}
 
-	return resp, nil
+	// Defense in depth: the version check does not bind the job to this
+	// session. Use the same binding as a stored plan, even when the phase
+	// has no plan to apply.
+	err := checkPlanBinding(j, sp, sess.Operation)
+	if err == nil {
+		phase := &j.Phases[sp.claim.Phase]
+		switch {
+		case j.Current != sp.claim.Phase || phase.Executor != sess.Runner || j.Spec.Pool != sp.pool.ID:
+			err = runner.ErrClaimLost
+		case j.State != job.StateRunning && j.State != job.StateCanceling:
+			err = runner.ErrClaimLost
+		default:
+			// A claim can expire during the job read. Check the session again
+			// on the database clock, independently of the handoff exchange.
+			_, err = h.handoffs.Session(r.Context(), sess.ID)
+		}
+	}
+	if err != nil {
+		reason := fmt.Sprintf("inputs refused: reason %s; phase %d", lookupRefusalReason(err), sp.claim.Phase)
+		h.recordAssignmentRefusal(r, sp, sess.Runner, reason)
+		return fmt.Errorf("check the session of the job inputs: %w", err)
+	}
+	return nil
 }
 
 // gitModeOf returns the git credential mode of g with its default made
@@ -1040,7 +1099,7 @@ func stepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current i
 		out = append(out, protocol.Step{
 			Name: s.Name, Role: string(s.Role), Args: s.Args, Env: s.Env, Dir: s.Dir,
 			Timeout: protocol.FromStd(s.Timeout), AllowFailure: s.AllowFailure, ChangesResources: s.ChangesResources,
-			CountResources: false, Outputs: outputs,
+			CountResources: false, Outputs: outputs, TakesValues: false,
 		})
 	}
 

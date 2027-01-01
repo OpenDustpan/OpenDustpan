@@ -182,6 +182,7 @@ func testRetractInvalid(t *testing.T, s Store) {
 		{"no reason", noReason, profile.ErrInvalid},
 		{"no author", noAuthor, profile.ErrInvalid},
 		{"the revision replaces itself", retractOf(ns.Name, p, 2, 2), profile.ErrInvalid},
+		{"no replacement", retractOf(ns.Name, p, 2, 0), profile.ErrInvalid},
 		{"revision 0", retractOf(ns.Name, p, 0, 2), profile.ErrInvalid},
 		{"a retracted replacement", retractOf(ns.Name, p, 2, 1), profile.ErrInvalid},
 		{"the tag latest", retractOf(ns.Name, p, 2, 3, profile.TagLatest), profile.ErrInvalid},

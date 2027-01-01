@@ -5,12 +5,15 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/internal/registry/sweep"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -247,6 +250,28 @@ func (s *Server) ManualLocks() *manuallock.Service {
 // A test calls it to drive the sweep of a started server.
 func (s *Server) ArtifactSweeper() *job.ArtifactSweeper {
 	return s.artifactSweeper
+}
+
+var errNoRegistrySweep = errors.New("the server has no schedule and no kind of the registry sweep")
+
+// RunRegistrySweep runs the step of the registry sweep under claim, as the
+// runner does. It fails when the server does not schedule the sweep each hour.
+func (s *Server) RunRegistrySweep(ctx context.Context, claim durable.Claim) ([]byte, error) {
+	scheduled := slices.ContainsFunc(s.jobSchedules(), func(d durable.ScheduleSpec) bool {
+		return d.Name == sweep.Name && d.Kind == sweep.Kind && d.Interval == time.Hour
+	})
+
+	for _, k := range s.jobKinds() {
+		if scheduled && k.Kind == sweep.Kind && len(k.Steps) == 1 {
+			var op durable.Operation
+
+			op.Claim = claim
+
+			return k.Steps[0].Run(ctx, durable.StepContext{Operation: op, Fence: claim.Step(k.Steps[0].Name)})
+		}
+	}
+
+	return nil, errNoRegistrySweep
 }
 
 // UngatedHandler returns the root handler before the start gate and the

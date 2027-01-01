@@ -469,7 +469,7 @@ func gateScopeOf(r *http.Request, obj identity.Object) (gate.Scope, error) {
 			return gate.Scope{}, fmt.Errorf("%w: collection %q", identity.ErrInvalidObject, c)
 		}
 
-		return gate.CollectionScope(ns, name), nil
+		return withExpectedID(r, gate.CollectionScope(ns, name))
 	}
 
 	if tool := r.PathValue("tool"); tool != "" {
@@ -479,7 +479,7 @@ func gateScopeOf(r *http.Request, obj identity.Object) (gate.Scope, error) {
 				r.PathValue("name"), tool)
 		}
 
-		return scope, nil
+		return withExpectedID(r, scope)
 	}
 
 	return gate.NamespaceScope(ns), nil
@@ -584,6 +584,7 @@ func (h *Handler) writeGate(
 	var warnings []string
 
 	serveGateSet(h, w, r, p, gateSet[gate.Gate]{
+		object: obj,
 		put: func(w http.ResponseWriter, r *http.Request) (gate.Gate, error) {
 			return h.putGate(w, r, gateCall{principal: p, object: obj, warnings: &warnings})
 		},
@@ -698,7 +699,10 @@ func gateFrom(scope gate.Scope, id gate.ID, in gateBody) gate.Gate {
 func (h *Handler) removeGate(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	h.serveGateRemove(w, r, p, func(r *http.Request) error { return h.deleteGate(r, p, obj) }, h.refuseGate)
+	h.serveGateRemove(w, r, p, gateRemove{
+		object: obj, refuse: h.refuseGate,
+		remove: func(r *http.Request) error { return h.deleteGate(r, p, obj) },
+	})
 }
 
 // deleteGate deletes the gate of the request r.
@@ -775,6 +779,7 @@ func (h *Handler) writeAccessLimit(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	serveGateSet(h, w, r, p, gateSet[gate.AccessLimit]{
+		object: obj,
 		put: func(w http.ResponseWriter, r *http.Request) (gate.AccessLimit, error) {
 			return h.putAccessLimit(w, r, p, obj)
 		},
@@ -995,7 +1000,10 @@ type objectRemoval struct {
 func (h *Handler) removeObject(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, spec objectRemoval,
 ) {
-	h.serveGateRemove(w, r, p, func(r *http.Request) error { return h.deleteObject(r, p, obj, spec) }, h.refuseGate)
+	h.serveGateRemove(w, r, p, gateRemove{
+		object: obj, refuse: h.refuseGate,
+		remove: func(r *http.Request) error { return h.deleteObject(r, p, obj, spec) },
+	})
 }
 
 // deleteObject deletes the object of the request r.

@@ -19,19 +19,20 @@ const someChanges = "sha256:c0ffee"
 
 // cleanupCases returns the cases of BeginCommit and SetCleanup.
 func cleanupCases() []recorderCase {
-	return []recorderCase{
+	return append(noPushCases(), []recorderCase{
 		{"commit: the begin stores the intent and the step together", testBeginCommit},
 		{"commit: a gate during a wait does not hide a push", testPostponeGate},
 		{"commit: many gates end a job, and the next job runs", testManyGates},
 		{"commit: an intent that is not valid, or a phase of a runner, is ErrInvalid", testBeginCommitInvalid},
 		{"commit: a lost claim, a stale fence and a cancel store no intent", testBeginCommitRefused},
 		{"commit: a cancel of a direct push that began says that the commit can exist", testCanceledPush},
+		{"commit: a cancel of a delivery that waits for its next claim checks the record", testCancelWaiting},
 		{"commit: the expiry of a direct push that began says that the commit can exist", testExpiredPush},
 		{"commit: the reconcile ends a canceled push whose operation is lost", testReconcileLostPush},
 		{"cleanup: the result is stored with its audit entries, one time", testSetCleanup},
 		{"cleanup: a job with nothing to clean up is ErrInvalid", testSetCleanupInvalid},
 		{"cleanup: a stale fence and an entry of another namespace change nothing", testSetCleanupFenced},
-	}
+	}...)
 }
 
 // intentOf returns a valid intent for the job of a.
@@ -227,6 +228,130 @@ func testCanceledPush(t *testing.T, h RecorderHarness) {
 		if j.State != state || got != tc.want {
 			t.Fatalf("%s: job = %s with the reason %q, want %s and the trailer: %t", tc.name, j.State, j.Reason,
 				state, tc.want)
+		}
+	}
+}
+
+// waitingCancel is one job of testCancelWaiting. Its executor began the steps, recorded
+// its delivery when delivered is true, and gave the phase back.
+type waitingCancel struct {
+	name      string
+	delivery  job.Delivery
+	steps     []string
+	delivered bool
+	want      job.State
+}
+
+// testCancelWaiting cancels jobs whose executor gave back the deliver phase. No executor
+// looks for the change any more, so a push or a review request that began ends the job
+// failed unless the direct push is already on record. A recorded push refuses
+// the cancel. The commit of a review request alone is only on the branch of the job.
+func testCancelWaiting(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	commit, review := job.WriteBackStepCommit, job.WriteBackStepReview
+
+	for _, tc := range []waitingCancel{
+		{"push-not-begun", job.DeliveryDirectPush, nil, false, job.StateCanceled},
+		{"push-begun", job.DeliveryDirectPush, []string{commit}, false, job.StateFailed},
+		{"review-commit", job.DeliveryReviewRequest, []string{commit}, false, job.StateCanceled},
+		{"review-open", job.DeliveryReviewRequest, []string{commit, review}, false, job.StateFailed},
+		{"review-recorded", job.DeliveryReviewRequest, []string{commit, review}, true, job.StateFailed},
+		{"push-recorded", job.DeliveryDirectPush, []string{commit}, true, job.StateDispatched},
+	} {
+		tc.run(t, h, f)
+	}
+}
+
+func (tc waitingCancel) run(t *testing.T, h RecorderHarness, f fixture) {
+	t.Helper()
+
+	unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", tc.name)
+	if err != nil {
+		t.Fatalf("CreateUnit(%s) = %v", tc.name, err)
+	}
+
+	writeBack(t, h.Harness, f, unit, tc.delivery)
+	a := claimOf(t, h.Harness, runnerOne, longRenew, job.KindWriteBack)
+	tc.record(t, h, a)
+
+	if err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
+		t.Fatalf("%s: Release = %v", tc.name, err)
+	}
+
+	if tc.delivered && tc.delivery == job.DeliveryDirectPush {
+		checkRecordedPush(t, h, f, a.Claim.Job)
+
+		return
+	}
+
+	got := cancelJob(t, h.Harness, f, a.Claim.Job)
+	if stored := jobOf(t, h.Harness, a.Claim.Job); got.State != tc.want || stored.State != tc.want {
+		t.Fatalf("%s: job after the cancel = %s, stored %s; want %s", tc.name, got.State, stored.State, tc.want)
+	}
+
+	noWork(t, h.Harness, runnerTwo, job.KindWriteBack, "after the cancel of "+tc.name)
+
+	if tc.delivery == job.DeliveryReviewRequest && !followUp(t, h.Harness, a.Claim.Job, job.KindAbandon) {
+		t.Fatalf("%s: the cancel started no %s operation", tc.name, job.KindAbandon)
+	}
+}
+
+func checkRecordedPush(t *testing.T, h RecorderHarness, f fixture, id job.ID) {
+	t.Helper()
+
+	cur := jobOf(t, h.Harness, id)
+	_, err := h.Jobs.Apply(
+		t.Context(),
+		change(&cur, job.EventCancel),
+		f.fence,
+		[]audit.Entry{entry(cur.Spec.Unit, job.ActionJobCancel)},
+	)
+	if !errors.Is(err, job.ErrDelivered) {
+		t.Fatalf("cancel after the direct push = %v, want ErrDelivered", err)
+	}
+
+	if stored := jobOf(t, h.Harness, cur.ID); stored.Version != cur.Version || stored.State != job.StateDispatched {
+		t.Fatalf("refused cancel changed job %s to version %d in %s", cur.ID, stored.Version, stored.State)
+	}
+
+	next := claimOf(t, h.Harness, runnerTwo, longRenew, job.KindWriteBack)
+	if next.Claim.Job != id {
+		t.Fatalf("next claim = %s, want %s", next.Claim.Job, id)
+	}
+
+	if err := h.Claimer.Finish(t.Context(), next.Claim, succeeded()); err != nil {
+		t.Fatalf("finish the recorded push: %v", err)
+	}
+
+	got := jobOf(t, h.Harness, id)
+	if got.State != job.StateAwaitingState || got.Delivery == nil ||
+		got.Delivery.Commit != commitDef {
+		t.Fatalf("job after the next claim = %s, want awaiting-state with the recorded commit", got.State)
+	}
+}
+
+// record writes the steps and the delivery of tc under the claim of a.
+func (tc waitingCancel) record(t *testing.T, h RecorderHarness, a *job.Assignment) {
+	t.Helper()
+
+	for _, step := range tc.steps {
+		var err error
+		if step == job.WriteBackStepCommit {
+			err = h.Recorder.BeginCommit(t.Context(), a.Claim, intentOf(a))
+		} else {
+			err = h.Recorder.BeginStep(t.Context(), a.Claim, step)
+		}
+
+		if err != nil {
+			t.Fatalf("%s: begin of step %s = %v", tc.name, step, err)
+		}
+	}
+
+	if tc.delivered {
+		if err := h.Recorder.Delivered(t.Context(), a.Claim, delivered(commitDef, tc.delivery)); err != nil {
+			t.Fatalf("%s: Delivered = %v", tc.name, err)
 		}
 	}
 }

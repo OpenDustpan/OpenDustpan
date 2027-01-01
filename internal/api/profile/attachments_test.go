@@ -462,7 +462,7 @@ func (testPrincipals) IDOf(_ context.Context, subject string) (string, error) {
 		return "", nil
 	}
 
-	return "prn-" + subject, nil
+	return "prn-" + strings.NewReplacer(":", "-", ",", "-").Replace(subject), nil
 }
 
 // testAttachments returns the attachment service over the store.

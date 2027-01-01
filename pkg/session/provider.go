@@ -27,6 +27,7 @@ type ProviderStore interface {
 	// counts the principals of id. When CheckFirstBinding refuses the
 	// binding, it writes no record and returns ErrBindingLost for a
 	// directory or ErrProviderHasPeople for another kind of provider.
+	// It returns ErrDirectoryInUse when another stored provider has the directory URL.
 	BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error)
 }
 
@@ -59,7 +60,7 @@ func (issuerChangedError) Unwrap() error { return ErrIssuerChanged }
 // identifies its people. For an OpenID provider that is its Issuer. For a
 // plain OAuth 2.0 provider, Issuer is empty, and its UserinfoURL identifies
 // its people instead. For an LDAP provider, Issuer is empty and DirectoryURL,
-// the URL of its directory, identifies its people. For a CAS provider, only
+// the URL of its directory, and DirectorySubject identify its people. For a CAS provider, only
 // CASServerURL and CASSubjectAttribute are set, and both identify its people.
 // For a header provider, only HeaderIssuer and HeaderKeySource are set: the
 // issuer of the signed token, and the key URL. The ARN of the load balancer and
@@ -69,6 +70,7 @@ type Provider struct {
 	Issuer              string
 	UserinfoURL         string
 	DirectoryURL        string
+	DirectorySubject    string
 	CASServerURL        string
 	CASSubjectAttribute string
 	HeaderIssuer        string
@@ -86,7 +88,7 @@ const subjectBindingSuffix = "#sub"
 // binding returns the form in which a store records p: the issuer in the
 // form of NormalizeIssuer, or for a plain OAuth 2.0 provider the user-info
 // URL in the form of NormalizeEndpoint, then "#sub", or for an LDAP provider
-// "ldap:" and the directory URL in the form of NormalizeDirectoryURL.
+// "ldap:" and the directory URL in the form of NormalizeDirectoryURL, "#" and the subject attribute.
 // BindProviders checks the directory URL before it calls binding, so the
 // fallback to the raw text is not reachable there. For a CAS provider it is
 // "cas:", the server URL, "#" and the subject attribute. For a header provider
@@ -103,10 +105,10 @@ func (p Provider) binding() string {
 	if p.DirectoryURL != "" {
 		n, err := NormalizeDirectoryURL(p.DirectoryURL)
 		if err != nil {
-			return directoryBindingPrefix + p.DirectoryURL
+			n = p.DirectoryURL
 		}
 
-		return directoryBindingPrefix + n
+		return directoryBindingPrefix + n + subjectMark + p.DirectorySubject
 	}
 
 	if p.Issuer == "" {
@@ -149,6 +151,11 @@ func BindProviders(ctx context.Context, store ProviderStore, providers []Provide
 			return bindingLostError{id: p.ID, unproved: errors.Is(err, errBindingUnproved)}
 		}
 
+		// The refusal of a used directory is one sentence that names both IDs.
+		if errors.Is(err, ErrDirectoryInUse) {
+			return err
+		}
+
 		if err != nil {
 			return fmt.Errorf("record the issuer of sign-in provider %q: %w", p.ID, err)
 		}
@@ -157,14 +164,14 @@ func BindProviders(ctx context.Context, store ProviderStore, providers []Provide
 			continue
 		}
 
-		return p.bindingChanged(recorded)
+		return p.changed(recorded)
 	}
 
 	return nil
 }
 
-// bindingChanged describes what changed for this kind of provider.
-func (p Provider) bindingChanged(recorded string) error {
+// changed describes what changed for this kind of provider.
+func (p Provider) changed(recorded string) error {
 	if p.hasHeader() {
 		return headerChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
 	}
@@ -213,6 +220,14 @@ func checkProviderText(p Provider) error {
 		if _, err := NormalizeDirectoryURL(p.DirectoryURL); err != nil {
 			return fmt.Errorf("sign-in provider %q: %w", p.ID, err)
 		}
+
+		// Defense in depth: the flag parser and the LDAP client check the
+		// subject attribute too. This check stays so that a caller of the
+		// session layer cannot record an attribute that can change. It does
+		// not rely on those checks.
+		if !ValidDirectorySubject(p.DirectorySubject) {
+			return fmt.Errorf("sign-in provider %q: %w", p.ID, ErrDirectorySubject)
+		}
 	}
 
 	// Defense in depth: the flag parser, NewServer and the sign-in client
@@ -254,7 +269,33 @@ type directoryChangedError struct {
 }
 
 func (e directoryChangedError) Error() string {
+	// A record with no directory prefix belongs to an issuer or to a plain OAuth
+	// 2.0 provider. A rebind refuses such an ID, so the text does not name it.
+	if !strings.HasPrefix(e.recorded, directoryBindingPrefix) {
+		return fmt.Sprintf("sign-in provider %q has a record of another kind of identity provider in the database, "+
+			"and the subjects of its people are not those of the directory, so set a new provider ID (--ldap-provider)",
+			e.id)
+	}
+
 	recorded := displayRecordedDirectory(e.recorded)
+
+	was, now := RecordedDirectorySubject(e.recorded), RecordedDirectorySubject(e.configured)
+	if was == "" {
+		return fmt.Sprintf(
+			"sign-in provider %q has a record with the directory URL %q and no valid subject attribute, "+
+				"so the server cannot prove which person each account belongs to: start without the LDAP flags, call "+
+				rebindProcedure+". Add \"subject\" with the attribute that the provider had to the body",
+			e.id,
+			recorded,
+			e.id,
+		)
+	}
+
+	if was != now {
+		return fmt.Sprintf("sign-in provider %q has the subject attribute %q in the database and %q in the "+
+			"configuration, and each person would get a new account, so set the attribute (--ldap-subject) back to %q, "+
+			"or set a new provider ID (--ldap-provider)", e.id, was, now, was)
+	}
 
 	return fmt.Sprintf("sign-in provider %q has the directory URL %q in the database and the directory URL %q in "+
 		"the configuration, so set the URL (--ldap-url) back to %q, or set a new provider ID (--ldap-provider) for "+
@@ -279,6 +320,8 @@ func displayRecordedDirectory(row string) string {
 	if !ok {
 		return notValidDirectoryURL
 	}
+
+	raw, _, _ = strings.Cut(raw, subjectMark)
 
 	n, err := NormalizeDirectoryURL(raw)
 	if err != nil {

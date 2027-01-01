@@ -337,6 +337,29 @@ func (p *serverProc) stop() (time.Duration, error) {
 	return time.Since(began), nil
 }
 
+// errNotRunning reports a kill of a server that does not run.
+var errNotRunning = errors.New("the server does not run")
+
+// kill sends SIGKILL to the process group and waits until the process ended.
+// It leaves the health as it is: the balancer must find out by itself.
+func (p *serverProc) kill() error {
+	p.mu.Lock()
+	cmd, done := p.cmd, p.done
+	p.mu.Unlock()
+
+	if cmd == nil || done == nil {
+		return fmt.Errorf("%w: server %d", errNotRunning, p.index)
+	}
+
+	if err := signalGroup(cmd, syscall.SIGKILL); err != nil {
+		return fmt.Errorf("kill server %d: %w", p.index, err)
+	}
+
+	<-done
+
+	return nil
+}
+
 // logWindow is the size of the log tail that the start reads.
 const logWindow = 8192
 
@@ -527,12 +550,11 @@ func (b *balancer) watch(ctx context.Context) {
 
 			for _, proc := range b.procs {
 				wait.Go(func() {
-					// A process that is stopped or starting keeps the state
-					// that start and stop set; only a running process is checked.
-					if proc.pid() != 0 {
-						gen := proc.generation()
-						proc.setHealthyIf(gen, proc.probeReady(ctx))
-					}
+					// A process that ended is not healthy, also when nobody
+					// stopped it. The generation comes first, so a start or
+					// a stop during the check wins over its result.
+					gen := proc.generation()
+					proc.setHealthyIf(gen, proc.pid() != 0 && proc.probeReady(ctx))
 				})
 			}
 

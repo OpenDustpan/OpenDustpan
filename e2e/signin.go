@@ -112,7 +112,10 @@ type signInSetup struct {
 	ldap *ldaptest.Server
 	// ldapGroups turns the group source memberOf on for the LDAP providers.
 	ldapGroups bool
-	shared     bool
+	// storedLDAPFile is the password file of the stored LDAP providers that the
+	// server binary lists, or empty.
+	storedLDAPFile string
+	shared         bool
 	// mu makes the sign-ins of PersonalToken take turns: the test
 	// provider signs in one person at a time.
 	mu sync.Mutex
@@ -222,10 +225,12 @@ func newSignInSetup(
 		bindIP:     bindIP,
 		ldap:       nil,
 		ldapGroups: false,
-		shared:     shared != nil,
-		mu:         sync.Mutex{},
-		adminMu:    sync.Mutex{},
-		adminID:    "",
+
+		storedLDAPFile: "",
+		shared:         shared != nil,
+		mu:             sync.Mutex{},
+		adminMu:        sync.Mutex{},
+		adminID:        "",
 	}
 }
 
@@ -328,8 +333,14 @@ func NewEnvWithSignInSecretInVariable(ctx context.Context, tb testing.TB, cli In
 	tb.Helper()
 
 	return startSignInEnvWith(ctx, tb, cli, store, signInEnvOptions{
-		issuer: nil, ldap: nil, ldapGroups: false, realTime: false, ipAllowlists: false, secretInVariable: true,
-		binary: false,
+		issuer:           nil,
+		ldap:             nil,
+		ldapGroups:       false,
+		storedLDAP:       nil,
+		realTime:         false,
+		ipAllowlists:     false,
+		secretInVariable: true,
+		binary:           false,
 	})
 }
 
@@ -359,6 +370,7 @@ func NewEnvWithIssuer(ctx context.Context, tb testing.TB, cli Install, store Sto
 			issuer:           issuer,
 			ldap:             nil,
 			ldapGroups:       false,
+			storedLDAP:       nil,
 			realTime:         true,
 			ipAllowlists:     false,
 			secretInVariable: false,
@@ -379,17 +391,25 @@ func NewEnvWithIPAllowlistsAndSignIn(ctx context.Context, tb testing.TB, cli Ins
 		cli,
 		store,
 		signInEnvOptions{
-			issuer: nil, ldap: nil, ldapGroups: false, realTime: true, ipAllowlists: true, secretInVariable: false,
-			binary: false,
+			issuer:           nil,
+			ldap:             nil,
+			ldapGroups:       false,
+			storedLDAP:       nil,
+			realTime:         true,
+			ipAllowlists:     true,
+			secretInVariable: false,
+			binary:           false,
 		},
 	)
 }
 
 // signInEnvOptions are the switches of a sign-in env.
 type signInEnvOptions struct {
-	issuer           *OIDCIssuerFake
-	ldap             *ldaptest.Server
-	ldapGroups       bool
+	issuer     *OIDCIssuerFake
+	ldap       *ldaptest.Server
+	ldapGroups bool
+	// storedLDAP are the directories that may get the password of the stored providers.
+	storedLDAP       []*ldaptest.Server
 	realTime         bool
 	ipAllowlists     bool
 	secretInVariable bool
@@ -411,6 +431,7 @@ func startSignInEnv(ctx context.Context, tb testing.TB, cli Install, store Store
 			issuer:           nil,
 			ldap:             nil,
 			ldapGroups:       false,
+			storedLDAP:       nil,
 			realTime:         realTime,
 			ipAllowlists:     false,
 			secretInVariable: false,
@@ -435,6 +456,7 @@ func startSignInEnvWith(ctx context.Context, tb testing.TB, cli Install, store S
 		issuer:                 opts.issuer,
 		ldap:                   opts.ldap,
 		ldapGroups:             opts.ldapGroups,
+		storedLDAP:             opts.storedLDAP,
 		signIn:                 true,
 		signInSecretInVariable: opts.secretInVariable,
 		signInRealTime:         realTime,

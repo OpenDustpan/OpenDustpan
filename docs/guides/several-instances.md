@@ -511,6 +511,12 @@ Some work runs for longer than these values. It has its own limit for each state
 
 This work sets its limits for its own transaction only. The work then gives its connection back to the pool. The server resets the session of that connection (`RESET ALL`). So the next request gets the values of the table above. The reset has a limit of 2 seconds. When the reset fails, the server closes the connection.
 
+A write keeps its namespace for at most 20 seconds. PostgreSQL counts the time from the moment that the write holds the namespace, not from its wait. At the limit, PostgreSQL ends the transaction and its connection. Nothing of the write is stored. The request gets 503 with `Retry-After: 5`, and the log names the operation. No setting makes this limit longer. With synchronous replication, the limit does not include the wait of a commit for the standby. A standby that does not answer can hold up a namespace for longer. The work of the table above has its own limits. A SQLite database has no such limit. It has one writer at a time.
+
+The writes of one namespace share a queue. Some writes need the namespace alone, for example a claim renewal or a job write. They wait for the writes before them, and later writes wait behind them. So one slow write also holds up the later state saves of its namespace. Other namespaces do not wait.
+
+The lease of an apply claim is 90 seconds, and the wrapper renews it each 30 seconds. When the database stops for about 60 seconds, a renewal can come too late, and the lease can end. The same can happen when a renewal waits for an installation that enters maintenance mode.
+
 When a connection breaks, the driver closes it in the background. It first sends a cancel request on a new connection, which `connect_timeout` limits. A request can meet the 30-second limit. Its connection can then keep its slot of the pool for up to 15 seconds longer, while the driver closes the connection.
 
 ### What was tested

@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -31,7 +32,8 @@ type ObjectsRequest struct {
 // All is true, with no objects, when a grant on the installation covers
 // every object. Excluded then names the namespaces whose objects All does
 // not cover, for example a namespace whose IP allowlist refuses the client
-// address, in name order. Excluded is empty when All is false and for the
+// address, in name order. It does not name a namespace whose read an access limit
+// forbids the caller. Excluded is empty when All is false and for the
 // principal kind, whose objects are in no namespace. Each object is of the
 // kind of the request, or a container of that kind: a namespace or a
 // collection covers each unit inside it.
@@ -82,27 +84,12 @@ func (s *Service) Objects(
 		return page, fmt.Errorf("%w: lister", ErrMissingDependency)
 	}
 
-	read, ok := readActions[req.Kind]
-	if !ok {
-		return page, fmt.Errorf("%w: type %q: write namespace, collection, unit or principal", ErrInvalid, req.Kind)
+	action, err := objectsAction(req)
+	if err != nil {
+		return page, err
 	}
 
-	if page.Action == "" {
-		page.Action = read
-	}
-
-	family, classified := FamilyOf(page.Action)
-	if !classified {
-		return page, fmt.Errorf("%w: unknown action %q", ErrInvalid, page.Action)
-	}
-
-	// A grant on the installation gives every action, so all=true for a
-	// principal would also follow from an action that gives nothing on a
-	// principal. Only a delegation action has a meaning on a principal.
-	if req.Kind == ObjectPrincipal && family != FamilyDelegation {
-		return page, fmt.Errorf("%w: action %q: type principal takes a principal action, such as %s",
-			ErrInvalid, page.Action, identity.ActionPrincipalManageTokens)
-	}
+	page.Action = action
 
 	limit, after, err := objectsPaging(req)
 	if err != nil {
@@ -120,17 +107,128 @@ func (s *Service) Objects(
 		page.All = true
 
 		if req.Kind != ObjectPrincipal {
-			page.Excluded = append(page.Excluded, excluded...)
+			if page.Excluded, err = s.withoutLimited(ctx, p, excluded); err != nil {
+				return page, err
+			}
 		}
 
 		return page, nil
 	}
 
-	objs := scopeObjects(scope, req.Kind)
+	objs, err := s.unlimitedObjects(ctx, p, page.Action, scopeObjects(scope, req.Kind))
+	if err != nil {
+		return page, err
+	}
+
 	page.Total = int64(len(objs))
 	page.Objects, page.NextCursor = pageOf(objs, after, limit)
 
 	return page, nil
+}
+
+// objectsAction returns the action of the page of req, or the default action of its
+// kind. It returns ErrInvalid for an unknown kind or action.
+func objectsAction(req ObjectsRequest) (identity.Action, error) {
+	read, ok := readActions[req.Kind]
+	if !ok {
+		return "", fmt.Errorf("%w: type %q: write namespace, collection, unit or principal", ErrInvalid, req.Kind)
+	}
+
+	action := req.Action
+	if action == "" {
+		action = read
+	}
+
+	family, classified := FamilyOf(action)
+	if !classified {
+		return "", fmt.Errorf("%w: unknown action %q", ErrInvalid, action)
+	}
+
+	// A grant on the installation gives every action, so all=true for a
+	// principal would also follow from an action that gives nothing on a
+	// principal. Only a delegation action has a meaning on a principal.
+	if req.Kind == ObjectPrincipal && family != FamilyDelegation {
+		return "", fmt.Errorf("%w: action %q: type principal takes a principal action, such as %s",
+			ErrInvalid, action, identity.ActionPrincipalManageTokens)
+	}
+
+	return action, nil
+}
+
+// withoutLimited returns names without each namespace whose access limits refuse p
+// the read of it: the list of the left-out namespaces must not name such a one. The
+// other causes that leave a namespace out, such as an IP allowlist, keep the name.
+func (s *Service) withoutLimited(
+	ctx context.Context, p identity.Principal, names []namespace.Name,
+) ([]namespace.Name, error) {
+	out := make([]namespace.Name, 0, len(names))
+
+	for _, ns := range names {
+		obj := identity.NamespaceObject(ns)
+
+		free, err := s.limitsAllow(ctx, p, obj, identity.ActionNamespaceRead)
+		if err != nil {
+			return nil, err
+		}
+
+		if free {
+			out = append(out, ns)
+		}
+	}
+
+	return out, nil
+}
+
+// unlimitedObjects returns each object of objs on which no access limit refuses p
+// the action or the read. The scope of a list holds what the grants give, so the page
+// asks for the limits of each object that it names.
+func (s *Service) unlimitedObjects(
+	ctx context.Context, p identity.Principal, action identity.Action, objs []identity.Object,
+) ([]identity.Object, error) {
+	out := make([]identity.Object, 0, len(objs))
+
+	for i := range objs {
+		actions := []identity.Action{action}
+
+		// A principal has no read action of its own in readActions.
+		if kind, _ := KindOf(objs[i]); kind != ObjectPrincipal && readActions[kind] != action {
+			actions = append(actions, readActions[kind])
+		}
+
+		free, err := s.limitsAllow(ctx, p, objs[i], actions...)
+		if err != nil {
+			return nil, err
+		}
+
+		if free {
+			out = append(out, objs[i])
+		}
+	}
+
+	return out, nil
+}
+
+// limitsAllow reports whether no access limit refuses p one of actions on obj. A
+// limit that the server cannot read is an error, never an allow.
+func (s *Service) limitsAllow(
+	ctx context.Context, p identity.Principal, obj identity.Object, actions ...identity.Action,
+) (bool, error) {
+	if s.accessLimits == nil {
+		return true, nil
+	}
+
+	for _, action := range actions {
+		err := s.accessLimits.ProbeLimits(ctx, p, action, obj)
+		if errors.Is(err, identity.ErrDenied) {
+			return false, nil
+		}
+
+		if err != nil {
+			return false, fmt.Errorf("access limits of %s on %q: %w", action, obj.String(), err)
+		}
+	}
+
+	return true, nil
 }
 
 // pageOf returns the objects of the sorted list objs after the text form

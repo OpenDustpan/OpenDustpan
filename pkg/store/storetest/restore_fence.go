@@ -137,8 +137,9 @@ func (r *fenceRig) stage(t *testing.T, b fenceBackup) {
 
 	r.see(t)
 
-	if _, err := r.s.StagePortable(t.Context(), b.sink.read, b.sum, b.files, StageAs(t, r.s)); err != nil {
-		t.Fatalf("stage the backup: %v", err)
+	_, stageErr := r.s.StagePortable(t.Context(), b.sink.read, backup.WantOf(b.sum), b.files, StageAs(t, r.s))
+	if stageErr != nil {
+		t.Fatalf("stage the backup: %v", stageErr)
 	}
 }
 
@@ -611,7 +612,7 @@ func testStageRefusesFailoverVersion(t *testing.T, newStore RestoreFactory) {
 
 		b := other.backup(t)
 
-		_, err := r.s.StagePortable(t.Context(), b.sink.read, b.sum, b.files, StageAs(t, r.s))
+		_, err := r.s.StagePortable(t.Context(), b.sink.read, backup.WantOf(b.sum), b.files, StageAs(t, r.s))
 		if err == nil || !errors.Is(err, backup.ErrCorrupt) ||
 			!strings.Contains(err.Error(), strconv.FormatInt(version, 10)) {
 			t.Errorf("stage a backup with the version %d = %v, want ErrCorrupt that names it", version, err)

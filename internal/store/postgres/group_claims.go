@@ -180,7 +180,7 @@ func (r claimRunner) InTx(ctx context.Context, e audit.Entry, fn func(groupclaim
 	}
 
 	return runServerAuditTx(ctx, r.s.inTx, func(tx serverAuditTx) error {
-		return fn(claimTx{claimReads: claimReads(tx), facts: r.s.facts(), srv: tx})
+		return fn(claimTx{q: tx.q, facts: r.s.facts(), srv: tx})
 	})
 }
 
@@ -402,5 +402,5 @@ func (t claimTx) Append(ctx context.Context, e audit.Entry) error {
 // the transaction that a member add through the principal service gives to
 // its check.
 func (t claimTx) RunMemberCheck(ctx context.Context, check principal.MemberCheck) error {
-	return check(ctx, grantReads(t.srv))
+	return check(ctx, grantReads{q: t.srv.q})
 }

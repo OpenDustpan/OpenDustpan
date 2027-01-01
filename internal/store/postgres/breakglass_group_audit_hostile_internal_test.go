@@ -169,10 +169,10 @@ func TestInBreakGlassGroupTxRefusesHostileEntries(t *testing.T) {
 			s := openHostileGroupStore(t)
 			server, teamA := countServerAuditEntriesPG(t, s), namespaceEntriesPG(t, s, "team-a")
 
-			err := s.inBreakGlassGroupTx(t.Context(), tc.entry, func(q *db.Queries) error {
+			err := s.inBreakGlassGroupTx(t.Context(), tc.entry, func(tx serverAuditTx) error {
 				t.Error("fn ran for a hostile entry")
 
-				return removeHostileMember(t, q)
+				return removeHostileMember(t, tx.q)
 			})
 
 			requireHostileRefused(t, s, err, server, teamA)

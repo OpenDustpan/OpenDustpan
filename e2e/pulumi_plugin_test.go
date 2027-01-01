@@ -151,8 +151,8 @@ func (r registryAPI) publishPlugin(
 // TestPulumiPlugin proves the private plugin registry on each store, with HTTP
 // requests and a personal access token and no Pulumi CLI binary: a platform
 // team registers its signing key and publishes one signed plugin version, and a
-// download gets the archive. The Pulumi CLI plugin install command does not work
-// with a private route yet. A bad signature stores no release. A stored archive
+// download gets the archive. TestPulumiPluginSignedURL proves the install with
+// the Pulumi CLI. A bad signature stores no release. A stored archive
 // whose blob fails its checksum gives 403 and no archive byte.
 func TestPulumiPlugin(t *testing.T) {
 	t.Parallel()

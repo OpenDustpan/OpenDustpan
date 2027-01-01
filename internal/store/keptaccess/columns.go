@@ -328,8 +328,8 @@ func signInColumns() []Column {
 			backup.TableSignInProviders,
 			none(ownID, "provider_id"),
 			none(external, "issuer", "client_id", "authorization_url", "token_url", "userinfo_url",
-				"cas_server_url", "cas_subject_attribute", "header_issuer", "header_audience", "header_key_url",
-				"header_signer_arn", "header_client_id"),
+				"cas_server_url", "cas_subject_attribute", "directory_url", "header_issuer", "header_audience",
+				"header_key_url", "header_signer_arn", "header_client_id"),
 			none(
 				ownData,
 				"display_name",
@@ -342,6 +342,7 @@ func signInColumns() []Column {
 				"name_claim",
 				"username_claim",
 				"email_claim",
+				"directory_settings",
 				"header_preset",
 				"header_name",
 				"header_trusted_proxies",

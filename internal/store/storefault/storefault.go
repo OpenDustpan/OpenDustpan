@@ -1022,6 +1022,15 @@ func (s *Store) SaveSensitiveMarks(
 	return s.inner.SaveSensitiveMarks(ctx, id, marks, fence)
 }
 
+// RecordClientEncrypted records the bit of sv, unless a fault fires first.
+func (s *Store) RecordClientEncrypted(ctx context.Context, sv workspace.StateVersion, fence namespace.Fence) error {
+	if err := s.before(ctx, "RecordClientEncrypted"); err != nil {
+		return err
+	}
+
+	return s.inner.RecordClientEncrypted(ctx, sv, fence)
+}
+
 // DiscardStateVersion discards the pending version, unless a fault fires first.
 func (s *Store) DiscardStateVersion(ctx context.Context, id workspace.StateVersionID, fence namespace.Fence) error {
 	if err := s.before(ctx, "DiscardStateVersion"); err != nil {
@@ -1241,6 +1250,24 @@ func (s *Store) SetStateIf(ctx context.Context, expected, next maintenance.State
 	return s.inner.SetStateIf(ctx, expected, next)
 }
 
+// EnterMaintenance enters maintenance mode, unless a fault fires first.
+func (s *Store) EnterMaintenance(ctx context.Context) (int64, error) {
+	if err := s.before(ctx, "EnterMaintenance"); err != nil {
+		return 0, err
+	}
+
+	return s.inner.EnterMaintenance(ctx)
+}
+
+// MoveBack moves the entry back to normal, unless a fault fires first.
+func (s *Store) MoveBack(ctx context.Context, entry int64) error {
+	if err := s.before(ctx, "MoveBack"); err != nil {
+		return err
+	}
+
+	return s.inner.MoveBack(ctx, entry)
+}
+
 // before counts one call of method and applies the matching fault, if any.
 // It returns nil when the call proceeds to the inner store.
 func (s *Store) before(ctx context.Context, method string) error {
@@ -1271,7 +1298,7 @@ func (s *Store) before(ctx context.Context, method string) error {
 // otherwise.
 func defaultErr(method string) error {
 	switch method {
-	case "GetState", "SetState", "SetStateIf":
+	case "GetState", "SetState", "SetStateIf", "EnterMaintenance", "MoveBack":
 		return maintenance.ErrUnavailable
 	case "ListUnits", "GetUnit":
 		return errInjected

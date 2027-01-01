@@ -595,7 +595,9 @@ func (c *gitCredentialsTransport) Do(ctx context.Context, req *session.Request) 
 	}
 
 	body, err := json.Marshal(protocol.CredentialsResponse{
-		Token: testToken, ExpiresAt: gitClock().Add(time.Hour), Files: nil, Git: c.git,
+		Withheld: nil,
+		Token:    testToken, ExpiresAt: gitClock().Add(time.Hour), Files: nil, Git: c.git,
+		Variables: nil, Values: nil, Secrets: nil, Profiles: nil,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode the credentials answer: %w", err)

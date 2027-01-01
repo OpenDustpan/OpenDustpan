@@ -56,6 +56,28 @@ func ProfileAttachmentFromRow(ns namespace.Name, r ProfileAttachmentRow) (profil
 	return a, nil
 }
 
+// ProfileAttachmentsOfUnit decodes the rows of the read of one unit. convert returns
+// the row, and false for the one row of a unit that has no attachment. No row means
+// that there is no such unit, which is profile.ErrUnknownObject.
+func ProfileAttachmentsOfUnit[R any](
+	unit identity.Object, rows []R, convert func(R) (ProfileAttachmentRow, bool),
+) ([]profile.Attachment, error) {
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("%w: %s", profile.ErrUnknownObject, unit)
+	}
+
+	found := make([]ProfileAttachmentRow, 0, len(rows))
+
+	for i := range rows {
+		if row, attached := convert(rows[i]); attached {
+			found = append(found, row)
+		}
+	}
+
+	return ProfileAttachmentsFromRows(unit.Namespace(), found,
+		func(r ProfileAttachmentRow) ProfileAttachmentRow { return r })
+}
+
 // ProfileAttachmentsFromRows decodes the rows of a list with convert. A row that
 // fails its checks fails the list.
 func ProfileAttachmentsFromRows[R any](
