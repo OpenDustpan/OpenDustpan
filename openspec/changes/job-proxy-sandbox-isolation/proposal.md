@@ -181,7 +181,9 @@ Each quote is copied from the file in `docs/adr/`. ADR 430 is on main.
 
 ## Open questions
 
-Open questions: none.
+Open questions: one, for the owner. It blocks only tasks 6.7 and 5.1a.
+
+- **Who starts the process of the job proxy on the host?** ADR 330 decision 2 says: "the machine coordinator starts the job proxy on the host for each claim of a unit with proxy rules, as a user of its own." The runner is not root and has no capability, so it cannot start a process as another user. Proposed new sentence: "for each claim of a unit with proxy rules, the machine coordinator asks the service manager of the host to start a job proxy. The job proxy is a new process for that claim and runs as a user of its own. That user is not root and not the user of the runner. The runner gets no right to change users." See "The job proxy service" in the design.
 
 Questions considered and answered:
 
