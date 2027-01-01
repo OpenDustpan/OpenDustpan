@@ -518,7 +518,7 @@ func stageKeepBackup(
 ) {
 	t.Helper()
 
-	if _, err := ps.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, ps)); err != nil {
+	if _, err := ps.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps)); err != nil {
 		t.Fatalf("stage backup: %v", err)
 	}
 }

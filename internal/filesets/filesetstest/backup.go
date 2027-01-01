@@ -92,7 +92,7 @@ func backupRestore(t *testing.T, w *world, b BackupBackend, apply func(context.C
 	}
 	wantTarRefs(t, "backup", sum, want)
 
-	staged, err := b.StagePortable(t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, b))
+	staged, err := b.StagePortable(t.Context(), storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, b))
 	if err != nil {
 		t.Fatalf("stage: %v", err)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/firstadmin"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -141,7 +142,7 @@ func restoreFirstAdministrator(t *testing.T, s *sqlite.Store, apply faRestoreApp
 
 	change()
 
-	if _, err = s.StagePortable(t.Context(), sink.read, sum, files, storetest.StageAs(t, s)); err != nil {
+	if _, err = s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s)); err != nil {
 		t.Fatalf("stage portable: %v", err)
 	}
 

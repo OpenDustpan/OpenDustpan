@@ -121,6 +121,7 @@ pkg/backup/blobguard/blobguardtest: suite parent is outside the SDK
 pkg/backup/blobguard: no type is reachable from pkg/dustpan or a store port
 pkg/backup: AccessKeepingApplier is not reachable
 pkg/backup: Applier is not reachable
+pkg/backup: BlobPages is not reachable
 pkg/backup: BlobRef is not reachable
 pkg/backup: CarriedTOTPDisable is not reachable
 pkg/backup: CarriedTOTPLocks is not reachable
@@ -167,6 +168,7 @@ pkg/backup: RestoreOperations is not reachable
 pkg/backup: RestoreStageInput is not reachable
 pkg/backup: RestoreStaging is not reachable
 pkg/backup: StageOptions is not reachable
+pkg/backup: StageWant is not reachable
 pkg/backup: StagingArea is not reachable
 pkg/backup: StateOpener is not reachable
 pkg/backup: Summary is not reachable

@@ -49,7 +49,7 @@ func testRestoreKeepsRunnerControlRows(t *testing.T, newStore RestoreFactory) {
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}
 
@@ -104,7 +104,7 @@ func testRestoreDropsRunnerCredentials(t *testing.T, newStore RestoreFactory) {
 	seeded := joinBackupRunner(t, ports, acme, "linux-1")
 	credentials := issueRunnerCredentials(t, ps.dst, ports, seeded.pool, seeded.runner)
 
-	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}
 

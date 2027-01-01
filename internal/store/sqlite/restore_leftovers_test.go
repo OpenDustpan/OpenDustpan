@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -75,7 +76,7 @@ func stagedRestore(t *testing.T) staged {
 
 	files, sum, descs := storetest.PortableFiles(t, ps)
 
-	_, err = ps.StagePortable(ctx, storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, ps))
+	_, err = ps.StagePortable(ctx, storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, ps))
 	if err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}

@@ -15,6 +15,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/firstadmin"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -143,7 +144,7 @@ func restoreFirstAdministrator(t *testing.T, s *postgres.Store, apply faRestoreA
 
 	change()
 
-	if _, err = s.StagePortable(t.Context(), sink.read, sum, files, storetest.StageAs(t, s)); err != nil {
+	if _, err = s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s)); err != nil {
 		t.Fatalf("stage portable: %v", err)
 	}
 

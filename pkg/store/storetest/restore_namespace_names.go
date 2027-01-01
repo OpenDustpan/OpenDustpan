@@ -45,7 +45,7 @@ func testRestoreStagingRefusesHostileNamespaceNames(t *testing.T, newStore Resto
 		})
 
 		_, err := ps.dst.StagePortable(
-			t.Context(), PortableOpener(edited), editedSum, editedDescs, StageAs(t, ps.dst),
+			t.Context(), PortableOpener(edited), backup.WantOf(editedSum), editedDescs, StageAs(t, ps.dst),
 		)
 
 		if tc.refuse != errors.Is(err, backup.ErrCorrupt) || (!tc.refuse && err != nil) {

@@ -696,7 +696,7 @@ const (
 // it removes dev data from it.
 type RestoreStageInput struct {
 	Open    PortableOpener
-	Want    Summary
+	Want    StageWant
 	Files   []PortableFile
 	Options StageOptions
 	// Strip runs the dev data strip with StripMode on the staged area, before

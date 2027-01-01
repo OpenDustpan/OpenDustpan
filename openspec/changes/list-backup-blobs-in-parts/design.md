@@ -175,6 +175,10 @@ type StageWant struct {
 // StagePortable changes the type of want from Summary to StageWant.
 StagePortable(ctx context.Context, open PortableOpener, want StageWant, files []PortableFile, opts StageOptions) (Summary, error)
 
+// WantOf returns the StageWant of a summary that holds its references in
+// memory, in pages of 10,000.
+func WantOf(sum Summary) StageWant
+
 // CompareBlobs returns ErrCorrupt when staged and want do not name the same
 // keys with the same seal flag, and the same size and MD5 for a key that is
 // not sealed. The rows hold no SHA-256, so it does not compare one. It sorts staged in place.
@@ -240,7 +244,7 @@ A write under `backups/` reads the claim one time. So a backup makes one more st
 
 Each one is safe alone on main.
 
-1. The users of the list take `BlobPages`, over the manifest of format 3. No change of the format and no change of behavior. The changed port gets its conformance cases.
+1. The stores take `BlobPages`, over the manifest of format 3, and compare with one function. No change of the format and no change of behavior. The changed port gets its conformance cases. The users of the list in `pkg/backup` follow in pull request 3: a manifest of format 3 can hold its keys in any order, and the merge of the lists needs the order. Pull requests 1 and 2 do not lower the memory of a backup or of a restore. Until pull request 3, these users still load the complete list: `Check`, `verifyTargetBlobs`, `refuseKeys`, `copyBlobs`, `checkNamedBlobs`, `damagedOnce`, `findingsOf`, `restoreWant` and the API answers.
 2. The part encoder, the part decoder and the limits, with their hostile cases. The server does not use them yet.
 3. The change of the format: the writer, the reader, the API, the CLI, the docs page and the e2e step, in one pull request. A server between two of these would write a backup that it cannot read.
 

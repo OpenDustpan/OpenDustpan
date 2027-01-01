@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func testReleaseDeletedWorkspace(t *testing.T, src, dst ChangeHoldRestoreWorld) 
 	gone := deleteTestWorkspace(t, src.Workspaces, original)
 	files, sum, descs := PortableFiles(t, src.Store)
 	dst.Exec(t, restoreHoldRow(gone.ID.String(), "job-1", holdIsOpen))
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, dst.Store))
 	if err != nil {
 		t.Fatal(err)
 	}

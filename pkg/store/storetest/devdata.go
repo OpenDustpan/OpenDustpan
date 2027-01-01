@@ -145,7 +145,7 @@ func (e *devExport) with(t *testing.T, table string, rows ...map[string]any) *de
 func (e *devExport) stage(t *testing.T, dst DevDataStore, opts backup.StageOptions) (backup.Summary, error) {
 	t.Helper()
 
-	return dst.StagePortable(t.Context(), PortableOpener(e.files), e.sum, e.descs, opts)
+	return dst.StagePortable(t.Context(), PortableOpener(e.files), backup.WantOf(e.sum), e.descs, opts)
 }
 
 // mustStage stages e into dst as a backup of a production installation and

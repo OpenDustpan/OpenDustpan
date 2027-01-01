@@ -119,7 +119,7 @@ func testRestoreKindsLeaveTheSameData(t *testing.T, newStore RestoreFactory) {
 			EnteredMaintenance: false, MigratingAt: chainAt(), LogReplaced: false,
 		})
 
-		if _, err := s.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, s)); err != nil {
+		if _, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s)); err != nil {
 			t.Fatalf("stage the backup: %v", err)
 		}
 
@@ -281,7 +281,7 @@ func SaveForRestore(t *testing.T, s PortableRestoreStore) func(t *testing.T, kin
 	return func(t *testing.T, kind RestoreKind) {
 		t.Helper()
 
-		if _, err := s.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, s)); err != nil {
+		if _, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s)); err != nil {
 			t.Fatalf("stage portable backup: %v", err)
 		}
 
