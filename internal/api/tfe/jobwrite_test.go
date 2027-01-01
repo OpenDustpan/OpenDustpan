@@ -96,13 +96,12 @@ func TestJobDeclareAuditsTheRefusalOfTheService(t *testing.T) {
 	checkDenied(t, entries, identity.ActionUnitWrite)
 }
 
-// refuseForceUnlock makes w refuse each force-unlock, because the job may not write
-// state. job gets the job that the context names.
-func refuseForceUnlock(w lockedByWorkspaces, job *string) {
+// refuseForceUnlock makes w refuse each force-unlock with cause. job gets the job that the context names.
+func refuseForceUnlock(w lockedByWorkspaces, job *string, cause error) {
 	w.onForce = func(ctx context.Context) error {
 		*job = workspace.JobFrom(ctx)
 
-		return fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite)
+		return fmt.Errorf("force-unlock: %w", cause)
 	}
 }
 
@@ -116,7 +115,7 @@ func TestJobForceUnlockStopsBeforeTheService(t *testing.T) {
 
 	held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: "job-b"}
 	entries := newTestAudit()
-	refuseForceUnlock(held, &job)
+	refuseForceUnlock(held, &job, workspace.ErrJobWrite)
 
 	h := newTwoTokenHandlerWithAudit(t, held, newFakeGuard(nil), entries)
 
@@ -221,7 +220,7 @@ func checkServiceSeesJobMark(t *testing.T, caller string, req *http.Request) {
 
 	// A job with only one mark reaches the service only on a free workspace.
 	held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "", tokenID: "", jobID: ""}
-	refuseForceUnlock(held, &job)
+	refuseForceUnlock(held, &job, workspace.ErrJobWrite)
 
 	port := jobSeen{lockedByWorkspaces: held, job: &job}
 	h := newTwoTokenHandlerWithAudit(t, port, newFakeGuard(nil), newTestAudit())

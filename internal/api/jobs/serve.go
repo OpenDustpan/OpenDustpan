@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -103,6 +104,43 @@ type restoredResponse struct {
 	At      time.Time `json:"at"`
 	// StateInBackup is the state of the job in the backup.
 	StateInBackup string `json:"stateInBackup"`
+	// Live is what the job did when the restore replaced the data. It is absent
+	// when no change of the job ran or had begun at that time.
+	Live *liveJobResponse `json:"live,omitempty"`
+}
+
+// liveStateUnknown is the state of a job whose stored record did not decode when
+// the restore replaced the data.
+const liveStateUnknown = "unknown"
+
+// liveJobResponse is what a job did when a restore replaced the data. The result of its
+// change is not known.
+type liveJobResponse struct {
+	// State is the state of the job, or "unknown".
+	State string `json:"state"`
+	// Step is the step that had begun and that makes a change. It is absent when
+	// the job had recorded no such step in the phase of the change.
+	Step string `json:"step,omitempty"`
+	// Branch is the branch of a write-back whose commit had begun. The commit can
+	// exist there.
+	Branch string `json:"branch,omitempty"`
+}
+
+// restoredOf returns the mark of the restore m, or nil for none.
+func restoredOf(m *job.RestoreMark) *restoredResponse {
+	if m == nil {
+		return nil
+	}
+
+	out := &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State), Live: nil}
+
+	if m.Live != nil {
+		out.Live = &liveJobResponse{
+			State: cmp.Or(string(m.Live.State), liveStateUnknown), Step: m.Live.Step, Branch: m.Live.Branch,
+		}
+	}
+
+	return out
 }
 
 // executionResponse is the evidence of the execution settings of a job.
@@ -726,7 +764,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Delivery:           deliveryOf(j.Delivery),
 		Push:               pushOf(j),
 		Cleanup:            cleanupOf(j),
-		Closed:             nil,
+		Closed:             closedOf(j),
 		Verification:       string(j.Verification),
 		VerifiedBy:         string(note.Rule),
 		VerificationReason: note.Reason,
@@ -734,7 +772,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		CreatedAt:          j.CreatedAt,
 		UpdatedAt:          j.UpdatedAt,
 		TokenLimit:         tokenLimitOf(j),
-		Restored:           nil,
+		Restored:           restoredOf(j.Restored),
 		Execution:          executionOf(&j.Spec),
 	}
 
@@ -743,16 +781,6 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	}
 
 	fillStartAction(j, &out)
-	addJobDetails(j, &out)
-
-	return out
-}
-
-// addJobDetails sets the optional fields of out from j.
-func addJobDetails(j *job.Job, out *jobResponse) {
-	if m := j.Restored; m != nil {
-		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}
-	}
 
 	if j.BreakGlass != nil {
 		bg := breakGlassBody(*j.BreakGlass)
@@ -763,9 +791,16 @@ func addJobDetails(j *job.Job, out *jobResponse) {
 		out.Trigger = &triggerResponse{ID: j.Trigger.ID, Saver: j.Trigger.Saver}
 	}
 
-	if c := j.Closed; c != nil {
-		out.Closed = &closedResponse{VersionID: c.VersionID, Commit: c.Commit, At: c.At}
+	return out
+}
+
+// closedOf returns the version and commit that closed the job, if any.
+func closedOf(j *job.Job) *closedResponse {
+	if j.Closed == nil {
+		return nil
 	}
+
+	return &closedResponse{VersionID: j.Closed.VersionID, Commit: j.Closed.Commit, At: j.Closed.At}
 }
 
 // toRefusals returns the refusals of a phase, and an empty list for none.
