@@ -148,6 +148,9 @@ func (stubEvaluator) Reads(source string) ([][]string, error) {
 	return new(expr.Evaluator).Reads(source)
 }
 
+// Check implements profile.Evaluator.
+func (stubEvaluator) Check(context.Context, string) error { return profile.ErrReference }
+
 func (stubEvaluator) Eval(
 	_ context.Context, _ string, _ map[string]any,
 ) (profile.Evaluation, error) {

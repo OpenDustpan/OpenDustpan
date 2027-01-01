@@ -80,6 +80,8 @@ type Service struct {
 	freshGuard freshstep.Guard
 	// onLostRefusal counts the entry of a refusal that was not written. It may be nil.
 	onLostRefusal func()
+	attachments   Attachments
+	authority     authorityReader
 }
 
 // options holds the values that the options of NewService set.
@@ -87,6 +89,8 @@ type options struct {
 	freshPolicy   freshstep.Policy
 	units         unitResolver
 	onLostRefusal func()
+	attachments   Attachments
+	authority     authorityReader
 }
 
 // Option changes a Service that NewService makes.
@@ -107,7 +111,7 @@ func WithLostRefusalCount(count func()) Option {
 
 // optionsOf runs opts and returns the values that they set.
 func optionsOf(opts []Option) options {
-	o := options{freshPolicy: nil, units: nil, onLostRefusal: nil}
+	o := options{freshPolicy: nil, units: nil, attachments: nil, authority: nil, onLostRefusal: nil}
 
 	for _, opt := range opts {
 		if opt != nil {
@@ -251,7 +255,7 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		now:        now,
 		retention:  retention,
 		logger:     logger,
-		units:      o.units,
+		units:      o.units, attachments: o.attachments, authority: o.authority,
 		freshGuard: guard,
 
 		onLostRefusal: o.onLostRefusal,
@@ -434,11 +438,9 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 	// Nobody opens a retracted revision, so nobody reveals its secrets. The
 	// refusal writes an audit entry with the outcome failure.
 	if r.Retracted != nil {
-		s.recordRefused(ctx, a, p, audit.OutcomeFailure)
-
-		return View{}, fmt.Errorf(
+		return View{}, s.refuseReveal(ctx, a, p, audit.OutcomeFailure, fmt.Errorf(
 			"%w: revision %d of %s is retracted: its secrets are not shown", ErrInvalid, r.Number, p.Name,
-		)
+		))
 	}
 
 	return s.reveal(ctx, a, v, doc)
@@ -734,7 +736,7 @@ func (s *Service) checkSealed(ctx context.Context, sc secret.Scope, doc *Documen
 func (s *Service) authorizeReveal(ctx context.Context, a *Actor, p Profile, o ReadOptions) error {
 	if err := s.requireOpen(ctx, a, p.Namespace, p.ID); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
-			s.recordRefused(ctx, a, p, audit.OutcomeDenied)
+			return s.refuseReveal(ctx, a, p, audit.OutcomeDenied, err)
 		}
 
 		return err
@@ -765,21 +767,20 @@ func (s *Service) requireFresh(ctx context.Context, a *Actor, p Profile, o ReadO
 		}
 	}
 
-	s.recordRefused(ctx, a, p, audit.OutcomeFailure)
-
-	return err
+	return s.refuseReveal(ctx, a, p, audit.OutcomeFailure, err)
 }
 
-// recordRefused writes the audit entry of a reveal of p that profile:open, the
-// fresh authentication or a retraction refused, with outcome.
-func (s *Service) recordRefused(ctx context.Context, a *Actor, p Profile, outcome audit.Outcome) {
+// refuseReveal writes the audit entry of a reveal of p that profile:open, the
+// fresh authentication or a retraction refused with err, and answers the error for
+// the caller.
+func (s *Service) refuseReveal(ctx context.Context, a *Actor, p Profile, outcome audit.Outcome, err error) error {
 	e := s.entry(a, record{
 		ns: p.Namespace, action: identity.ActionProfileOpen, id: p.ID, name: p.Name, rev: 0,
 		kind: audit.KindReveal, reason: "",
 	})
 	e.Outcome = outcome
 
-	s.recordRefusal(ctx, e)
+	return s.refused(ctx, e, err)
 }
 
 // reveal opens the secrets of v, writes the audit entry and answers them.

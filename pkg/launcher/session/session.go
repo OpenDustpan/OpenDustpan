@@ -418,7 +418,7 @@ func knownCode(code string) string {
 		protocol.ErrorRulesNotRenderable, protocol.ErrorNoUpstream, protocol.ErrorClaimBadBase,
 		protocol.ErrorClaimEmptySet, protocol.ErrorClaimEnded, protocol.ErrorClaimLocked,
 		protocol.ErrorClaimOverlap, protocol.ErrorClaimRequired, protocol.ErrorClaimStaleBase,
-		protocol.ErrorClaimClosureUnproven, protocol.ErrorSourceFailed:
+		protocol.ErrorClaimClosureUnproven, protocol.ErrorSourceFailed, protocol.ErrorProfileRefused:
 		return code
 	default:
 		return unknownCode

@@ -15,8 +15,8 @@ const (
 	// maxSummaryBytes is the most bytes of all names, paths and values of one
 	// summary.
 	maxSummaryBytes = 64 << 20
-	// maxAddress is the longest address, type or other name of a resource, in bytes.
-	maxAddress = 4096
+	// MaxAddress is the longest address, type or other name of a resource, in bytes.
+	MaxAddress = 4096
 )
 
 // Summary collects the changes of one plan under the limits of a summary.
@@ -32,8 +32,8 @@ func (s *Summary) Add(
 	values Values,
 ) error {
 	for _, address := range []string{change.Address, change.MovedFrom, change.Type, change.Deposed} {
-		if len(address) > maxAddress {
-			return fmt.Errorf("%w: a name has more than %d bytes", plansummary.ErrPlanFormat, maxAddress)
+		if len(address) > MaxAddress {
+			return fmt.Errorf("%w: a name has more than %d bytes", plansummary.ErrPlanFormat, MaxAddress)
 		}
 	}
 

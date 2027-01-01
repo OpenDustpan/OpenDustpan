@@ -86,7 +86,8 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 	}
 
 	run := launched{env: env, job: id, handoff: handoff, launcher: launcher}
-	for _, step := range launcher.Assignment.Steps {
+	for i := range launcher.Assignment.Steps {
+		step := &launcher.Assignment.Steps[i]
 		run.writesTheStep(ctx, t, step.Name, []byte("plan\n"))
 	}
 	run.storesThePlan(ctx, t)

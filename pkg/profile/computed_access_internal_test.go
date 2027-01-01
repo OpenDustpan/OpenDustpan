@@ -19,6 +19,8 @@ func (pathEvaluator) Reads(source string) ([][]string, error) {
 	return [][]string{strings.Split(strings.TrimSpace(source), ".")[1:]}, nil
 }
 
+func (pathEvaluator) Check(context.Context, string) error { return nil }
+
 func (e pathEvaluator) Eval(_ context.Context, source string, values map[string]any) (Evaluation, error) {
 	refs, err := e.Reads(source)
 	if err != nil {

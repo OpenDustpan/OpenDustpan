@@ -203,11 +203,11 @@ func refusedReveals() []refusedCall {
 	}
 }
 
-// TestRefusalHidesTheFaultOfItsEntry refuses requests while the audit store is
-// down. The answer is the text of the same refusal with a working store. The log
-// holds the warning of the missing entry, and the server counts it once. With a
-// working store, each refusal has one entry.
-func TestRefusalHidesTheFaultOfItsEntry(t *testing.T) {
+// TestRefusalWithNoEntryAnswersTheFault refuses requests with a working audit store,
+// which writes one entry, and then with one that is down. The second answer is the
+// fault with no text of the refusal, and the log holds the warning of the missing
+// entry.
+func TestRefusalWithNoEntryAnswersTheFault(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range append(refusedChanges(), refusedReveals()...) {
@@ -223,21 +223,47 @@ func TestRefusalHidesTheFaultOfItsEntry(t *testing.T) {
 
 			before := refusedEntries(fx)
 
-			want := tc.call(t, fx)
-			if !errors.Is(want, tc.want) || lost.count.Load() != 0 ||
-				strings.Contains(lost.logs.String(), "refusal was not written") {
-				t.Fatalf("error = %v and log %q, want %v and no warning", want, lost.logs.String(), tc.want)
+			refusal := tc.call(t, fx)
+			if got := refusedEntries(fx) - before; got != 1 {
+				t.Errorf("entries of the refusal = %d, want 1", got)
 			}
 
-			if n := refusedEntries(fx) - before; n != 1 {
-				t.Errorf("entries of the refusal = %d, want 1", n)
+			if !errors.Is(refusal, tc.want) || strings.Contains(lost.logs.String(), "refusal was not written") {
+				t.Fatalf("error = %v and log %q, want %v and no warning", refusal, lost.logs.String(), tc.want)
 			}
 
 			fx.m.failAppend = true
 
-			checkRefusalAlone(t, tc.call(t, fx), want, lost, tc.action)
+			checkFaultAlone(
+				t,
+				tc.call(t, fx),
+				lost.logs.String(),
+				noEntry{fault: errAppend, refusal: refusal, action: tc.action},
+			)
+			if n := lost.count.Load(); n != 1 {
+				t.Errorf("lost entries = %d, want 1", n)
+			}
 		})
 	}
+}
+
+// lostEntries holds the log of a service and its count of lost entries.
+type lostEntries struct {
+	logs  *syncBuffer
+	count *atomic.Int64
+}
+
+// countLost rebuilds the service of fx with a log and a count of lost entries.
+func countLost(t *testing.T, fx *openFixture, tweak func(c *profile.Config)) lostEntries {
+	t.Helper()
+
+	lost := lostEntries{logs: &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}, count: &atomic.Int64{}}
+	fx.svc = rebuildOpenService(t, *fx, func(c *profile.Config) {
+		c.Logger = slog.New(slog.NewTextHandler(lost.logs, nil))
+		tweak(c)
+	}, profile.WithLostRefusalCount(func() { lost.count.Add(1) }))
+
+	return lost
 }
 
 // TestDeniedOpenOfNoProfileWritesNoEntry denies an open of a profile that does not
@@ -285,9 +311,84 @@ func openRootDenied(t *testing.T, fx openFixture) error {
 	return err
 }
 
-// TestRefusalHidesTheFaultOfItsNamespace refuses requests while the namespace store
+// lostProfile is a store that finds a profile once and then fails.
+type lostProfile struct {
+	*mem
+
+	gets *int
+}
+
+func (l lostProfile) Get(ctx context.Context, ns namespace.Name, ref profile.Ref) (profile.Profile, error) {
+	*l.gets++
+	if *l.gets > 1 {
+		return profile.Profile{}, errGetFault
+	}
+
+	return l.mem.Get(ctx, ns, ref)
+}
+
+// TestDeniedOpenReadsTheProfileOnce denies an open while each second read of the
+// profile fails. The denial stays the answer and has its entry.
+func TestDeniedOpenReadsTheProfileOnce(t *testing.T) {
+	t.Parallel()
+
+	fx := newGuardFixture(t)
+	fx.svc = rebuildOpenService(t, fx, func(c *profile.Config) {
+		c.Store = lostProfile{mem: fx.m, gets: new(int)}
+	})
+
+	before := refusedEntries(fx)
+
+	if err := openRootDenied(t, fx); !errors.Is(err, identity.ErrDenied) {
+		t.Errorf("open = %v, want the denial", err)
+	}
+
+	if got := refusedEntries(fx) - before; got != 1 {
+		t.Errorf("entries of the denial = %d, want 1", got)
+	}
+}
+
+// refusingAudit is an audit store whose fault wraps a refusal.
+type refusingAudit struct {
+	memAudit
+
+	fault error
+}
+
+func (a refusingAudit) Append(context.Context, namespace.Fence, audit.Entry) (audit.Entry, error) {
+	return audit.Entry{}, fmt.Errorf("row of values.db.password: %w", a.fault)
+}
+
+// TestFaultOfAnEntryIsNoRefusal refuses a reveal while the fault of the audit store
+// wraps a refusal. The answer is a fault that matches no refusal and shows no detail.
+func TestFaultOfAnEntryIsNoRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, fault := range []error{
+		identity.ErrDenied, profile.ErrInvalid, profile.ErrNotFound, profile.ErrConflict, profile.ErrSchemaVersion,
+		profile.ErrLimit, profile.ErrProvider, profile.ErrNeverStore, profile.ErrFinal, profile.ErrReference,
+		profile.ErrUnfinished, profile.ErrImportCycle, profile.ErrFreshRequired, profile.ErrInUse,
+		profile.ErrDeletionProtected, profile.ErrFlagChange, profile.ErrRetracted, profile.ErrSecretVariable,
+	} {
+		t.Run(fault.Error(), func(t *testing.T) {
+			t.Parallel()
+
+			fx := newGuardFixture(t)
+			fx.svc = rebuildOpenService(t, fx, func(c *profile.Config) {
+				c.Audit = refusingAudit{m: fx.m, fault: fault}
+			})
+
+			err := revealRoot(t, fx, "writer", 0, isFresh)
+			if err == nil || errors.Is(err, fault) || strings.Contains(err.Error(), "password") {
+				t.Errorf("reveal = %v, want a fault that is no refusal", err)
+			}
+		})
+	}
+}
+
+// TestRefusalWithNoFenceAnswersTheFault refuses requests while the namespace store
 // is down, so the entry has no fence.
-func TestRefusalHidesTheFaultOfItsNamespace(t *testing.T) {
+func TestRefusalWithNoFenceAnswersTheFault(t *testing.T) {
 	t.Parallel()
 
 	calls := map[string]refusedCall{
@@ -318,101 +419,55 @@ func TestRefusalHidesTheFaultOfItsNamespace(t *testing.T) {
 				tc.setup(t, fx)
 			}
 
-			want := tc.call(t, fx)
-			if !errors.Is(want, tc.want) {
-				t.Fatalf("error = %v, want %v", want, tc.want)
+			refusal := tc.call(t, fx)
+			if !errors.Is(refusal, tc.want) {
+				t.Fatalf("error = %v, want %v", refusal, tc.want)
 			}
 
 			down.Store(true)
 
-			checkRefusalAlone(t, tc.call(t, fx), want, lost, tc.action)
+			checkFaultAlone(
+				t,
+				tc.call(t, fx),
+				lost.logs.String(),
+				noEntry{fault: errNamespaceDown, refusal: refusal, action: tc.action},
+			)
+			if n := lost.count.Load(); n != 1 {
+				t.Errorf("lost entries = %d, want 1", n)
+			}
 		})
 	}
 }
 
-// lostEntries holds the log of a service and its count of lost entries.
-type lostEntries struct {
-	logs  *syncBuffer
-	count *atomic.Int64
-}
-
-// countLost rebuilds the service of fx with a log and a count of lost entries.
-func countLost(t *testing.T, fx *openFixture, tweak func(c *profile.Config)) lostEntries {
-	t.Helper()
-
-	lost := lostEntries{logs: &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}, count: &atomic.Int64{}}
-	fx.svc = rebuildOpenService(t, *fx, func(c *profile.Config) {
-		c.Logger = slog.New(slog.NewTextHandler(lost.logs, nil))
-		tweak(c)
-	}, profile.WithLostRefusalCount(func() { lost.count.Add(1) }))
-
-	return lost
-}
-
-// checkRefusalAlone checks that got is the refusal want with no fault, that the
-// server counted one lost entry, and that the log names its action and no detail.
-func checkRefusalAlone(t *testing.T, got, want error, lost lostEntries, action identity.Action) {
-	t.Helper()
-
-	if got == nil || got.Error() != want.Error() {
-		t.Errorf("error = %v, want only %v", got, want)
-	}
-
-	if errors.Is(got, errAppend) || errors.Is(got, errNamespaceDown) {
-		t.Errorf("error = %v holds the fault of the entry", got)
-	}
-
-	if n := lost.count.Load(); n != 1 {
-		t.Errorf("lost entries = %d, want 1", n)
-	}
-
-	log := lost.logs.String()
-	checkWarning(t, log)
-
-	if !strings.Contains(log, "action="+string(action)) || strings.Contains(log, errNamespaceDown.Error()) {
-		t.Errorf("log = %q, want the action %s and no text of the fault", log, action)
-	}
-}
-
-// refusedEntries counts the entries of refusals.
+// refusedEntries counts the audit entries of the refusals.
 func refusedEntries(fx openFixture) int {
 	return entriesOf(fx, audit.OutcomeDenied) + entriesOf(fx, audit.OutcomeFailure)
 }
 
-// lostProfile is a store that finds a profile once and then fails.
-type lostProfile struct {
-	*mem
-
-	gets *int
+// noEntry is a refusal whose entry has a fault.
+type noEntry struct {
+	fault, refusal error
+	action         identity.Action
 }
 
-func (l lostProfile) Get(ctx context.Context, ns namespace.Name, ref profile.Ref) (profile.Profile, error) {
-	*l.gets++
-	if *l.gets > 1 {
-		return profile.Profile{}, errGetFault
+// checkFaultAlone checks that got is the fault with no part of the refusal, and that
+// log names the action of the missing entry and shows no detail.
+func checkFaultAlone(t *testing.T, got error, log string, want noEntry) {
+	t.Helper()
+
+	if !errors.Is(got, want.fault) {
+		t.Fatalf("error = %v, want the fault %v", got, want.fault)
 	}
 
-	return l.mem.Get(ctx, ns, ref)
-}
-
-// TestDeniedOpenReadsTheProfileOnce denies an open while each second read of the
-// profile fails. The denial has its entry all the same.
-func TestDeniedOpenReadsTheProfileOnce(t *testing.T) {
-	t.Parallel()
-
-	fx := newGuardFixture(t)
-	fx.svc = rebuildOpenService(t, fx, func(c *profile.Config) {
-		c.Store = lostProfile{mem: fx.m, gets: new(int)}
-	})
-
-	before := refusedEntries(fx)
-
-	if err := openRootDenied(t, fx); !errors.Is(err, identity.ErrDenied) {
-		t.Errorf("open = %v, want the denial", err)
+	if strings.Contains(got.Error(), want.refusal.Error()) || errors.Is(got, identity.ErrDenied) ||
+		errors.Is(got, profile.ErrInvalid) {
+		t.Errorf("error = %v holds the refusal %v", got, want.refusal)
 	}
 
-	if got := refusedEntries(fx) - before; got != 1 {
-		t.Errorf("entries of the denial = %d, want 1", got)
+	checkWarning(t, log)
+
+	if !strings.Contains(log, "action="+string(want.action)) || strings.Contains(log, errNamespaceDown.Error()) {
+		t.Errorf("log = %q, want the action %s and no text of the fault", log, want.action)
 	}
 }
 
@@ -426,6 +481,59 @@ func (a liveAudit) Append(ctx context.Context, f namespace.Fence, e audit.Entry)
 	}
 
 	return a.memAudit.Append(ctx, f, e)
+}
+
+// timedOutSessions loses the namespace fence while the delete waits.
+type timedOutSessions struct{ memSessions }
+
+func (s timedOutSessions) Delete(
+	ctx context.Context, _ string, _ profile.SessionOwner, f namespace.Fence, _ []audit.Entry,
+) error {
+	<-ctx.Done()
+
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+
+	ns := s.m.namespaces[f.Namespace]
+	ns.FailoverVersion++
+	s.m.namespaces[f.Namespace] = ns
+
+	return fmt.Errorf("delete: %w", ctx.Err())
+}
+
+type fencedAudit struct{ liveAudit }
+
+func (a fencedAudit) Append(ctx context.Context, f namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	ns, err := (memNamespaces{m: a.m}).GetNamespace(ctx, e.Namespace)
+	if err != nil {
+		return audit.Entry{}, err
+	}
+	if f != ns.Fence() {
+		return audit.Entry{}, namespace.ErrFenced
+	}
+
+	return a.liveAudit.Append(ctx, f, e)
+}
+
+func TestDeniedReadAfterDeleteTimeout(t *testing.T) {
+	t.Parallel()
+
+	fx, opened := deniedReadFixture(t)
+	svc := rebuildOpenService(t, fx, func(c *profile.Config) {
+		c.Sessions = timedOutSessions{m: fx.m}
+		c.Audit = fencedAudit{m: fx.m}
+	})
+
+	before := entriesWithOutcome(fx, audit.OutcomeDenied)
+	synctest.Test(t, func(t *testing.T) {
+		_, err := svc.ReadSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID, nil)
+		if !errors.Is(err, identity.ErrDenied) {
+			t.Fatalf("read after delete timeout = %v, want a denial", err)
+		}
+	})
+	if got := entriesWithOutcome(fx, audit.OutcomeDenied) - before; got != 1 {
+		t.Errorf("denials = %d, want one after the delete timed out", got)
+	}
 }
 
 // TestClosedRequestKeepsTheRefusalEntry refuses requests whose caller closed the
@@ -552,11 +660,11 @@ func (stuckAudit) Append(ctx context.Context, _ namespace.Fence, _ audit.Entry) 
 	return audit.Entry{}, fmt.Errorf("append: %w", ctx.Err())
 }
 
-// TestStuckAuditDoesNotHoldTheRefusal refuses a reveal while the audit store
-// hangs. The caller gets the refusal after 5 seconds, the time that the audit log
+// TestStuckAuditDoesNotHoldTheAnswer refuses a reveal while the audit store
+// hangs. The caller gets the fault after 5 seconds, the time that the audit log
 // guide gives. With no time limit for the entry, the call never ends, and synctest
 // reports the deadlock.
-func TestStuckAuditDoesNotHoldTheRefusal(t *testing.T) {
+func TestStuckAuditDoesNotHoldTheAnswer(t *testing.T) {
 	t.Parallel()
 
 	fx := newGuardFixture(t)
@@ -571,8 +679,9 @@ func TestStuckAuditDoesNotHoldTheRefusal(t *testing.T) {
 		late, stop := context.WithTimeout(t.Context(), 5*time.Second+time.Millisecond)
 		defer stop()
 
-		if err := revealRoot(t, fx, "writer", 0, isFresh); !errors.Is(err, identity.ErrDenied) {
-			t.Errorf("reveal = %v, want a denial", err)
+		revealErr := revealRoot(t, fx, "writer", 0, isFresh)
+		if !errors.Is(revealErr, context.DeadlineExceeded) || errors.Is(revealErr, identity.ErrDenied) {
+			t.Errorf("reveal = %v, want only the fault of the write", revealErr)
 		}
 
 		synctest.Wait()

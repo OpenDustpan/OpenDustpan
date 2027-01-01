@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/textbody"
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/reviewrequest"
 )
 
@@ -1753,10 +1754,11 @@ func validTokenText(s string) bool {
 // addressText returns the address that value holds, when value is a string
 // that validAddressText accepts. It charges the bytes of the address to the
 // work budget, so that a long but valid address also counts. It reads the
-// length before any copy.
+// length before any copy. It refuses an address in which MarkTexts replaced a text,
+// because it does not tell which resource it names.
 func (b *planBuilder) addressText(value any) (string, bool) {
 	text, ok := value.(string)
-	if !ok || !validAddressText(text) {
+	if !ok || !validAddressText(text) || strings.Contains(text, launcher.MaskText) {
 		return "", false
 	}
 

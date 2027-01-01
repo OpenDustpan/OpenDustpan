@@ -729,7 +729,6 @@ pkg/profile/profiletest: IssuerStore is not reachable
 pkg/profile/profiletest: Store is not reachable
 pkg/profile/provider/providertest: suite parent is outside the SDK
 pkg/profile/provider: no type is reachable from pkg/dustpan or a store port
-pkg/profile: Actor is not reachable
 pkg/profile: Change is not reachable
 pkg/profile: Config is not reachable
 pkg/profile: Consumer is not reachable

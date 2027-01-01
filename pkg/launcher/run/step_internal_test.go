@@ -48,7 +48,7 @@ func assignmentOf(jobID, phase string) protocol.Assignment {
 		Plan:           nil,
 		GitCredentials: "",
 		GitHelper:      "",
-		Profile:        "",
+		Profile:        "", Profiles: nil,
 	}
 }
 
@@ -56,7 +56,7 @@ func assignmentOf(jobID, phase string) protocol.Assignment {
 func stepOf() protocol.Step {
 	return protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil, TakesValues: false,
 	}
 }
 
@@ -381,6 +381,8 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		log:             slog.New(slog.DiscardHandler),
 		sess:            sess,
 		profile:         "",
+		profileMasks:    nil,
+		masksLost:       false,
 		claim:           a.Job + "/" + a.Phase,
 		store:           store,
 		audit:           audit,
@@ -673,7 +675,7 @@ func TestFreshStepLostClaimSkipsReport(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil, TakesValues: false,
 	})
 
 	if res.exitCode != 0 {
@@ -771,7 +773,7 @@ func TestDrainNextLogSeqReadFails(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil, TakesValues: false,
 	})
 	if !strings.Contains(res.reason, errStepState.Error()) {
 		t.Fatalf("freshStep = %+v, want the local state error", res)
@@ -811,7 +813,7 @@ func TestDrainNextLogSeqStoreFails(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil, TakesValues: false,
 	})
 	if !strings.Contains(res.reason, errStepState.Error()) {
 		t.Fatalf("freshStep = %+v, want the local state error", res)
@@ -872,7 +874,7 @@ func TestReportStoredSaveFails(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil, TakesValues: false,
 	})
 	if res.exitCode != 0 {
 		t.Fatalf("freshStep = %+v, want the exit code of the step", res)
@@ -974,7 +976,7 @@ func TestFreshStepRefusesALostClaimAtUse(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil, TakesValues: false,
 	})
 	if res.reason != claimLostReason {
 		t.Fatalf("freshStep = %+v, want the lost claim before the start", res)
@@ -1065,7 +1067,7 @@ func TestReportStoredRefusesALostClaimAtUse(t *testing.T) {
 
 	res := r.reportStored(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil, TakesValues: false,
 	}, st)
 	if res.reason != claimLostReason {
 		t.Fatalf("reportStored = %+v, want the lost claim", res)
@@ -1387,7 +1389,7 @@ func TestStreamStopsOnALostClaim(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil, TakesValues: false,
 	})
 	if !r.isLost() {
 		t.Fatal("the lost claim is not marked")

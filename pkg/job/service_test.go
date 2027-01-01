@@ -534,6 +534,7 @@ type rig struct {
 	gates        *svcGates
 	denials      *svcDenials
 	refProtected job.RefProtected
+	profiles     *svcProfiles
 	unit         identity.Object
 	now          time.Time
 }
@@ -560,6 +561,15 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		svc:          nil,
 		store:        newSvcStore(),
 		refProtected: nil,
+		profiles: &svcProfiles{
+			mu:     sync.Mutex{},
+			asked:  nil,
+			pins:   nil,
+			own:    true,
+			hasErr: nil,
+			ownErr: nil,
+			fixErr: nil,
+		},
 		planner: &svcPlanner{
 			mu: sync.Mutex{}, calls: 0, err: nil,
 			spec: func(u identity.Object, req *job.StartRequest) job.Spec {
@@ -591,7 +601,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 						},
 					},
 					Pool:         "pool-1",
-					Profile:      "",
+					Profiles:     nil,
 					Edits:        nil,
 					Delivery:     "",
 					Defaulted:    nil,
@@ -635,6 +645,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		Fences:        svcFences{err: nil},
 		Denials:       r.denials,
 		Freezes:       svcFreezes{list: nil, err: nil}, Switches: nil,
+		Profiles:  r.profiles,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1047,7 +1058,7 @@ func TestStartRefusesWhenPortsFail(t *testing.T) {
 			r.planner.spec = func(u identity.Object, _ *job.StartRequest) job.Spec {
 				return job.Spec{
 					Unit: u, Operation: job.OperationDestroy, Purpose: "", Executor: job.ExecutorRunner,
-					Location: emptyLocation(), LocationSource: "", Steps: nil, Pool: "p", Profile: "", Edits: nil,
+					Location: emptyLocation(), LocationSource: "", Steps: nil, Pool: "p", Profiles: nil, Edits: nil,
 					Delivery: "", Defaulted: nil,
 					RefProtected: false,
 				}
@@ -1290,6 +1301,7 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 		Fences:        svcFences{err: nil},
 		Denials:       r.denials,
 		Freezes:       svcFreezes{list: nil, err: nil}, Switches: nil,
+		Profiles:  r.profiles,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -2041,6 +2053,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			SourceLimit:   job.NewSourceLimit(),
 			RefProtected:  r.refProtected,
 			ResolveCommit: nil, SourceFilter: nil,
+			Profiles:   r.profiles,
 			Now:        nil,
 			NewID:      nil,
 			Log:        slog.New(slog.DiscardHandler),
@@ -2065,6 +2078,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 		{name: "no decider", mutate: func(c *job.ServiceConfig) { c.Decider = nil }},
 		{name: "no authorizer", mutate: func(c *job.ServiceConfig) { c.Authorizer = nil }},
 		{name: "no gates", mutate: func(c *job.ServiceConfig) { c.Gates = nil }},
+		{name: "no profile port", mutate: func(c *job.ServiceConfig) { c.Profiles = nil }},
 		{name: "no fences", mutate: func(c *job.ServiceConfig) { c.Fences = nil }},
 		{name: "no denial auditor", mutate: func(c *job.ServiceConfig) { c.Denials = nil }},
 		{name: "no source limit", mutate: func(c *job.ServiceConfig) { c.SourceLimit = nil }},

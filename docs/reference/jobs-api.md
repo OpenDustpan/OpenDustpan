@@ -91,7 +91,7 @@ Use the [command to make a pool](../guides/runner-pools.md#make-a-pool).
 
 The body is one JSON object. A field that is not in the table fails the
 request with 400, so a client cannot send the source kind, the executor, the
-steps or the profile of a job. The server sets them.
+steps or the profiles of a job. The server sets them.
 
 | Field | Content |
 | --- | --- |
@@ -173,8 +173,36 @@ API can set them.
 The server does not decide the steps from the request. For an OpenTofu
 workspace, the plan steps are `tofu init -input=false` and
 `tofu plan -input=false -out=tfplan`. They change no resource. For a Pulumi
-stack, the runner runs `pulumi preview` for the stack of the job. A job starts with
-no profile, so a runner gives it no secrets of a profile.
+stack, the runner runs `pulumi preview` for the stack of the job.
+
+### Start a job of a workspace with a profile
+
+A [profile attachment](profiles-api.md#attachments) can cover the
+workspace, its collection or its namespace. The start then fixes the revision
+of each attached profile and of each profile that it imports. A later change of
+a profile applies to the next job.
+
+The server gives the secrets of a profile only to reviewed code. A start of a
+workspace with a profile needs all of these:
+
+- The ref is in `protectedBranches` of the
+  [source filter](source-filter-api.md) of the namespace.
+- The location names no commit in `revision`.
+- The connection and the repository are those of the settings of the workspace.
+  The defaults of the namespace count too.
+
+Otherwise the answer is 409 `job.secrets-withheld`, and the message names the
+setting that differs. Another directory of the same repository passes: its code
+is on the protected branch too. The server compares the path of the repository,
+not an ID. After a rename on the Git host, another repository with the old path
+passes this check. Change the settings of the workspace when you rename its
+repository. The start also fails when
+the job could not open one of the profiles, and the message names the
+attachment. The server never starts such a job without its profile.
+
+Each tool step of the job gets the values. The server opens the profile again for
+each step, and checks these rules and the grants of the authority again. [Give a
+profile to the jobs of a workspace](../guides/profiles-in-jobs.md) shows the steps.
 
 ### The commit of a job
 
@@ -421,11 +449,20 @@ The `errorCode` is a stable code for a program.
 | 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
 | 503 | `git-host.app-budget-spent` | Only for a start with `edits`: the GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
-| 403 | `job.gate-enforced` | An enforced gate covers the workspace at a decision point that the job meets, or the server cannot read the gates |
+| 403 | `job.gate-enforced` | An enforced gate covers the workspace at a decision point that the job meets, or the server cannot read the gates. For a workspace with a profile, a gate at `profile.open` counts too |
 | 404 | | The namespace does not exist, or the caller cannot read it |
 | 429 | `job.too-many-edits` | A namespace can start 5 edits in one minute with one Git host connection, on each server instance. A refused start counts too. |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs`, and `feature=job-start` or, for a request with `edits`, `feature=write-back`. |
 | 409 | `job.git-host-refused` | The Git host refused the code location of a write-back, or the namespace does not have the connection. Check the connection, the repository and the branch in the settings of the unit. |
+| 409 | `job.secrets-withheld` | A profile covers the workspace, and the code is not a protected branch of the repository of the workspace |
+| 403 | `profile.attachment-authority` | The authority of an attachment does not exist, is disabled, or may not open the profile: authorize the attachment again |
+| 409 | `profile.retracted` | The revision that a tag or an import names is retracted |
+| 422 | `profile.secret-variable` | `exports.variables` holds a secret |
+| 422 | `profile.final`, `profile.never-store`, `profile.reference`, `profile.import-cycle`, `profile.provider` | An attached profile replaces a final value, or exports a value marked never store. Or it reads a name that a job cannot read, imports itself, or has a provider block |
+| 422 | `profile.limit` | The attached profiles are over a limit, for example 64 revisions in one job |
+| 503 | `profile.unfinished` | An expression of an attached profile reached its time limit of 50 ms. The server can be slow, or the expression can need too much work: start the job again, or make the expression simpler |
+| 404 | `profile.not-found` | An attached profile, its tag or a profile that it imports does not exist |
+| 400 | `profile.invalid` | An attached profile is not valid for a job |
 | 409 | `job.frozen` | A change freeze refuses the start |
 | 409 | `namespace.fenced` | The primary installation of the namespace changed while the request ran: send the request again |
 | 422 | `request.idempotency-key-reused` | The key names a job with another request |
@@ -959,8 +996,8 @@ launcher gets an error and can send the end of the phase again.
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `revisionSource` says [how the server got the commit](#the-commit-of-a-job). The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
 | `poolID` | The ID of the runner pool of a runner job. The field stays when the pool no longer exists. |
-| `profile` | The name of the profile that gives the secrets to a runner job. The field is not there when the job has no profile. |
-| `defaulted` | The values that the request did not give and that the server took by a rule. A `pool` comes from the only pool of the namespace that runs jobs. A `location` and a `profile` come from the settings of the unit. The connection of a defaulted location can come from the default connection of the namespace. The list holds `pool`, `location` or `profile`, in that order. The field is not there when the request gave every value. The server fixes the list when the job starts. A later change of the settings changes neither the values nor the list. |
+| `profiles` | The attached profiles of the job, in merge order. Each one has the ID of its `attachment`, and the `id`, the `name` and the `revision` of the profile. `imports` lists the other profile revisions that it reads. The server fixes the revisions when the job starts, and the names are the names at that time. The field is not there when the job has no profile. A holder of `job:read` sees these IDs, names and numbers also without `profile:read`. The field never holds a value of a profile. |
+| `defaulted` | The values that the request did not give and that the server took by a rule. A `pool` comes from the only pool of the namespace that runs jobs. A `location` comes from the settings of the unit. The connection of a defaulted location can come from the default connection of the namespace. The list holds `pool` or `location`, in that order. The field is not there when the request gave every value. The server fixes the list when the job starts. A later change of the settings changes neither the values nor the list. |
 | `requiredLabels` | The labels that a runner must have to claim a phase of the job, as the start request gave them. The field is always there. It is the empty object `{}` for a job that requires no label. |
 | `execution` | Where the steps and the time limits of a runner job came from: `stepsOrigin`, `timeouts` and `timeoutsOrigin`. An origin has the `source` `default`, for the default of the tool, or `profile`. For a profile it also has `profile` (the ID), `revision` and `digest`. `timeouts` has the longest time for all steps of a phase, for example `{"plan": "1h0m0s"}`, and it is `{}` when no phase has a limit of its own. The limit counts from the start of the steps on a runner. A phase that another runner takes after a lost claim runs its steps again with a new limit. The launcher stops the running step at the limit, starts no other step, and the job fails. The start fixes these values. The field is not there for a write-back job. The [execution settings](unit-settings-api.md#execution-settings) of the unit give them. |
 | `steps` | The steps of a runner job. Each step has `name`, `role`, `phase` and `changesResources`. |

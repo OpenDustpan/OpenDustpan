@@ -70,12 +70,45 @@ unit then runs other commands.
 The built-in role `maintainer` holds `namespace:use-git-host-connection` and
 `collection:set-unit-defaults`. The action `collection:update` does not include
 `collection:set-unit-defaults`.
+
 The role `admin` holds every action of the data family. It holds `namespace:use-git-host-connection` and `unit:define-steps`.
 
 The server checks `namespace:use-git-host-connection` on the namespace for now,
 not on one connection. A connection has no object of its own in the grants yet.
 A grant for one connection alone does not give the action: the holder needs the
 action on the namespace.
+
+### The code location of a unit with a profile
+
+A job gives the [profiles](profiles-api.md) of its unit to the code of the unit.
+So a `PUT`, a `DELETE` or a bulk call that changes the effective connection or
+the repository of a unit needs more when a profile covers the unit, also through
+its collection or its namespace:
+
+- `profile:attach` and `profile:open` on each profile that covers the unit, and
+  `profile:open` on each profile that these import.
+- For the first repository of a unit, `collection:create-unit` on the collection
+  is enough for a profile that is attached to the collection.
+
+Without them, the answer is 403 with the code `access.denied`. The message names
+the first profile that the caller lacks, when the caller may read this profile.
+
+The field `approvedLocation` shows the location that the jobs of the unit can
+use. A write by a caller with these actions sets it, and so does a write when no
+profile covers the unit. A job of a unit with a profile starts only when the
+approved location is the effective one.
+
+They differ when someone changes the default connection of the namespace.
+If no profile covers the unit, jobs need no approval and `approvalNotice` stays
+empty. If a profile covers the unit, a
+person with these actions sends a `PUT` that names the new connection in
+`codeLocation.connection`. A `PUT` with an empty `codeLocation.connection` does
+not approve a new default connection, so a client that sends the same settings
+again cannot approve it by accident. The answer then has the text
+`approvalNotice`, which says that the location still waits. The first repository of a unit is the
+exception: a client with these actions that deletes the settings and then writes
+them again approves the default connection of that moment. To prevent this, name
+the connection in the settings of each unit that has a profile.
 
 ## Idempotency-Key
 
@@ -138,6 +171,8 @@ An answer to a read or a write holds these fields.
 | `updatedAt` | The time of the last write, or an empty text for a unit with no record |
 | `settings` | The fields of the record, as the table below shows. An empty field is a field that the record does not set. |
 | `effective` | The effective value of each field, as `{"value": ..., "origin": ...}` |
+| `approvedLocation` | The `connection` and the `repository` that the unit may give its profiles to. Both are empty when no location is approved. |
+| `approvalNotice` | A text that says that the effective code location waits for an approval, and who can approve it. It is empty when nothing waits. |
 
 The answer has the header `ETag` with the version in quotes, for example `"3"`.
 
@@ -435,7 +470,8 @@ code `unit-settings.bulk-size`.
 The call is not atomic. For each unit, the server checks the actions, stores the
 settings and writes the audit entry, as a `PUT` on that unit does. A unit that
 fails does not stop or undo the others. The answer is 200 with one result for each
-unit, in the order of the request:
+unit, in the order of the request. A result has `approvalNotice` too, but only when
+the code location of the unit waits for an approval:
 
 ```json
 {"results": [

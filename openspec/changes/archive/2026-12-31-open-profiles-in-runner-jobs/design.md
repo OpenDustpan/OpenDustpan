@@ -11,9 +11,9 @@
 - `job.ProfilePin` has unexported fields. Only `job.NewProfilePin` makes one, and it
   checks each ID and revision. `OpenForJob` takes pins and never a tag, so a job
   open cannot read a revision that the spec did not fix.
-- `OpenForJob` takes no `Actor`. The pin holds the authority as a stable principal
-  ID, and the authority reader of `WithJobs` gives the live principal. So no caller can
-  open for a job with the grants of another principal.
+- `OpenForJob` uses the `Actor` for the audit entry. The pin names the
+  attachment authority by stable principal ID. The authority reader of
+  `WithJobs` looks up that principal and the service checks its current grants.
 
 ## Contract
 
@@ -93,32 +93,38 @@ func (s *Service) FixForUnit(ctx context.Context, unit identity.Object) ([]job.P
 
 // JobOpen is the input of OpenForJob. The server fills it from the stored job.
 type JobOpen struct {
-	Namespace namespace.Name
-	Job       string
-	Phase     string
-	Step      string
-	Unit      identity.Object
-	Access    Access // the phase decides: read in a plan phase, write in an apply phase
-	Tool      string // the tool of the unit: it selects the export key of the tool
-	Profiles  []job.ProfilePin
+	Job      string
+	Phase    job.PhaseKind
+	Step     string
+	Unit     identity.Object // supplies the namespace and tool
+	Profiles []job.ProfilePin
 }
-
-// Access is a new type of pkg/profile. The zero value is not valid.
-type Access string // "read", "write"
 
 type JobValues struct {
 	Files     []JobFile         // the variable and the content
 	Variables map[string]string // never a secret
-	Values    map[string]any    // exports.opentofu
+	Values    json.RawMessage   // exports.opentofu
 	Secrets   [][]byte          // each secret leaf that feeds Files or Values
+	Withheld  []string          // each export that needs a secret that the phase does not get
 }
+
+// The phase plan gets the secrets with $access read, the phase apply those with
+// $access write, and both get a secret with no $access. Another phase gets none.
+// The open does not decrypt another secret. Its value is unknown, and so is each value
+// that reads it, also through imports. So nothing in the answer depends on it. The
+// open removes each file that holds an unknown value, as a whole, and never gives the
+// value that it replaced. The audit entry and the log of the step name it.
+//
+// A variable of OpenTofu that reads a secret with an access stops the start and the
+// open. OpenTofu keeps its variables in the saved plan, so the apply gets a read secret
+// that its open neither decrypts nor names for the mask.
 
 // OpenForJob: ErrAttachmentAuthority, ErrNotFound, ErrRetracted, ErrInvalid (a
 // reference that no pin holds), ErrFinal, ErrNeverStore, ErrSecretVariable,
 // ErrProvider, ErrReference, ErrLimit. An error answers no value.
 // It writes the audit entry before it answers. When the write fails, it answers the
 // error and no value.
-func (s *Service) OpenForJob(ctx context.Context, in JobOpen) (JobValues, error)
+func (s *Service) OpenForJob(ctx context.Context, a *Actor, in JobOpen) (JobValues, error)
 
 // pkg/job. The type is the field Profiles of ServiceConfig, and it is not exported.
 // NewService refuses a config without it.
@@ -286,7 +292,7 @@ other.
   a new writer that skips the check gets a location that no job can use. The service
   approves a location in three cases: no profile covers the unit, the caller has the
   profile actions, or the write is an accepted first location. The transaction of the
-  write reads the attachments again, and it answers 409 when they are not the ones of
+  write reads the attachments again, and it answers 412 when they are not the ones of
   the check.
 - **No approval.** An empty approved location on a covered unit refuses the job. No read and
   no restore fills it. Both columns are in both baselines, in the backup and in the
@@ -294,11 +300,20 @@ other.
 - **What a person sees.** The settings API shows the approved location next to the effective
   one. The audit entry of a write names the old and the new approved location, also when
   no other field changed. The guide says to read the locations of the units before an
-  attach: a person with `unit:manage` can change the location of a unit until the attach.
+  attach, and again after it: a person with `unit:manage` can change the location of a
+  unit until the attach.
+- **A new default connection.** It changes the location with no write and with no new
+  version of the settings. So a person approves it only when the write names the
+  connection by its ID. A save with an empty connection keeps the stored location, also
+  for a caller with the profile actions. A client that sends the same settings again
+  approves nothing unseen. The first repository of a unit is the one exception.
+- **A move into an attached collection.** The move keeps the approved location. ADR 203
+  decision 4 accepts the profile for each unit in the collection. The guide says to read
+  the location of a unit before a move.
 - **The start and each open.** `CheckLocation` compares the job with the settings and
   with the stored location. A change of the default connection of the namespace changes
   no row, so the comparison finds it. The error says that a person with `profile:attach`
-  and `profile:open` on the profiles saves the settings of the unit again.
+  and `profile:open` on the profiles saves the settings again and names the connection.
 - **The protected branches.** The source filter needs `namespace:manage-runners` today and no
   profile action. A holder of that action can make a branch protected. The same person
   can make a runner pool, and a runner reads what it gets for a job. The guide names the
@@ -370,7 +385,11 @@ boolean. A number and a boolean become their JSON text. A list, a map and `null`
 refused. `exports.opentofu` is a map from an OpenTofu variable name
 (`^[A-Za-z_][A-Za-z0-9_-]{0,127}$`) to any JSON value. `exports.files` has the shape
 that main checks. The limits hold for the whole job: 64 revisions, 4 MiB
-of values, 16 levels of imports.
+of values, 16 levels of imports. The limits of an open of a person hold too: 60 seconds
+for the reads and the computing together, 500,000 stored paths, and 32 MiB of text in the
+paths. A merge stores each path of its source again. The computing alone has 15 seconds.
+The loader counts the paths of a document before it keeps the document, and it reads one
+revision one time.
 
 ### Time of the checks
 
@@ -393,12 +412,20 @@ different from the job after a restore.
   profile and each import is live. A profile that was deleted after `FixForUnit`
   fails the start with `profile.ErrNotFound`, and no job exists.
 - **Delete.** The transaction of the delete reads the jobs of the namespace that are
-  not terminal and whose body holds the ID of the profile, and decodes each one. A
-  namespace holds at most 1,000 such jobs. `InUseError.Jobs` names at most 10 jobs,
-  and the service leaves out each job that the caller may not read. The two writes
+  not terminal and whose body holds the ID of the profile, as text or with a JSON
+  escape, and decodes them. A job that names the ID in another field does not block the
+  delete. The read checks at most 1000 jobs and 64 MiB of bodies. If either limit
+  prevents a complete count, the delete is refused and the message says how many
+  readers the server found before it stopped. A namespace has at most 1000 open jobs, so a delete holds the
+  lock of the namespace for a bounded time. `InUseError.Jobs` names at most
+  10 jobs, and the service leaves out each job that the caller may not read. The
+  message gives the number of readers, also to a caller who may read none of them, as it
+  does for attachments. The two writes
   hold the fence of the namespace, so they cannot run at the same time.
 - **Damaged job.** A job that does not decode, and whose body holds the ID, blocks the
-  delete: another version of the server may read it. `CancelDamaged` ends it.
+  delete: another version of the server may read it. `CancelDamaged` ends it. A
+  damaged job whose body does not hold the ID does not block the delete. No version of
+  the server wrote such a pin, and an open for a deleted profile fails closed.
 
 **A retry of a start.** The job store compares the specs of two starts with one
 idempotency key (`sameSpec`). It leaves the pins out: a retry after a new revision
@@ -433,7 +460,12 @@ Runner protocol, `CredentialsResponse`:
 Variables []CredentialVariable `json:"variables,omitempty"` // name, value; never a secret
 Values    json.RawMessage      `json:"values,omitempty"`    // exports.opentofu as one JSON object
 Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that feeds Files or Values
+Profiles  []AssignmentProfile  `json:"profiles,omitempty"`  // the revisions that the server opened
 ```
+
+- **Proof of the open.** The launcher compares `Profiles` with those of the
+  assignment, and fails the step when they differ. Without this check, a server that
+  opens no profile gives an empty answer, and OpenTofu plans with its defaults.
 
 - **Order on the server.** The open and its audit entry come before the job token is
   issued. A refused open answers no token and no value.
@@ -442,7 +474,9 @@ Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that 
   `BASH_ENV`, `IFS`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHONSTARTUP`, `PERL5OPT`,
   `RUBYOPT`, each proxy variable in both cases, each name of `CheckFileVariable`, and
   each name that starts with `LD_`, `DYLD_`, `GIT_`, `SSH_`, `TF_`, `TOFU_`, `PULUMI_`,
-  `DUSTPAN_`, `OPENDUSTPAN_`, `RUNNER_` or `BASH_FUNC_`. One function,
+  `DUSTPAN_`, `OPENDUSTPAN_`, `RUNNER_`, `BASH_FUNC_`, `XDG_` or `NPM_CONFIG_`. It also
+  refuses the other variables that load code into an interpreter or a library, for
+  example `PERL5LIB` and `OPENSSL_CONF`. One function,
   `profile.CheckRunVariable`, holds the rule. The job start and the launcher call it.
   A value for a `TF_VAR_` variable goes into `exports.opentofu`.
 - **A clash with a step.** A variable that `Step.Env` sets too fails the step before
@@ -452,15 +486,44 @@ Secrets   [][]byte             `json:"secrets,omitempty"`   // each secret that 
   For a leaf with more than one line it sends each line of 4 or more bytes too. It
   adds the JSON-escaped form of each leaf and each line, and the base64 form of each
   leaf, when they are different. A line gets no base64 form.
-- **Mask limits.** The masker holds 256 values of at most 64 KiB. They also hold the
-  tokens of the job and each whole file. So the server sends at most 192 forms, and
-  64 places stay for the launcher. Each form is at most 64 KiB, so a secret of more
+  OpenTofu changes each string to the Unicode form NFC, so the server sends the same
+  forms of the NFC text too, when it is different. The NFC text must also have 4 bytes.
+- **Computed texts.** An expression can make another text from a secret, for example
+  its upper case or a part of it. The server marks each text, number and key in the
+  result of such an expression, except a literal of the expression and a text at its
+  reads. When a delivered value holds a marked text, the text gets the same forms as a
+  secret. The search is exact for a text that JSON does not change. A text with a
+  character that JSON escapes always counts as held. A boolean and a null get none.
+  The expressions of one job make at most 1024 such texts.
+- **Limit of the computed texts.** The log hides the whole result of an expression and
+  not each part of it. In `${ "pw=" + upper(values.k) }` the marked text is the result
+  with `pw=`. In `pw=${ upper(values.k) }` it is the upper case alone, so this form
+  hides more. The page of the profiles says so.
+- **Later steps.** A tool can leave a value in a file, for example in a plan. So the
+  launcher keeps the masks for each later step of the phase. It does not store them.
+  After a restart of the launcher, a hook step after a tool step with a profile fails.
+- **Mask limits.** The masker holds `launcher.MaxMaskValues` = 4096 values of at most
+  64 KiB. The run variables of a job take at most 3840 places. They also hold the
+  tokens of the job and each whole file. So the server sends at most 184 forms with
+  at most 1 MiB in total, and 72 places stay for the launcher: 64 files and 8 tokens.
+  Each form is at most 64 KiB, so a secret of more
   than 48 KiB does not fit, because of its base64 form. Above a limit, `OpenForJob`
   fails with `profile.ErrLimit`, which names the path. The launcher fails the step
   when its masker is full, and never drops a value.
+- **Plan summary.** OpenTofu does not mark a value of a profile as sensitive, so the
+  summary of the server would show it. The launcher keeps the output of
+  `tofu show -json` and marks it before the upload (`tofuplan.MarkTexts`). It reads the
+  plan with the parser of the summary, so both read it in the same way. The server learns
+  no secret for this and stores none. An address has no mark, so `[masked]` replaces the
+  text there. When the launcher cannot mark the plan, the phase fails. A person who can
+  write the code can still print another form of a secret, as in the log.
 - **Short secrets.** The masker does not hide a value of 1 to 3 bytes. So
   `OpenForJob` refuses such a secret leaf in an export with `profile.ErrInvalid`,
-  which names the path. An empty secret passes.
+  which names the path. It refuses a computed text of 1 to 3 bytes too. An empty
+  secret passes.
+- **A loaded server.** All expressions of the server share one limit of runs. An open
+  waits for a free run until its time ends, and then fails with
+  `namespace.ErrUnavailable`, so the launcher asks again. It is no denial.
 - **The values file.** The launcher writes `Values` to `profile.tfvars.json` with the
   code of the credential files: on the memory-backed volume, as the step user, with
   mode 0600. It adds `-var-file=<path>` directly after the subcommand when argument 1

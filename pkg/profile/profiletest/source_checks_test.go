@@ -364,10 +364,10 @@ func TestSaveUnitOutputsHidesASource(t *testing.T) {
 	}
 }
 
-// TestUnitOutputsRefusalHidesTheFaultOfItsEntry refuses a save and a rollback of a
-// block that reads a source, while the audit store is down. The answer is the
-// same refusal as with a working store, and the server logs and counts the lost entry.
-func TestUnitOutputsRefusalHidesTheFaultOfItsEntry(t *testing.T) {
+// TestUnitOutputsRefusalAnswersTheFaultOfItsEntry refuses a save and a rollback of a
+// block that reads a source, while the audit store is down. The answer is the fault
+// with no text of the refusal, and the server logs and counts the lost entry.
+func TestUnitOutputsRefusalAnswersTheFaultOfItsEntry(t *testing.T) {
 	t.Parallel()
 
 	f := newSourceFixture(t)
@@ -393,9 +393,9 @@ func TestUnitOutputsRefusalHidesTheFaultOfItsEntry(t *testing.T) {
 	f.m.failAppend = true
 
 	for i, got := range refuse() {
-		if !errors.Is(want[i], sentinels[i]) || got == nil || got.Error() != want[i].Error() ||
-			errors.Is(got, errAppend) {
-			t.Errorf("answer %d = %v, want only %v", i, got, want[i])
+		if !errors.Is(want[i], sentinels[i]) || got == nil || errors.Is(got, sentinels[i]) ||
+			!errors.Is(got, errAppend) || strings.Contains(got.Error(), want[i].Error()) {
+			t.Errorf("answer %d = %v, want only the fault of the audit store", i, got)
 		}
 	}
 
@@ -417,9 +417,9 @@ func (v vanishingNamespace) Unit(ctx context.Context, ref identity.Object) (iden
 	return v.memUnits.Unit(ctx, ref)
 }
 
-// TestUnitOutputsRefusalHidesTheFaultOfItsFence shows the same for a namespace that
+// TestUnitOutputsRefusalAnswersTheFaultOfItsFence shows the same for a namespace that
 // goes away before the entry.
-func TestUnitOutputsRefusalHidesTheFaultOfItsFence(t *testing.T) {
+func TestUnitOutputsRefusalAnswersTheFaultOfItsFence(t *testing.T) {
 	t.Parallel()
 
 	f := newSourceFixture(t)
@@ -427,8 +427,8 @@ func TestUnitOutputsRefusalHidesTheFaultOfItsFence(t *testing.T) {
 	f.build(t, grantsFunc(f.grants), profile.WithUnits(vanishingNamespace{memUnits{m: f.m, err: nil}}))
 
 	_, err := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]"))
-	if !errors.Is(err, profile.ErrUnknownObject) || errors.Is(err, namespace.ErrNotFound) {
-		t.Errorf("error = %v, want only the refusal", err)
+	if err == nil || errors.Is(err, profile.ErrUnknownObject) || !errors.Is(err, namespace.ErrNotFound) {
+		t.Errorf("error = %v, want the fault of the missing namespace, not the refusal", err)
 	}
 }
 

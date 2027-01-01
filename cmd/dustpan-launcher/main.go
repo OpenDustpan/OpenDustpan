@@ -310,6 +310,7 @@ func phaseConfig(args *launcher.Args, log *slog.Logger, mask *run.LogMask) *run.
 		Stop: nil, Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil, Clock: nil,
 		StepState: nil, Audit: logAudit{log: log},
 		StepUser: args.StepUser, SecretsDir: args.SecretsDir, Capabilities: run.ReadCapabilities,
+		MarkPlan: markPlan,
 	}
 }
 

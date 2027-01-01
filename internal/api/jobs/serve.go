@@ -43,14 +43,14 @@ type jobResponse struct {
 	Wait          string                  `json:"wait,omitempty"`
 	// WaitsFor is the ID of the job or of the change freeze that holds a queued
 	// job, or the kind of the object with the manual lock that holds it.
-	WaitsFor     string           `json:"waitsFor,omitempty"`
-	Reason       string           `json:"reason,omitempty"`
-	Location     locationResponse `json:"location"`
-	Pool         string           `json:"pool,omitempty"`
-	PoolID       string           `json:"poolID,omitempty"`
-	Profile      string           `json:"profile,omitempty"`
-	Defaulted    []string         `json:"defaulted,omitempty"`
-	RefProtected bool             `json:"refProtected"`
+	WaitsFor     string            `json:"waitsFor,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	Location     locationResponse  `json:"location"`
+	Pool         string            `json:"pool,omitempty"`
+	PoolID       string            `json:"poolID,omitempty"`
+	Profiles     []profileResponse `json:"profiles,omitempty"`
+	Defaulted    []string          `json:"defaulted,omitempty"`
+	RefProtected bool              `json:"refProtected"`
 	// Execution tells where the steps and the time limits of a runner job came
 	// from. A write-back job has none.
 	Execution *executionResponse `json:"execution,omitempty"`
@@ -706,7 +706,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Location:           answerLocation(&j.Spec),
 		Pool:               "",
 		PoolID:             j.Spec.Pool,
-		Profile:            j.Spec.Profile,
+		Profiles:           profilesOf(&j.Spec),
 		Defaulted:          slices.Clone(j.Spec.Defaulted),
 		RefProtected:       j.Spec.RefProtected,
 		RequiredLabels:     requiredLabelsOf(&j.Spec),

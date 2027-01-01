@@ -90,30 +90,28 @@ func (s *Service) Open(ctx context.Context, a *Actor, in OpenInput) (Opened, err
 
 	tree, err := resolver.resolveInTime(ctx, root)
 	if err != nil {
-		s.recordAccessRefused(ctx, a, in.Namespace, root, refusalOutcome(err))
-
-		return Opened{}, err
+		return Opened{}, s.refuseOpen(ctx, a, in.Namespace, root, err)
 	}
 
 	values, err := resolver.selectPaths(tree, root)
 	if err != nil {
-		s.recordAccessRefused(ctx, a, in.Namespace, root, audit.OutcomeFailure)
-
-		return Opened{}, err
+		return Opened{}, s.refuseOpen(ctx, a, in.Namespace, root, err)
 	}
 
 	text, err := json.Marshal(sessionPayload{Values: values, Profiles: readIDs(resolver.reads)})
 	if err != nil {
-		s.recordAccessRefused(ctx, a, in.Namespace, root, audit.OutcomeFailure)
-
-		return Opened{}, fmt.Errorf("encode open of %s: %w", root.Name, err)
+		return Opened{}, s.refuseOpen(ctx, a, in.Namespace, root, fmt.Errorf("encode open of %s: %w", root.Name, err))
 	}
 
 	if len(text) > MaxResultBytes {
-		s.recordAccessRefused(ctx, a, in.Namespace, root, audit.OutcomeFailure)
-
-		return Opened{}, fmt.Errorf("%w: open of %s has %d bytes, the limit is %d",
-			ErrLimit, root.Name, len(text), MaxResultBytes)
+		return Opened{}, s.refuseOpen(
+			ctx,
+			a,
+			in.Namespace,
+			root,
+			fmt.Errorf("%w: open of %s has %d bytes, the limit is %d",
+				ErrLimit, root.Name, len(text), MaxResultBytes),
+		)
 	}
 
 	o := openStore{fence: fence, root: root, duration: resolver.duration, reads: resolver.reads}
@@ -164,9 +162,7 @@ func (s *Service) storeOpen(
 
 	sealed, err := s.sealOpen(ctx, in.Namespace, root.ID, text)
 	if err != nil {
-		s.recordAccessRefused(ctx, a, in.Namespace, root, audit.OutcomeFailure)
-
-		return Opened{}, err
+		return Opened{}, s.refuseOpen(ctx, a, in.Namespace, root, err)
 	}
 
 	sess, err := NewSession(SessionParams{
@@ -175,9 +171,7 @@ func (s *Service) storeOpen(
 		Sealed: sealed, CreatedAt: now, ExpiresAt: expiry,
 	})
 	if err != nil {
-		s.recordAccessRefused(ctx, a, in.Namespace, root, audit.OutcomeFailure)
-
-		return Opened{}, fmt.Errorf("make session of %s: %w", root.Name, err)
+		return Opened{}, s.refuseOpen(ctx, a, in.Namespace, root, fmt.Errorf("make session of %s: %w", root.Name, err))
 	}
 
 	entry := s.accessEntry(a, in, root, o.reads)
@@ -342,20 +336,20 @@ func (s *Service) authorizeSessionProfiles(ctx context.Context, a *Actor, sess S
 // EndDeniedSession deletes the open session id of the caller a after another
 // layer refused its read with identity.ErrDenied, and writes the denied entry.
 // It changes nothing for a session that a does not own or that does not read.
-// The caller already answers the denial, so it returns nothing.
-func (s *Service) EndDeniedSession(ctx context.Context, a *Actor, ns namespace.Name, id string) {
+// It returns the fault that stopped the write of the entry. The caller then answers
+// that fault, and else the denial.
+func (s *Service) EndDeniedSession(ctx context.Context, a *Actor, ns namespace.Name, id string) error {
 	if a == nil || a.Principal.Subject == "" {
-		return
+		return nil
 	}
 
 	// Defense in depth: the store reads an ID that is not a session ID as not
 	// found too; this check stays so that a hostile ID never reaches it.
-	sid, err := ParseSessionID(id)
-	if err != nil {
-		return
+	if sid, err := ParseSessionID(id); err == nil {
+		return s.endSession(ctx, a, ns, sid)
 	}
 
-	s.endSession(ctx, a, ns, sid)
+	return nil
 }
 
 // authorizeSessionRead checks profile:open for a read of the session id.
@@ -397,18 +391,21 @@ const reasonSessionNotEnded = "the server could not delete the open session afte
 // the read and the delete, for example through another denied read.
 const reasonSessionGone = "the open session ended before the denied read could delete it"
 
-// denySessionRead ends the session after a refused read and answers the denial.
+// denySessionRead ends the session after a refused read and answers the denial, or
+// the fault that stopped the write of its entry.
 func (s *Service) denySessionRead(ctx context.Context, a *Actor, ns namespace.Name, id string) error {
-	s.endSession(ctx, a, ns, id)
+	if err := s.endSession(ctx, a, ns, id); err != nil {
+		return err
+	}
 
 	return fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied)
 }
 
-// endSession deletes the session after a refused read. The delete and the
-// denied entry share one transaction. A session
-// that does not read writes no entry and deletes nothing. A step that fails
-// leaves the denial as the answer, no value leaves, and the log names the step.
-func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, id string) {
+// endSession deletes the session after a refused read. The delete and the denied
+// entry share one transaction. A session that does not read has no entry and no
+// delete. It answers the fault that stopped the write of the entry, and nil when the
+// entry is written. The log names the step that failed. No value leaves.
+func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, id string) error {
 	// A client that disconnects must not keep the session alive.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endSessionTimeout)
 	defer cancel()
@@ -419,50 +416,53 @@ func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, i
 	// the delete the session reads as not found.
 	sess, err := s.sessions.Get(ctx, ns, id, owner, s.now().UTC())
 	if errors.Is(err, ErrNotFound) {
-		return
+		return nil
 	}
+
+	var root Profile
 
 	if err != nil {
 		s.warnSessionStays(ctx, "read the session")
-		s.lostRefusal(ctx, identity.ActionProfileOpen, audit.OutcomeDenied)
 
-		return
+		return s.noRefusalEntry(ctx, s.accessRefusedEntry(a, ns, root, audit.OutcomeDenied, ""), err)
 	}
 
-	p, err := s.store.Get(ctx, ns, RefByID(sess.Root()))
+	root, err = s.store.Get(ctx, ns, RefByID(sess.Root()))
 	if err != nil {
 		// A deleted profile has no live name, and a failed read gives none.
 		// The session must end all the same, so the entry names the ID.
-		p.ID, p.Name = sess.Root(), Name(sess.Root())
+		root.ID, root.Name = sess.Root(), Name(sess.Root())
 	}
+
+	entry := s.accessRefusedEntry(a, ns, root, audit.OutcomeDenied, reasonSessionEnded)
 
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
 		s.warnSessionStays(ctx, "read the namespace")
-		s.recordRefusal(ctx, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionNotEnded))
 
-		return
+		return s.noRefusalEntry(ctx, entry, err)
 	}
 
 	// Defense in depth: the store deletes only the session of the owner in
 	// the namespace, so a refused read cannot remove a session of another
 	// owner or namespace.
-	// The delete is best effort: the denial is the answer either way.
-	entry := s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionEnded)
-
 	delErr := s.sessions.Delete(ctx, id, owner, fence, []audit.Entry{entry})
-
-	switch {
-	case delErr == nil:
-	case errors.Is(delErr, ErrNotFound):
-		s.recordRefusal(ctx, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionGone))
-	default:
-		// The delete and its entry share one transaction, so a failed delete
-		// wrote no entry. The denial still needs its record: write it alone, with
-		// the reason that the session stays.
-		s.warnSessionStays(ctx, "delete the session")
-		s.recordRefusal(ctx, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionNotEnded))
+	if delErr == nil {
+		return nil
 	}
+
+	// The delete and its entry share one transaction, so a failed delete wrote no
+	// entry. The denial still needs its record: write it alone, with the reason.
+	reason := reasonSessionGone
+	if !errors.Is(delErr, ErrNotFound) {
+		s.warnSessionStays(ctx, "delete the session")
+
+		reason = reasonSessionNotEnded
+	}
+
+	// The delete may have used its whole deadline or lost the namespace
+	// fence. Give the separate audit write its own deadline and fence.
+	return s.refused(ctx, s.accessRefusedEntry(a, ns, root, audit.OutcomeDenied, reason), nil)
 }
 
 // warnSessionStays logs the step that failed at the end of a session. Each read

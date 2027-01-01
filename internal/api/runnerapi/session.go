@@ -935,6 +935,7 @@ func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol
 			GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper:      sp.pool.GitCredentials.Helper,
 			Profile:        "",
+			Profiles:       nil,
 		},
 	}
 }
@@ -987,9 +988,11 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			TimeLimit: protocol.FromStd(phaseTimeLimit(&j, sp.claim.Phase)),
-			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
+			GitHelper: sp.pool.GitCredentials.Helper, Profile: "", Profiles: assignmentProfiles(j.Spec.Profiles),
 		},
 	}
+
+	markValueSteps(&resp.Assignment)
 
 	if planErr := h.fillPlan(r, &j, &sp, sess, &resp.Assignment); planErr != nil {
 		return none, planErr
@@ -1030,7 +1033,7 @@ func stepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current i
 		out = append(out, protocol.Step{
 			Name: s.Name, Role: string(s.Role), Args: s.Args, Env: s.Env, Dir: s.Dir,
 			Timeout: protocol.FromStd(s.Timeout), AllowFailure: s.AllowFailure, ChangesResources: s.ChangesResources,
-			CountResources: false, Outputs: outputs,
+			CountResources: false, Outputs: outputs, TakesValues: false,
 		})
 	}
 

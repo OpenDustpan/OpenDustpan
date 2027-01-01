@@ -17,6 +17,7 @@ package jobtest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -143,11 +144,23 @@ type Domain interface {
 	// show what a takeover does after a begin that an earlier claim
 	// recorded.
 	RecordStepBegin(ctx context.Context, pc job.PhaseClaim, r job.StepRecord) error
+	// CreateProfile writes a live profile with the ID, with revision 1 and with
+	// no audit entry.
+	CreateProfile(ctx context.Context, ns namespace.Name, id string) error
+	// DeleteProfile deletes the profile with the ID, as profile.Store.Delete
+	// does, with the entry e.
+	DeleteProfile(ctx context.Context, fence namespace.Fence, id string, e audit.Entry) error
 	// DamageJobBody replaces the body of the job id with text that this
 	// version cannot decode, as a restore or another version of the server
 	// wrote it. The SQL adapters run a direct update of the body column; the
 	// suite uses it to put a damaged row in the store.
 	DamageJobBody(ctx context.Context, id job.ID) error
+	// CutJobBody removes the last byte of the body of the job id. The body
+	// does not decode, and it still holds the IDs of the profiles.
+	CutJobBody(ctx context.Context, id job.ID) error
+	// ReplaceInJobBody replaces each old in the body of the job id with text and
+	// checks nothing, as another version of the server can leave a row.
+	ReplaceInJobBody(ctx context.Context, id job.ID, old, text string) error
 	// SetJobUnitID replaces the unit ID of the stored row of the job id with
 	// unitID and checks nothing, as a restore or another version of the
 	// server can leave a row: a job row names its unit by the unit ID only.
@@ -249,11 +262,19 @@ func namespaceCases() []suiteCase {
 	}
 }
 
+// pinCases returns the cases of the profile pins of a new job.
+func pinCases() []suiteCase {
+	return []suiteCase{
+		{"a create with the pin of another unit", testCreateForeignPins},
+		{"a repeat of a create with other profile pins gives the first job", testCreateKeyOtherPins},
+	}
+}
+
 // Run executes the conformance suite against harnesses from newHarness.
 func Run(t *testing.T, newHarness Factory) {
 	t.Helper()
 
-	cases := slices.Concat([]suiteCase{
+	cases := slices.Concat(profileCases(), []suiteCase{
 		{"create stores a queued job and get returns it", testCreateGet},
 		{"create keeps the trigger reference of a job, and a job with none reads back with none", testCreateTrigger},
 		{"create keeps the list of defaulted values, and a job with none reads back with none", testCreateDefaulted},
@@ -298,7 +319,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a running job whose operation fails ends failed at the reconcile", testRunningOperationFails},
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
-	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), activeJobCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), planDecisionCases(), approveCases(), damagedCases(), claimerCases(),
+	}, namespaceCases(), pinCases(), concurrentCases(), freezeCases(), denyStartCases(), activeJobCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), planDecisionCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(), inventoryCases(), cancelCases(), sourceCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases(),
 		executionSourceCases(), destroyResultCases())
@@ -426,11 +447,46 @@ type fixture struct {
 	unit  identity.Object
 }
 
+// createNamespace creates the namespace name with the profiles of testPins.
+func createNamespace(t *testing.T, h Harness, name namespace.Name) (namespace.Fence, error) {
+	t.Helper()
+
+	fence, err := h.Domain.CreateNamespace(t.Context(), name)
+	if err != nil {
+		return namespace.Fence{}, fmt.Errorf("create namespace %s: %w", name, err)
+	}
+
+	return fence, createProfiles(t.Context(), h.Domain, name)
+}
+
+// createProfiles makes the profiles of testPins in the namespace.
+func createProfiles(ctx context.Context, d Domain, name namespace.Name) error {
+	for _, id := range []string{baseProfile, importedProfile, unitProfile} {
+		if err := d.CreateProfile(ctx, name, id); err != nil {
+			return fmt.Errorf("create profile %s: %w", id, err)
+		}
+	}
+
+	return nil
+}
+
+// NewPins makes three profiles in the namespace of unit and returns the pins of a
+// job that reads them. The suites of other ports use it.
+func NewPins(t *testing.T, d Domain, unit identity.Object) []job.ProfilePin {
+	t.Helper()
+
+	if err := createProfiles(t.Context(), d, unit.Namespace()); err != nil {
+		t.Fatal(err)
+	}
+
+	return testPins(unit)
+}
+
 // setUp creates the namespace acme with the unit network.
 func setUp(t *testing.T, h Harness) fixture {
 	t.Helper()
 
-	fence, err := h.Domain.CreateNamespace(t.Context(), "acme")
+	fence, err := createNamespace(t, h, "acme")
 	if err != nil {
 		t.Fatalf("CreateNamespace: %v", err)
 	}
@@ -514,7 +570,7 @@ func spec(unit identity.Object, op job.Operation) job.Spec {
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 		}},
 		Pool:         "rpl-default",
-		Profile:      "prf-default",
+		Profiles:     testPins(unit),
 		Edits:        nil,
 		Delivery:     "",
 		Defaulted:    nil,
@@ -717,4 +773,51 @@ func freeze(t *testing.T, h Harness, f fixture) job.Freeze {
 	}
 
 	return fr
+}
+
+// baseProfile is the ID of the profile that the tests attach to the namespace.
+const baseProfile = "prf-1"
+
+const (
+	// importedProfile is the ID of the profile that baseProfile imports.
+	importedProfile = "prf-2"
+	// unitProfile is the ID of the profile that the tests attach to the unit.
+	unitProfile = "prf-3"
+)
+
+// testPins returns the profile pins of a test job: a profile of the namespace
+// with one import, and a profile of a unit.
+func testPins(unit identity.Object) []job.ProfilePin {
+	const imported = 7
+
+	read := job.ProfilePinRead{
+		By:        baseProfile,
+		Reference: "aws@stable",
+		Target:    job.ProfileRevision{ID: importedProfile, Name: "aws", Revision: imported},
+	}
+
+	base := mustPin(&job.ProfilePinParams{
+		Attachment: "pat-1", Authority: "prn-base", Object: identity.NamespaceObject(unit.Namespace()),
+		Root:  job.ProfileRevision{ID: baseProfile, Name: "shared/base", Revision: 1},
+		Reads: []job.ProfilePinRead{read},
+	})
+
+	// A unit of a fake can have no ID, and then no attachment names it.
+	if unit.UnitID() == "" {
+		return []job.ProfilePin{base}
+	}
+
+	return []job.ProfilePin{base, mustPin(&job.ProfilePinParams{
+		Attachment: "pat-2", Authority: "prn-network", Object: unit,
+		Root: job.ProfileRevision{ID: unitProfile, Name: "network", Revision: 1}, Reads: nil,
+	})}
+}
+
+func mustPin(p *job.ProfilePinParams) job.ProfilePin {
+	pin, err := job.NewProfilePin(*p)
+	if err != nil {
+		panic(err)
+	}
+
+	return pin
 }

@@ -74,7 +74,7 @@ func unit() graph.Unit {
 // jobBody returns the body of a job of the unit, as the job store stores it.
 func jobBody(tool, ns, unitID, purpose string) string {
 	return fmt.Sprintf(`{"spec":{"unit":{"tool":%q,"namespace":%q,"name":"network","unitID":%q},`+
-		`"operation":"refresh","purpose":%q,"executor":"runner","location":{},"steps":[],"pool":"","profile":"",`+
+		`"operation":"refresh","purpose":%q,"executor":"runner","location":{},"steps":[],"pool":"",`+
 		`"edits":[],"delivery":""},"phases":[],"source":"schedule"}`, tool, ns, unitID, purpose)
 }
 
