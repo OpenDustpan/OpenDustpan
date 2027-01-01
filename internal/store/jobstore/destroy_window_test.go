@@ -47,8 +47,9 @@ func TestDestroyWindowAtSignature(t *testing.T) {
 			j.State, j.Spec.Operation = job.StateAwaitingApproval, job.OperationDestroy
 			fake := newFakeTx(now)
 			fake.put(t, &j)
+			settings := settingTx{fakeTx: fake, settings: nil, err: nil}
 			base := kindTx{
-				settingTx:  settingTx{fakeTx: fake, settings: nil, err: nil},
+				settingTx:  settings,
 				principals: map[string]identity.Kind{"ada": identity.KindPerson},
 			}
 			tx := &destroyWindowTx{kindTx: base, window: tc.window, delay: tc.delay, err: tc.readErr}
