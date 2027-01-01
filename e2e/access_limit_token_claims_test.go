@@ -94,7 +94,7 @@ func accessLimitReadsTokenClaims(t *testing.T, store e2e.Store) {
 	ctx := t.Context()
 	ns := e2e.Namespace
 	fake := e2e.NewGitHostFakeWithWorker(t)
-	env := e2e.NewEnvWithGitHostAndCLI(ctx, t, e2e.NoCLI(), store, fake)
+	env := newGitWorkerEnv(t, e2e.NoCLI(), store, fake)
 	setupClaimLimitUnit(ctx, t, env, ns)
 	location := claimLimitLocations(t, env, fake)
 

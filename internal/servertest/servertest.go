@@ -252,15 +252,35 @@ func (c *Cluster) DoHeader(t *testing.T, i int, method, path, body string) (int,
 		t.Fatalf("new request: %v", err)
 	}
 
-	req.Header.Set("Authorization", authScheme(path)+Token)
-
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := c.client.Do(req)
+	return sendWithHeader(t, c.client, i, path, req)
+}
+
+// GetHeader sends a GET with the caller's deadline and returns the response headers and body.
+func (c *Cluster) GetHeader(ctx context.Context, t *testing.T, i int, path string) (int, http.Header, string) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL(i)+path, http.NoBody)
 	if err != nil {
-		t.Fatalf("%s %s on server %d: %v", method, path, i, err)
+		t.Fatalf("new request: %v", err)
+	}
+
+	return sendWithHeader(t, c.client, i, path, req)
+}
+
+func sendWithHeader(
+	t *testing.T, client *http.Client, i int, path string, req *http.Request,
+) (int, http.Header, string) {
+	t.Helper()
+
+	req.Header.Set("Authorization", authScheme(path)+Token)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s on server %d: %v", req.Method, path, i, err)
 	}
 
 	data, readErr := io.ReadAll(resp.Body)
