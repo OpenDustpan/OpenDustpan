@@ -41,7 +41,7 @@ ADR 489 changes ADR 330 decision 2. A slot serves one claim. Verify its configur
 3. The coordinator reads the user of the process from the kernel, and checks it.
 4. The coordinator sends the open listener as a file descriptor, and the handoff. It closes its own copy of the listener. The proxy user needs no right on the directory.
 5. The proxy sends one ready message, and then its blocked lines for the job log. The coordinator limits their size and writes them to the job log.
-6. The coordinator closes the connection to stop the proxy. The proxy sends its records, answers with the result, and ends. When the runner stops, the kernel closes the connection, so no proxy stays. The connection is close-on-exec, so no child of the runner holds it open.
+6. The coordinator sends a stop message. The proxy sends its records, answers with the result, and ends. The coordinator waits for the result with a time limit, then closes the connection. If the time runs out or the connection ends before the result, the coordinator treats the proxy as lost. When the runner stops, the kernel closes the connection, so no proxy stays. The connection is close-on-exec, so no child of the runner holds it open.
 
 **The check of the user.** `SO_PEERCRED` on the side of the runner gives the user that called `listen`, and that is the service manager (root), not the job proxy. So the runner sets `SO_PASSCRED` and reads `SCM_CREDENTIALS` of the first message. On the side of the proxy, `SO_PEERCRED` gives the user of the runner. A trial with three users on Linux confirmed both, and also the handover of the listener with no capability.
 
