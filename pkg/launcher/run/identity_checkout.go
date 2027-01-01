@@ -23,8 +23,8 @@ var (
 	errAnswerSize = errors.New("the answer of the checkout is too large")
 	// errNoDeadline reports a caller that gives no time limit.
 	errNoDeadline = errors.New("the checkout has no time limit")
-	// errPackWritable reports a caller that gives the child a pack that it can change.
-	errPackWritable = errors.New("the pack is open for writing")
+	// errPackWritable reports a caller that gives the child a file that it can change.
+	errPackWritable = errors.New("the file for the child is open for writing")
 )
 
 // answer keeps the standard output of the operation checkout, up to
@@ -53,38 +53,82 @@ func (a *answer) Write(p []byte) (int, error) {
 func (s stepIdentity) writeCheckout(
 	ctx context.Context, in *stepchild.CheckoutInput, pack, spool *os.File,
 ) ([]string, error) {
-	end, ok := ctx.Deadline()
-	if !ok {
-		return nil, errNoDeadline
-	}
-
-	if err := checkReadOnly(pack); err != nil {
+	millis, err := checkoutTime(ctx)
+	if err = errors.Join(err, checkReadOnly(pack)); err != nil {
 		return nil, err
 	}
 
 	if s.user == nil {
-		notes, err := stepchild.WriteCheckout(ctx, in, pack, spool)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errCheckout, err)
+		notes, writeErr := stepchild.WriteCheckout(ctx, in, pack, spool)
+		if writeErr != nil {
+			return nil, fmt.Errorf("%w: %w", errCheckout, writeErr)
 		}
 
 		return notes, nil
 	}
 
-	in.Millis = max(1, min(time.Until(end), stepchild.MaxCheckout).Milliseconds())
+	in.Millis = millis
 
 	raw, err := stepchild.EncodeCheckout(in)
 	if err != nil {
 		return nil, fmt.Errorf("encode the input of the checkout: %w", err)
 	}
 
+	return s.checkoutByChild(ctx, "checkout", raw, []*os.File{pack, spool})
+}
+
+// writeFiles is writeCheckout for the file set of in, with unpacker for a launcher with no
+// step user. The step child has an unpacker of its own.
+func (s stepIdentity) writeFiles(
+	ctx context.Context, in *stepchild.FilesInput, unpacker stepchild.FileSetUnpacker, manifest, tar *os.File,
+) error {
+	millis, err := checkoutTime(ctx)
+	if err = errors.Join(err, checkReadOnly(manifest), checkReadOnly(tar)); err != nil {
+		return err
+	}
+
+	if s.user == nil {
+		if err = stepchild.WriteFiles(ctx, in, unpacker, manifest, tar); err != nil {
+			return fmt.Errorf("%w: %w", errCheckout, err)
+		}
+
+		return nil
+	}
+
+	in.Millis = millis
+
+	raw, err := stepchild.EncodeFiles(in)
+	if err != nil {
+		return fmt.Errorf("encode the input of the checkout: %w", err)
+	}
+
+	_, err = s.checkoutByChild(ctx, "files", raw, []*os.File{manifest, tar})
+
+	return err
+}
+
+// checkoutTime returns the time until the deadline of ctx, in milliseconds.
+func checkoutTime(ctx context.Context) (int64, error) {
+	end, ok := ctx.Deadline()
+	if !ok {
+		return 0, errNoDeadline
+	}
+
+	return max(1, min(time.Until(end), stepchild.MaxCheckout).Milliseconds()), nil
+}
+
+// checkoutByChild runs the operation of the step child with the input raw and the
+// descriptors of files. The end of ctx stops the child.
+func (s stepIdentity) checkoutByChild(
+	ctx context.Context, operation string, raw []byte, files []*os.File,
+) ([]string, error) {
 	var (
 		out    answer
 		errOut capped
 	)
 
-	cmd := s.childCmd([]string{"checkout"}, bytes.NewReader(raw), &out, &errOut, []*os.File{pack, spool})
-	if err = cmd.Start(); err != nil {
+	cmd := s.childCmd([]string{operation}, bytes.NewReader(raw), &out, &errOut, files)
+	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("%w: start: %w", ErrStepChild, err)
 	}
 
@@ -93,19 +137,19 @@ func (s stepIdentity) writeCheckout(
 	go func() { done <- cmd.Wait() }()
 
 	select {
-	case err = <-done:
+	case err := <-done:
 		return checkoutResult(out.buf.Bytes(), &errOut, err)
 	case <-ctx.Done():
 		return nil, errors.Join(fmt.Errorf("%w: %w", errCheckout, ctx.Err()), s.endCheckout(cmd.Process.Pid, done))
 	}
 }
 
-// checkReadOnly refuses a pack that is open for writing. The child runs as the user of the
-// steps, and a child that lies could change the pack of the launcher.
-func checkReadOnly(pack *os.File) error {
-	flags, err := unix.FcntlInt(pack.Fd(), unix.F_GETFL, 0)
+// checkReadOnly refuses a file that is open for writing. The child runs as the user of the
+// steps, and a child that lies could change the file of the launcher.
+func checkReadOnly(f *os.File) error {
+	flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFL, 0)
 	if err != nil {
-		return fmt.Errorf("%w: read the mode of the pack: %w", errCheckout, err)
+		return fmt.Errorf("%w: read the mode of the file: %w", errCheckout, err)
 	}
 
 	if flags&unix.O_ACCMODE != unix.O_RDONLY {

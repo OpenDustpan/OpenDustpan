@@ -16,6 +16,7 @@ import (
 
 // fake is a System that records its calls.
 type fake struct {
+	unpacker stepchild.FileSetUnpacker
 	hardened int
 	umasks   []int
 	kills    []string
@@ -46,7 +47,7 @@ func call(f *fake, env []string, stdin string, args ...string) result {
 	var out, errOut bytes.Buffer
 
 	code := stepchild.Main(args, &errOut, &stepchild.IO{
-		Stdin: strings.NewReader(stdin), Stdout: &out, Environ: env, Sys: f.system(),
+		Stdin: strings.NewReader(stdin), Stdout: &out, Environ: env, Sys: f.system(), Files: f.unpacker,
 	})
 
 	return result{code: code, out: out.String(), stderr: errOut.String()}
@@ -362,7 +363,7 @@ func TestStepChildWriteChecksTheOwner(t *testing.T) {
 	var errOut bytes.Buffer
 
 	code := stepchild.Main([]string{"write", sdir, ".", "tofu.tfrc"}, &errOut, &stepchild.IO{
-		Stdin: strings.NewReader("secret"), Stdout: &bytes.Buffer{}, Environ: nil, Sys: sys,
+		Stdin: strings.NewReader("secret"), Stdout: &bytes.Buffer{}, Environ: nil, Sys: sys, Files: nil,
 	})
 	if code != 1 || !strings.Contains(errOut.String(), stepchild.ErrOwner.Error()) {
 		t.Fatalf("exit %d, %q, want 1 and ErrOwner", code, errOut.String())
@@ -396,7 +397,7 @@ func TestStepChildWriteChecksTheNewFile(t *testing.T) {
 	var errOut bytes.Buffer
 
 	code := stepchild.Main([]string{"write", sdir, ".", "tofu.tfrc"}, &errOut, &stepchild.IO{
-		Stdin: strings.NewReader("secret"), Stdout: &bytes.Buffer{}, Environ: nil, Sys: sys,
+		Stdin: strings.NewReader("secret"), Stdout: &bytes.Buffer{}, Environ: nil, Sys: sys, Files: nil,
 	})
 	if code != 1 || !strings.Contains(errOut.String(), stepchild.ErrFile.Error()) {
 		t.Fatalf("exit %d, %q, want 1 and ErrFile", code, errOut.String())
@@ -470,12 +471,12 @@ func TestStepChildRemoveReadGroup(t *testing.T) {
 	}
 
 	// ESRCH is success: no process of the group is left.
-	g := &fake{hardened: 0, umasks: nil, kills: nil, killErr: syscall.ESRCH, files: nil}
+	g := &fake{unpacker: nil, hardened: 0, umasks: nil, kills: nil, killErr: syscall.ESRCH, files: nil}
 	if code := exitCode(g, "", "group", "4242", "KILL"); code != 0 {
 		t.Fatalf("group KILL with ESRCH exit %d, want 0", code)
 	}
 
-	h := &fake{hardened: 0, umasks: nil, kills: nil, killErr: syscall.EPERM, files: nil}
+	h := &fake{unpacker: nil, hardened: 0, umasks: nil, kills: nil, killErr: syscall.EPERM, files: nil}
 	if code := exitCode(h, "", "group", "4242", "KILL"); code != 1 {
 		t.Fatalf("group KILL with EPERM exit %d, want 1", code)
 	}
@@ -499,7 +500,7 @@ func TestStepChildHardensFirst(t *testing.T) {
 	var errOut bytes.Buffer
 
 	code := stepchild.Main([]string{"group", "4242", "KILL"}, &errOut, &stepchild.IO{
-		Stdin: strings.NewReader(""), Stdout: new(bytes.Buffer), Environ: nil, Sys: sys,
+		Stdin: strings.NewReader(""), Stdout: new(bytes.Buffer), Environ: nil, Sys: sys, Files: nil,
 	})
 	if code != 1 || strings.Join(order, ",") != "harden" {
 		t.Fatalf("exit %d, calls %v, want exit 1 and the hardening only", code, order)
@@ -543,7 +544,7 @@ var errControl = errors.New("x\r\ny\x01z\x7fw")
 func TestMainAnswersOneLine(t *testing.T) {
 	t.Parallel()
 
-	f := &fake{hardened: 0, umasks: nil, kills: nil, killErr: errControl, files: nil}
+	f := &fake{unpacker: nil, hardened: 0, umasks: nil, kills: nil, killErr: errControl, files: nil}
 
 	r := call(f, nil, "", "group", "1234", "KILL")
 	if r.code != 1 {

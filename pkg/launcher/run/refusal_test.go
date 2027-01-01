@@ -524,8 +524,9 @@ func TestUnsupportedAssignments(t *testing.T) {
 			"the phase changes resources, and the assignment has no source",
 		},
 		{
-			"file set", func(f *fakeServer) { f.assignment.FileSet = fileSet() }, launcher.ExitSource,
-			"cannot download a file set",
+			"a change with a file set", func(f *fakeServer) {
+				f.assignment.Phase, f.assignment.FileSet = "apply", fileSet()
+			}, launcher.ExitSource, "",
 		},
 		{
 			"source and file set", func(f *fakeServer) {

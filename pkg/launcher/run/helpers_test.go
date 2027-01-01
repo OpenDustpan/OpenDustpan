@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/source/fileset/launcherfiles"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/helper"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
@@ -641,6 +642,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
 		Sleep: nil, StepState: store, Audit: audit, StepUser: nil, SecretsDir: shortSecretsDir(t),
 		Capabilities: noCapabilities, Clock: nil, MarkPlan: nil,
+		FileSets: launcherfiles.Unpacker{},
 	}
 
 	// The tests run steps in parallel in one process: a sweep of one run
