@@ -84,31 +84,34 @@ type fakeData struct {
 	// installation is the installation state. It starts normal, as the
 	// seeded row of the SQL adapters does.
 	installation maintenance.State
+	// maintenanceEntries counts the entries of maintenance mode.
+	maintenanceEntries int64
 }
 
 // newFakeData returns empty tables.
 func newFakeData() *fakeData {
 	return &fakeData{
-		journal:          nil,
-		journalSequences: nil,
-		namespaces:       map[string]namespace.Namespace{},
-		stacks:           map[string]stack.Stack{},
-		stackIDs:         map[string]string{},
-		updates:          map[string]map[string]stack.Update{},
-		checkpoints:      map[string]map[string]stack.Checkpoint{},
-		marks:            map[string][]stack.SupersededBlob{},
-		events:           map[string]map[string][]stack.Event{},
-		keys:             map[string]secret.WrappedKey{},
-		entries:          map[string]inventory.Entry{},
-		audit:            map[string][]audit.Entry{},
-		workspaces:       map[string]workspace.Workspace{},
-		workspaceIDs:     map[string]string{},
-		states:           map[string]workspace.StateVersion{},
-		current:          map[string]string{},
-		backups:          map[string]backup.Record{},
-		restores:         map[string]backup.RestoreRecord{},
-		leases:           map[string]time.Time{},
-		installation:     maintenance.StateNormal,
+		journal:            nil,
+		journalSequences:   nil,
+		namespaces:         map[string]namespace.Namespace{},
+		stacks:             map[string]stack.Stack{},
+		stackIDs:           map[string]string{},
+		updates:            map[string]map[string]stack.Update{},
+		checkpoints:        map[string]map[string]stack.Checkpoint{},
+		marks:              map[string][]stack.SupersededBlob{},
+		events:             map[string]map[string][]stack.Event{},
+		keys:               map[string]secret.WrappedKey{},
+		entries:            map[string]inventory.Entry{},
+		audit:              map[string][]audit.Entry{},
+		workspaces:         map[string]workspace.Workspace{},
+		workspaceIDs:       map[string]string{},
+		states:             map[string]workspace.StateVersion{},
+		current:            map[string]string{},
+		backups:            map[string]backup.Record{},
+		restores:           map[string]backup.RestoreRecord{},
+		leases:             map[string]time.Time{},
+		installation:       maintenance.StateNormal,
+		maintenanceEntries: 0,
 	}
 }
 
@@ -2325,6 +2328,9 @@ func (s *fakeBackupStore) SetState(_ context.Context, state maintenance.State) e
 	}
 
 	s.data.installation = state
+	if state == maintenance.StateMaintenance {
+		s.data.maintenanceEntries++
+	}
 
 	return nil
 }
@@ -2380,6 +2386,32 @@ func (s *fakeBackupStore) SwapChainRecord(_ context.Context, old, next audit.Cha
 	return nil
 }
 
+// EnterMaintenance implements maintenance.Store. No other caller writes the
+// state of this fake at the same time.
+func (s *fakeBackupStore) EnterMaintenance(ctx context.Context) (int64, error) {
+	if err := s.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance); err != nil {
+		return 0, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.data.maintenanceEntries, nil
+}
+
+// MoveBack implements maintenance.Store.
+func (s *fakeBackupStore) MoveBack(ctx context.Context, entry int64) error {
+	s.mu.RLock()
+	last := s.data.maintenanceEntries
+	s.mu.RUnlock()
+
+	if last != entry {
+		return maintenance.ErrStateChanged
+	}
+
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 // SetStateIf implements maintenance.Store.
 func (s *fakeBackupStore) SetStateIf(
 	_ context.Context, expected, next maintenance.State,
@@ -2405,6 +2437,10 @@ func (s *fakeBackupStore) SetStateIf(
 
 	// Each change of the state ends the maintenance note of the audit chain.
 	s.data.installation = next
+	if next == maintenance.StateMaintenance {
+		s.data.maintenanceEntries++
+	}
+
 	s.chain.EnteredMaintenance = false
 
 	return nil

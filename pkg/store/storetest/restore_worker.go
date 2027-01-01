@@ -48,11 +48,11 @@ func (m StateMaintenance) EnterWith(
 	none := maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}
 
 	state, err := m.Get(ctx)
-	if err != nil || state == maintenance.StateMaintenance {
+	if err != nil {
 		return none, err
 	}
 
-	if err := opts.Writer.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance); err != nil {
+	if err := opts.Writer.SetStateIf(ctx, state, maintenance.StateMaintenance); err != nil {
 		return none, fmt.Errorf("enter maintenance mode: %w", err)
 	}
 
@@ -86,7 +86,8 @@ func (m StateMaintenance) LeaveWith(ctx context.Context, w maintenance.StateWrit
 		return maintenance.ErrHeld
 	}
 
-	if err := w.LeaveMaintenance(ctx); err != nil {
+	// As in the domain service, a refused leave leaves the state alone.
+	if err := w.LeaveMaintenance(ctx); err != nil && !errors.Is(err, maintenance.ErrStateChanged) {
 		return fmt.Errorf("leave maintenance mode: %w", err)
 	}
 

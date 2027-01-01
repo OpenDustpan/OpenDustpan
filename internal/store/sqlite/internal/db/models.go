@@ -776,6 +776,8 @@ type Installation struct {
 	Kind                      sql.NullString
 	HousekeepingInstalledAtMs sql.NullInt64
 	FailoverVersionFloor      int64
+	MaintenanceEntries        int64
+	MaintenanceLeaves         int64
 }
 
 type InstallationSecretKey struct {
@@ -1603,6 +1605,8 @@ type Restore struct {
 	Error              string
 	DevReport          string
 	MaintenanceEntered int64
+	MaintenanceEntry   int64
+	MaintenanceLeaves  int64
 	AuditEvents        string
 	CleanupDeferrals   int64
 	CleanupWait        string

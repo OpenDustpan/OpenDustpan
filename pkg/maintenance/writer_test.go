@@ -66,18 +66,18 @@ func TestEnterWithWritesThroughTheWriter(t *testing.T) {
 		t.Fatalf("after the enter: %d writes, state %s, want 1 write and maintenance", w.writes, f.state.state)
 	}
 
-	// A second enter finds maintenance and writes nothing.
+	// A second enter finds maintenance and only counts its entry.
 	plain := maintenance.EnterOptions{Force: false, Writer: w}
-	if _, err := f.service.EnterWith(ctx, plain); err != nil || w.writes != 1 {
-		t.Fatalf("second enter: %v, %d writes, want no new write", err, w.writes)
+	if _, err := f.service.EnterWith(ctx, plain); err != nil || w.writes != 2 || f.state.entries != 2 {
+		t.Fatalf("second enter: %v, %d writes, %d entries, want 2 and 2", err, w.writes, f.state.entries)
 	}
 
-	if err := f.service.LeaveWith(ctx, w); err != nil || w.writes != 2 || f.state.state != maintenance.StateNormal {
-		t.Fatalf("leave: %v, %d writes, state %s, want 2 writes and normal", err, w.writes, f.state.state)
+	if err := f.service.LeaveWith(ctx, w); err != nil || w.writes != 3 || f.state.state != maintenance.StateNormal {
+		t.Fatalf("leave: %v, %d writes, state %s, want 3 writes and normal", err, w.writes, f.state.state)
 	}
 
 	// A leave that finds normal writes nothing.
-	if err := f.service.LeaveWith(ctx, w); err != nil || w.writes != 2 {
+	if err := f.service.LeaveWith(ctx, w); err != nil || w.writes != 3 {
 		t.Fatalf("second leave: %v, %d writes, want no new write", err, w.writes)
 	}
 }
