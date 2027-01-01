@@ -53,6 +53,9 @@ const (
 	// CodePreBackupForeign is the code of a restore that stopped because the
 	// backup before it is not one that it started.
 	CodePreBackupForeign RestoreErrorCode = "restore.pre-backup-foreign"
+	// CodePreBackupFailed is the code of a restore that stopped because its
+	// backup of the live data failed.
+	CodePreBackupFailed RestoreErrorCode = "restore.pre-backup-failed"
 	// CodeNoWorkingBreakGlass is the code of a restore that stopped because
 	// it would leave too few working break-glass accounts.
 	CodeNoWorkingBreakGlass RestoreErrorCode = principal.ReasonNoWorkingBreakGlass
@@ -78,7 +81,7 @@ func RestoreErrorCodes() []RestoreErrorCode {
 	return []RestoreErrorCode{
 		CodeActiveWork, CodeBlobsNotBacked, CodeLiveBlobsDamaged, CodeLiveBlobsMissing, CodePreBackupForeign,
 		CodeNoWorkingBreakGlass, CodeBreakGlassPassword, CodeDataNotChecked, CodeDataLive,
-		CodeStuckStep, CodeDataUnchecked,
+		CodeStuckStep, CodeDataUnchecked, CodePreBackupFailed,
 	}
 }
 
@@ -94,30 +97,28 @@ func restoreErrorCode(err error) RestoreErrorCode {
 
 // sentinelRestoreCode returns the code of the first matching refusal, or no code.
 func sentinelRestoreCode(err error) RestoreErrorCode {
-	switch {
-	case errors.Is(err, maintenance.ErrActiveWork):
-		return CodeActiveWork
-	case errors.Is(err, ErrPreBackupForeign):
-		return CodePreBackupForeign
-	case errors.Is(err, ErrLiveBlobsDamaged):
-		return CodeLiveBlobsDamaged
-	case errors.Is(err, ErrLiveBlobsMissing):
-		return CodeLiveBlobsMissing
-	case errors.Is(err, ErrBlobsNotBacked):
-		return CodeBlobsNotBacked
-	case errors.Is(err, principal.ErrNoWorkingBreakGlass):
-		return CodeNoWorkingBreakGlass
-	case errors.Is(err, principal.ErrBreakGlassPassword):
-		return CodeBreakGlassPassword
-	case errors.Is(err, ErrRestoreDataNotChecked):
-		return CodeDataNotChecked
-	case errors.Is(err, ErrRestoredDataLive):
-		return CodeDataLive
-	case errors.Is(err, durable.ErrStuckStep):
-		return CodeStuckStep
-	default:
-		return ""
+	for _, c := range []struct {
+		sentinel error
+		code     RestoreErrorCode
+	}{
+		{maintenance.ErrActiveWork, CodeActiveWork},
+		{ErrPreBackupFailed, CodePreBackupFailed},
+		{ErrPreBackupForeign, CodePreBackupForeign},
+		{ErrLiveBlobsDamaged, CodeLiveBlobsDamaged},
+		{ErrLiveBlobsMissing, CodeLiveBlobsMissing},
+		{ErrBlobsNotBacked, CodeBlobsNotBacked},
+		{principal.ErrNoWorkingBreakGlass, CodeNoWorkingBreakGlass},
+		{principal.ErrBreakGlassPassword, CodeBreakGlassPassword},
+		{ErrRestoreDataNotChecked, CodeDataNotChecked},
+		{ErrRestoredDataLive, CodeDataLive},
+		{durable.ErrStuckStep, CodeStuckStep},
+	} {
+		if errors.Is(err, c.sentinel) {
+			return c.code
+		}
 	}
+
+	return ""
 }
 
 // checkDamagedOrigin refuses a manifest with a damaged list unless a restore

@@ -124,6 +124,9 @@ func TestBackupFailureWhoseAnswerIsLost(t *testing.T) {
 			t.Fatalf("new service: %v", err)
 		}
 
+		var reported atomic.Int32
+		svc.OnFailure(func(_ backup.ID, _ backup.End) { reported.Add(1) })
+
 		if startErr := svc.Start(t.Context(), id); startErr != nil {
 			t.Fatalf("start backup: %v", startErr)
 		}
@@ -138,6 +141,10 @@ func TestBackupFailureWhoseAnswerIsLost(t *testing.T) {
 			func(op durable.Operation) bool { return op.State.Terminal() },
 		)
 		row, err := setup.reg.GetBackup(t.Context(), id)
+
+		if got := reported.Load(); got != 1 {
+			t.Errorf("reported %d failures, want 1", got)
+		}
 
 		if err != nil || row.State != backup.StateFailed || op.State != durable.StateFailed || !reg.lost.Load() {
 			t.Fatalf("backup = %q, %v and operation = %q, want both failed", row.State, err, op.State)

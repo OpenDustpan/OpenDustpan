@@ -139,6 +139,9 @@ Serve metrics on a private port through a proxy rule for now.
 | `dustpan_blob_purge_pending` | (none) |
 | `dustpan_blob_purge_oldest_age_seconds` | (none) |
 | `dustpan_blob_purge_read_errors_total` | (none) |
+| `dustpan_backup_last_success_timestamp_seconds` | (none) |
+| `dustpan_backup_failures_total` | `cause` |
+| `dustpan_backup_read_errors_total` | (none) |
 | `dustpan_blob_deletes_waiting_total` | `reason` |
 | `dustpan_registry_sweep_deleted_total` | `kind` |
 | `dustpan_registry_sweep_last_run_time_seconds` | (none) |
@@ -314,6 +317,50 @@ groups:
       - alert: DustpanNameLocksReadFailing
         expr: increase(dustpan_name_locks_read_errors_total[1h]) > 0
 ```
+
+## Alerts for backups
+
+A server with a backup target has these metrics.
+
+`dustpan_backup_last_success_timestamp_seconds` holds the Unix time of the end of the last good backup.
+Each instance reads the stored backups on the first scrape after a restart and keeps the result for 2 seconds.
+Two instances can briefly show different times.
+It is 0 when no good backup exists or when the read fails.
+A backup that a restore started does not count, because it does not show that your schedule works.
+`dustpan_backup_read_errors_total` counts the failed reads.
+
+`dustpan_backup_failures_total` counts the failed backups with the label `cause`.
+The list of causes is in the [backup guide](backup-restore-upgrade.md#find-out-why-a-backup-failed).
+The process that ends the backup counts it.
+A process that stops at that moment can lose one count. The audit entry of the failed backup is not lost then.
+
+Use both rules. A failed backup raises the counter. A schedule that does not run raises nothing, and only the first rule finds it.
+The value 93600 is 26 hours, for one backup each day. Change it to fit your schedule.
+
+```yaml
+groups:
+  - name: dustpan-backups
+    rules:
+      - alert: DustpanNoGoodBackup
+        expr: >-
+          time() - max(dustpan_backup_last_success_timestamp_seconds) > 93600
+          or absent(dustpan_backup_last_success_timestamp_seconds)
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: OpenDustpan has no good backup of the last 26 hours
+      - alert: DustpanBackupFailed
+        expr: sum by (cause) (increase(dustpan_backup_failures_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: An OpenDustpan backup failed
+```
+
+The first rule fires on a new installation until its first good backup.
+It also fires on a server with no backup target.
+The gauge does not check that the files are still in the target. `opendustpan backup check` does that.
 
 ## Request log
 
