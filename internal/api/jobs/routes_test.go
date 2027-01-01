@@ -1525,6 +1525,48 @@ func TestJobDocumentNamesThePush(t *testing.T) {
 	}
 }
 
+// TestJobDocumentNamesTheLiveChange proves that the document of a job that a
+// restore ended names the change that ran when the restore replaced the data.
+func TestJobDocumentNamesTheLiveChange(t *testing.T) {
+	t.Parallel()
+
+	const mark = `"restored":{"restore":"rst-1","at":"2026-10-20T09:00:00Z","stateInBackup":"queued"`
+
+	for name, tt := range map[string]struct {
+		live *job.LiveJob
+		want string
+	}{
+		"no change": {nil, mark + `}`},
+		"a step":    {&job.LiveJob{State: job.StateRunning, Step: "apply", Branch: ""}, mark + `,"live":{"state":"running","step":"apply"}}`},
+		"a phase":   {&job.LiveJob{State: job.StateCanceling, Step: "", Branch: ""}, mark + `,"live":{"state":"canceling"}}`},
+		"a commit": {
+			&job.LiveJob{State: job.StateDispatched, Step: "commit", Branch: "opendustpan/net"},
+			mark + `,"live":{"state":"dispatched","step":"commit","branch":"opendustpan/net"}}`,
+		},
+		"a record with no decode": {&job.LiveJob{State: "", Step: "", Branch: ""}, mark + `,"live":{"state":"unknown"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			j := runningJob(t, testJob)
+			j.State = job.StateFailed
+			j.Restored = &job.RestoreMark{
+				Restore: "rst-1",
+				At:      time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC),
+				State:   job.StateQueued,
+				Live:    tt.live,
+			}
+
+			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tt.want) {
+				t.Fatalf("status = %d %s, want %s", rec.Code, rec.Body, tt.want)
+			}
+		})
+	}
+}
+
 type requesterIDs struct{}
 
 func (requesterIDs) IDOf(context.Context, string) (string, error) { return "prn-1", nil }

@@ -201,6 +201,24 @@ func RunJobRestoreEnd(t *testing.T, open func(t *testing.T) JobBackup) {
 			restoreJobOfEndedRunner(t, open(t), kind)
 		})
 
+		t.Run("a change that began after the backup", func(t *testing.T) {
+			t.Parallel()
+
+			restoreLiveChange(t, open(t), kind)
+		})
+
+		t.Run("a commit that began after the backup", func(t *testing.T) {
+			t.Parallel()
+
+			restoreLiveCommit(t, open(t), kind)
+		})
+
+		t.Run("a retry of the swap after a change", func(t *testing.T) {
+			t.Parallel()
+
+			restoreLiveRetry(t, open(t), kind)
+		})
+
 		t.Run("the late records of an earlier phase", func(t *testing.T) {
 			t.Parallel()
 

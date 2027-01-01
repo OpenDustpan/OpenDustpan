@@ -513,18 +513,37 @@ new job to make a new plan. A plan, a refresh and a drift check stay open. A
 write-back that made its commit and waits for its state version stays open too.
 
 The state and the reason of an ended job describe the job when the backup was
-made. A job that waited in the backup can have run after the backup, and the
-restored data does not show it. The field `restored` of each job that had not
-ended in the backup names the restore, its time and the state of the job in the
-backup.
+made, and also a change that ran when the restore replaced the data. A job that
+waited in the backup can have run and ended after the backup, and the restored data
+does not show it. The field `restored` of each job that had not ended in the backup names
+the restore, its time and the state of the job in the backup.
 
-- A job with the state `canceled` had changed nothing when the backup was made.
+- A job with the state `canceled` had changed nothing when the backup was made,
+  and changed nothing when the restore replaced the data.
 - A job that was running in the backup has the state `failed`. If its change had
   not started, it had changed nothing when the backup was made.
 - A job whose change had started has the state `failed`, and its reason says that the
-  result is not known. The state of the backup does not hold what that job did.
-  When the job worked on an OpenTofu workspace, the restore locks the workspace.
-  The reason of the lock names the restore and the job.
+  result is not known. This is true for a change that started before the backup, and
+  for a change that ran on the live server when the restore replaced the data. The
+  restored state does not hold what that job did. When the job worked on an
+  OpenTofu workspace, the restore locks the workspace. The reason of the lock names
+  the restore and the job, and says if the change started on the live server.
+- A write-back whose commit had started on the live server has the state `failed`.
+  Its reason names the branch, or the field `restored.live` does. Search the branch
+  for the trailer in the reason. The server does not clean up after this commit, and
+  a review request can be open. The restore sets no lock for a write-back.
+- A job whose live record the server could not read has the state `failed`, because
+  nobody knows if a change ran. The restore locks its OpenTofu workspace too.
+
+The field `restored.live` gives the state of the job when the restore replaced the
+data, and the step that had begun. The state `unknown` says that the server could not
+read the record. The field is not there for a plan, a refresh or a drift check: such
+a job stays open. The field is later than the list of the work that the server names
+when maintenance mode starts. A job can end between the two. When they differ, the
+field counts.
+
+A workspace whose job exists only in the live data, and not in the backup, gets no
+lock, so a workspace with no lock does not prove that nothing ran.
 
 After each restore, examine each stack and workspace whose job ran after the
 backup. For a write-back, examine the branch in git too: a direct push stays, and
@@ -546,9 +565,10 @@ lock, and a later restore keeps it. The same rules apply when you restore the
 backup into another installation.
 
 The answer of `GET /api/dustpan/v1/restores/{id}` gives the counts in `jobs`,
-and the command prints them. The audit log has one entry for each job. A runner
-that still works on such a job gets a refusal. The audit log keeps the exit code
-or the outcome that it reports. If the restore retired the runner, or does not
+and the command prints them. A check-only restore gives no such counts and names no
+locks, because the swap makes them. The audit log has one entry for each job, and
+one with the counts. A runner that still works on such a job gets a refusal. The
+audit log keeps the exit code or the outcome that it reports. If the restore retired the runner, or does not
 hold it, the refusal does not keep them.
 
 A restore does not stop a pipeline outside the server that runs `pulumi up
@@ -557,10 +577,9 @@ resources from the older state: stop these pipelines before you restore. After
 the restore, look at a plan of each stack and workspace before you start them
 again.
 
-A forced restore can cut an apply that the backup does not hold, or that it
-holds only as queued. The restore cannot lock the workspace of that apply. If an
-apply ran when you started the restore, examine its workspace before the next
-apply.
+A forced restore can cut an apply that the backup does not hold. The job is then
+gone after the restore, and its workspace has no lock. If an apply ran when you
+started the restore, examine its workspace before the next apply.
 
 The restore also expires the lease of every Pulumi update that was running when
 the backup was made. The update stays `running` and its stack stays locked. The

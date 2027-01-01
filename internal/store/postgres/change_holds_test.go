@@ -158,11 +158,12 @@ func holdRestoreWorld(t *testing.T, base string) storetest.ChangeHoldRestoreWorl
 	s := open(t, base)
 
 	return storetest.ChangeHoldRestoreWorld{
-		Store:      s,
-		Jobs:       s.Jobs(),
-		Domain:     &holdSwapDomain{jobDomain: &jobDomain{s: s}, Outbox: s.Notifications()},
-		Namespaces: s,
-		Workspaces: s,
+		BeforeSwapCommit: s.BeforeSwapCommitForTest,
+		Store:            s,
+		Jobs:             s.Jobs(),
+		Domain:           &holdSwapDomain{jobDomain: &jobDomain{s: s}, Outbox: s.Notifications()},
+		Namespaces:       s,
+		Workspaces:       s,
 		Exec: func(t *testing.T, statement string) {
 			t.Helper()
 
