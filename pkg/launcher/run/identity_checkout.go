@@ -89,6 +89,10 @@ func (s stepIdentity) writeFiles(
 
 	if s.user == nil {
 		if err = stepchild.WriteFiles(ctx, in, unpacker, manifest, tar); err != nil {
+			if refusal, ok := errors.AsType[*stepchild.FileSetError](err); ok && refusal.TooLarge {
+				return fmt.Errorf("%w: too-large: %w", errCheckout, err)
+			}
+
 			return fmt.Errorf("%w: %w", errCheckout, err)
 		}
 

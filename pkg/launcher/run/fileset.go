@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,7 +64,8 @@ func (r *phaseRun) writeFileSet(ctx context.Context, set *protocol.FileSet, time
 		Directory: r.checkout, Outputs: planPaths(&r.sess.Assignment),
 	}, r.cfg.FileSets, manifest.read, tar.read)
 	if err != nil {
-		r.removeStaging(ctx, err)
+		// Only the unpacker knows if it created the staging directory.
+		// Leave cleanup to it so an earlier checkout survives a refusal.
 
 		return err
 	}
@@ -158,31 +157,4 @@ func (r *phaseRun) checkMoved() error {
 	}
 
 	return errors.Join(r.identity.checkDir(root, filepath.Base(r.checkout)), root.Close())
-}
-
-// removeStaging removes the staging directory of a failed file set, when a child that was
-// stopped left it. No step starts after it, so a failure changes only what stays on the
-// disk, and the log has it. A child whose end is not proven can still write, so its
-// directory stays.
-func (r *phaseRun) removeStaging(ctx context.Context, cause error) {
-	if errors.Is(cause, errCheckoutStuck) {
-		r.log.WarnContext(ctx, "the staging directory stays", slog.Any("error", cause))
-
-		return
-	}
-
-	root, err := os.OpenRoot(r.cfg.WorkDir)
-	if err == nil {
-		if _, err = root.Lstat(stepchild.StagingName); errors.Is(err, fs.ErrNotExist) {
-			err = nil
-		} else if err == nil {
-			err = r.identity.remove(root, stepchild.StagingName)
-		}
-
-		err = errors.Join(err, root.Close())
-	}
-
-	if err != nil {
-		r.log.WarnContext(ctx, "remove the staging directory", slog.Any("error", err))
-	}
 }
