@@ -493,7 +493,8 @@ func TestMarkCopies(t *testing.T) {
 
 // TestMarkRestoredCopiesRefusesAChangedManifest changes the manifest of the
 // restored backup in the target after the stage pinned it. The step then stops
-// the restore, and it takes no fact from the changed manifest.
+// the restore with one audit event, and it takes no fact from the changed
+// manifest. An unchanged manifest writes no event.
 func TestMarkRestoredCopiesRefusesAChangedManifest(t *testing.T) {
 	t.Parallel()
 
@@ -533,11 +534,19 @@ func TestMarkRestoredCopiesRefusesAChangedManifest(t *testing.T) {
 		t.Fatalf("markRestoredCopies = %v with %d copies, want nil and 0", err, found.DamagedHeld)
 	}
 
+	if len(u.live.events) != 0 {
+		t.Fatalf("events of an unchanged manifest = %q, want none", u.live.events)
+	}
+
 	restored.Blobs = []ManifestBlob{{Key: key, Size: 1, MD5: strings.Repeat("0", 32), Sealed: false}}
 	putManifest(t, u.target, restored)
 
 	err = u.svc.markRestoredCopies(t.Context(), sc, in, manifest, &found)
 	if err == nil || !errors.Is(err, ErrCorrupt) || found.DamagedHeld != 0 {
 		t.Fatalf("a changed manifest = %v with %d copies, want ErrCorrupt and 0", err, found.DamagedHeld)
+	}
+
+	if want := changedManifestAuditObject(in); len(u.live.events) != 1 || u.live.events[0] != want {
+		t.Fatalf("events = %q, want one %q", u.live.events, want)
 	}
 }
