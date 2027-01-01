@@ -1673,6 +1673,7 @@ const pkg/launcher/stepchild.MaxWriteBytes untyped int = 65536
 const pkg/launcher/stepchild.Name untyped string = "dustpan-step-child"
 const pkg/launcher/stepchild.PayloadLen untyped int = 17
 const pkg/launcher/stepchild.SocketPayload untyped rune = 76
+const pkg/launcher/stepchild.StagingName untyped string = "checkout-staging"
 const pkg/localuser.AlgorithmArgon2id pkg/localuser.Algorithm = "argon2id"
 const pkg/localuser.DefaultHashMemoryBudgetKiB untyped int = 81920
 const pkg/localuser.DefaultIterations untyped int = 2
@@ -3078,6 +3079,8 @@ func (*pkg/backup.DamagedJobError).JobID() string
 func (*pkg/backup.DamagedJobError).Reason() string
 func (*pkg/backup.DamagedJobError).UnitID() string
 func (*pkg/backup.DamagedJobError).Unwrap() error
+func (*pkg/backup.ListTooLongError).Error() string
+func (*pkg/backup.ListTooLongError).Is(target error) bool
 func (*pkg/backup.LiveBlobDiffersError).Error() string
 func (*pkg/backup.LiveBlobDiffersError).Is(target error) bool
 func (*pkg/backup.LiveBlobsError).Error() string
@@ -3268,6 +3271,7 @@ func (*pkg/gate.ConfigService).DeleteApprovalRule(ctx context.Context, ref pkg/g
 func (*pkg/gate.ConfigService).DeleteGate(ctx context.Context, ref pkg/gate.ObjectRef, reason string, e pkg/audit.Entry) error
 func (*pkg/gate.ConfigService).DeleteOwnershipRule(ctx context.Context, ref pkg/gate.ObjectRef, e pkg/audit.Entry) error
 func (*pkg/gate.ConfigService).DeletePathSet(ctx context.Context, ref pkg/gate.ObjectRef, reason string, e pkg/audit.Entry) error
+func (*pkg/gate.ConfigService).Expect(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.Scope, error)
 func (*pkg/gate.ConfigService).Gate(ctx context.Context, scope pkg/gate.Scope, id pkg/gate.ID) (pkg/gate.Gate, error)
 func (*pkg/gate.ConfigService).GateWarnings(ctx context.Context, g pkg/gate.Gate) ([]string, error)
 func (*pkg/gate.ConfigService).Gates(ctx context.Context, scope pkg/gate.Scope) ([]pkg/gate.Gate, error)
@@ -3538,6 +3542,8 @@ func (*pkg/launcher/session.Session).Credentials(ctx context.Context, step strin
 func (*pkg/launcher/session.Session).EndStep(ctx context.Context, step string, end pkg/runner/protocol.StepEnd) error
 func (*pkg/launcher/session.Session).Finish(ctx context.Context, f pkg/runner/protocol.Finish) error
 func (*pkg/launcher/session.Session).Get(ctx context.Context, path string) (*pkg/launcher/session.Response, error)
+func (*pkg/launcher/session.Session).GetFileSetManifest(ctx context.Context, w io.Writer, limit int64) (int64, error)
+func (*pkg/launcher/session.Session).GetFileSetTar(ctx context.Context, w io.Writer, limit int64) (int64, error)
 func (*pkg/launcher/session.Session).GetPlanPart(ctx context.Context, kind string, maxSize int64, w io.Writer) error
 func (*pkg/launcher/session.Session).GetSource(ctx context.Context, w io.Writer, limit int64) (pkg/launcher/session.Source, error)
 func (*pkg/launcher/session.Session).Post(ctx context.Context, path string, body any) (*pkg/launcher/session.Response, error)
@@ -3551,6 +3557,8 @@ func (*pkg/launcher/session.SourceFailedError).Error() string
 func (*pkg/launcher/session.SourceFailedError).Format(f fmt.State, verb rune)
 func (*pkg/launcher/session.SourceFailedError).Reason() string
 func (*pkg/launcher/session.SourceFailedError).Unwrap() error
+func (*pkg/launcher/stepchild.FileSetError).Error() string
+func (*pkg/launcher/stepchild.FileSetError).Unwrap() error
 func (*pkg/localuser.Reservation).Release()
 func (*pkg/localuser.Reservation).Verify(password string, current pkg/localuser.HashParams) (pkg/localuser.Verdict, error)
 func (*pkg/localuser/argon2id.Budget).Acquire(ctx context.Context, kib uint32) (func(), error)
@@ -4439,6 +4447,8 @@ func (pkg/gate.SchemaVersion).MarshalText() ([]byte, error)
 func (pkg/gate.SchemaVersion).String() string
 func (pkg/gate.Scope).Blueprint() (pkg/gate.BlueprintVersion, bool)
 func (pkg/gate.Scope).Collection() string
+func (pkg/gate.Scope).Expect(id string) (pkg/gate.Scope, error)
+func (pkg/gate.Scope).ExpectedID() string
 func (pkg/gate.Scope).HoldsApprovalDefault() bool
 func (pkg/gate.Scope).HoldsConfig() bool
 func (pkg/gate.Scope).IsZero() bool
@@ -4642,6 +4652,7 @@ func (pkg/launcher.StepUser).Owner() pkg/launcher.Owner
 func (pkg/launcher.TmpfsVolume).Prepare(dir string) (string, error)
 func (pkg/launcher/proxy.UpstreamProxy).GoString() string
 func (pkg/launcher/proxy.UpstreamProxy).String() string
+func (pkg/launcher/stepchild.FileSetLimits).Valid() bool
 func (pkg/localuser.Digest).String() string
 func (pkg/localuser.HashParams).Validate() error
 func (pkg/localuser.Purpose).Valid() bool
@@ -5951,9 +5962,11 @@ func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
 func pkg/launcher/stepchild.CheckoutResult(notes []string, err error) pkg/launcher/stepchild.CheckoutAnswer
 func pkg/launcher/stepchild.DefaultCheckoutLimits() pkg/launcher/stepchild.CheckoutLimits
 func pkg/launcher/stepchild.EncodeCheckout(in *pkg/launcher/stepchild.CheckoutInput) ([]byte, error)
+func pkg/launcher/stepchild.EncodeFiles(in *pkg/launcher/stepchild.FilesInput) ([]byte, error)
 func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
 func pkg/launcher/stepchild.LinkPluginCache(sDir string, home string) error
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
+func pkg/launcher/stepchild.MaxFileSetLimits() pkg/launcher/stepchild.FileSetLimits
 func pkg/launcher/stepchild.OneReason(text string) string
 func pkg/launcher/stepchild.OpenCheckout(dir string, uid int) (*os.Root, error)
 func pkg/launcher/stepchild.ReadCheckoutAnswer(raw []byte) (pkg/launcher/stepchild.CheckoutAnswer, error)
@@ -5961,6 +5974,7 @@ func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
 func pkg/launcher/stepchild.RemoveAll(root *os.Root, name string) error
 func pkg/launcher/stepchild.RunLimit(args []string) time.Duration
 func pkg/launcher/stepchild.WriteCheckout(ctx context.Context, input *pkg/launcher/stepchild.CheckoutInput, pack *os.File, spool *os.File) ([]string, error)
+func pkg/launcher/stepchild.WriteFiles(ctx context.Context, input *pkg/launcher/stepchild.FilesInput, unpacker pkg/launcher/stepchild.FileSetUnpacker, manifest *os.File, tar *os.File) error
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
 func pkg/localuser.DigestOf(code string) pkg/localuser.Digest
 func pkg/localuser.FoldUserName(name string) string
@@ -7151,6 +7165,7 @@ type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
 type pkg/backup.LeftOutJob struct{ID string "json:\"id\""; Namespace string "json:\"namespace\""; UnitID string "json:\"unitID\""; State string "json:\"state\""; Reason string "json:\"reason\""; CreatedAt time.Time "json:\"createdAt,omitzero\""; EndedAt time.Time "json:\"endedAt,omitzero\""}
 type pkg/backup.LeftOutJobs struct{Count int "json:\"count\""; Jobs []pkg/backup.LeftOutJob "json:\"jobs\""}
+type pkg/backup.ListTooLongError struct{List string; Limit int64}
 type pkg/backup.LiveBlobDiffersError struct{Key string; Backup pkg/backup.ID}
 type pkg/backup.LiveBlobsError struct{Sentinel error; Findings pkg/backup.BlobFindings; Limit pkg/backup.MissingBlobLimit; Keys []string}
 type pkg/backup.LiveFile struct{Kind pkg/backup.LiveFileKind "json:\"kind\""; State pkg/backup.DamageState "json:\"state\""; Reason pkg/backup.DamageReason "json:\"reason\""; Key string "json:\"key\""; RestoredBackup pkg/backup.CopyState "json:\"restoredBackup,omitempty\""; Text string "json:\"text\""; NamespaceID string "json:\"-\""; Namespace string "json:\"namespace,omitempty\""; UnitID string "json:\"unitID,omitempty\""; Unit string "json:\"unit,omitempty\""; Release string "json:\"release,omitempty\""; Version string "json:\"version,omitempty\""; Number int64 "json:\"number,omitempty\""; ItemID string "json:\"-\""; Releases []pkg/backup.FileRelease "json:\"releases,omitempty\""; OtherReleases int "json:\"otherReleases,omitempty\""; ManifestDiffers bool "json:\"manifestDiffers,omitempty\""; NamesUnread bool "json:\"namesUnread,omitempty\""}
@@ -7607,6 +7622,7 @@ type pkg/gate.Result string
 type pkg/gate.Schema struct{Version pkg/gate.SchemaVersion; PathSets []pkg/gate.ID}
 type pkg/gate.SchemaVersion struct{Subject string; Major int; Minor int}
 type pkg/gate.Scope struct{}
+type pkg/gate.ScopeReader interface{ObjectID(ctx context.Context, scope pkg/gate.Scope) (string, error); Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
 type pkg/gate.Service struct{}
 type pkg/gate.ServiceConfig struct{Store pkg/gate.Store; Engine pkg/gate.Engine; Producers []pkg/gate.Producer; Units pkg/gate.UnitSource; Subjects pkg/gate.SubjectSource; Fences pkg/gate.FenceSource; Namespaces func(ctx context.Context) ([]pkg/namespace.Name, error); KindReader pkg/gate.KindReader; IsDev pkg/gate.DevSubjectMatcher; BreakGlass pkg/gate.BreakGlassStore; Authorizer pkg/identity.Authorizer; Now func() time.Time; Log *log/slog.Logger}
 type pkg/gate.Settings interface{ApprovalDefault(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.ApprovalDefault, error); CarryOver(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.CarryOverSetting, error); DeleteApprovalDefault(ctx context.Context, scope pkg/gate.Scope, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListApprovalDefaultsEveryScope(ctx context.Context) ([]pkg/gate.ApprovalDefault, error); PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); PutCarryOver(ctx context.Context, s pkg/gate.CarryOverSetting, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error)}
@@ -7617,7 +7633,7 @@ type pkg/gate.State string
 type pkg/gate.StateChange struct{Current string; Resources int64; Removed []string; Unavailable string}
 type pkg/gate.StateFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; Removed []string "json:\"removed\""}
 type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange; BreakGlass string}
-type pkg/gate.Store interface{AccessLimits() pkg/gate.CheckedObjects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.ReplaceObjects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; pkg/gate.ConfigReader}
+type pkg/gate.Store interface{AccessLimits() pkg/gate.CheckedObjects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.ReplaceObjects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; pkg/gate.ConfigReader; pkg/gate.ScopeReader}
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Housekeeping bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
@@ -7640,7 +7656,7 @@ type pkg/gate/gatetest.EngineFactory func(t *testing.T) pkg/gate.Engine
 type pkg/gate/gatetest.Factory func(t *testing.T) pkg/gate/gatetest.Harness
 type pkg/gate/gatetest.Harness struct{Store pkg/gate.Store; Domain pkg/gate/gatetest.Domain; Records pkg/idempotency.Store}
 type pkg/gate/gatetest.Kind string
-type pkg/gate/gatetest.Lifecycle interface{DeleteUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string) (string, error); MoveUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string, to pkg/collection.Name) error; RenameUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string, next string) error}
+type pkg/gate/gatetest.Lifecycle interface{DeleteCollection(ctx context.Context, ns pkg/namespace.Name, name pkg/collection.Name) error; DeleteUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string) (string, error); MoveUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string, to pkg/collection.Name) error; RenameUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string, next string) error}
 type pkg/gate/gatetest.Placement interface{CreateCollection(ctx context.Context, ns pkg/namespace.Name, name pkg/collection.Name) error; CreateUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string, in pkg/collection.Name) error}
 type pkg/gate/gatetest.Port string
 type pkg/gate/gatetest.StoreCase struct{Name string; Port pkg/gate/gatetest.Port; Method any; Kinds []pkg/gate/gatetest.Kind; Scopes []pkg/gate.Scope; Policies []pkg/gate.PolicyID; Want error; Checks string}
@@ -8112,7 +8128,7 @@ type pkg/launcher/proxy.Server struct{Host string; Port int}
 type pkg/launcher/proxy.StateConn interface{RequestAnswered(); RequestBegan(); net.Conn}
 type pkg/launcher/proxy.Trust interface{Pool(name string) (*crypto/x509.CertPool, error)}
 type pkg/launcher/proxy.UpstreamProxy struct{Host string; Port int; Username string; Password string}
-type pkg/launcher/run.Config struct{Client *pkg/launcher/session.Client; Handoff string; WorkDir string; Path string; Logger *log/slog.Logger; LogMask *pkg/launcher/run.LogMask; Stop <-chan struct{}; Grace func(changesResources bool) time.Duration; RenewEvery time.Duration; ChunkSize int; FlushEvery time.Duration; Retry time.Duration; Sleep func(ctx context.Context, d time.Duration) bool; Clock func() (time.Duration, error); StepState *pkg/launcher/run.StepStore; Audit pkg/launcher/run.StepAudit; StepUser *pkg/launcher.StepUser; SecretsDir string; Capabilities func() (pkg/runner.CapabilitySets, error); MarkPlan pkg/launcher/run.PlanMarker}
+type pkg/launcher/run.Config struct{Client *pkg/launcher/session.Client; Handoff string; WorkDir string; Path string; Logger *log/slog.Logger; LogMask *pkg/launcher/run.LogMask; Stop <-chan struct{}; Grace func(changesResources bool) time.Duration; RenewEvery time.Duration; ChunkSize int; FlushEvery time.Duration; Retry time.Duration; Sleep func(ctx context.Context, d time.Duration) bool; Clock func() (time.Duration, error); StepState *pkg/launcher/run.StepStore; Audit pkg/launcher/run.StepAudit; StepUser *pkg/launcher.StepUser; SecretsDir string; Capabilities func() (pkg/runner.CapabilitySets, error); MarkPlan pkg/launcher/run.PlanMarker; FileSets pkg/launcher/stepchild.FileSetUnpacker}
 type pkg/launcher/run.LogMask struct{}
 type pkg/launcher/run.PlanMarker func(ctx context.Context, tool string, display io.Reader, texts [][]byte) ([]byte, error)
 type pkg/launcher/run.StepAudit interface{RecordStepRefusal(ctx context.Context, claim string, step string, reason string) error; RecordSweepFailure(ctx context.Context, claim string, step string, reason string) error; RecordSweepKill(ctx context.Context, claim string, step string, kill pkg/launcher/run.SweepKill) error}
@@ -8135,7 +8151,12 @@ type pkg/launcher/session.Transport interface{Do(ctx context.Context, req *pkg/l
 type pkg/launcher/stepchild.CheckoutAnswer struct{Result string "json:\"result\""; Reason string "json:\"reason,omitempty\""; Notes []string "json:\"notes,omitempty\""}
 type pkg/launcher/stepchild.CheckoutInput struct{Commit string "json:\"commit\""; Format string "json:\"format\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Limits pkg/launcher/stepchild.CheckoutLimits "json:\"limits\""; Millis int64 "json:\"millis\""; Directory string "json:\"directory\""; Code string "json:\"code\""; Outputs []string "json:\"outputs,omitempty\""}
 type pkg/launcher/stepchild.CheckoutLimits struct{Pack int64 "json:\"pack\""; Bytes int64 "json:\"bytes\""; Entries int "json:\"entries\""; Objects int "json:\"objects\""; Delta int64 "json:\"delta\""; Tree int64 "json:\"tree\""}
-type pkg/launcher/stepchild.IO struct{Stdin io.Reader; Stdout io.Writer; Environ []string; Sys pkg/launcher/stepchild.System}
+type pkg/launcher/stepchild.FileSet struct{Digest string; Manifest []byte; TarSize int64; Limits pkg/launcher/stepchild.FileSetLimits}
+type pkg/launcher/stepchild.FileSetError struct{TooLarge bool; Err error}
+type pkg/launcher/stepchild.FileSetLimits struct{Manifest int64 "json:\"manifest\""; Tar int64 "json:\"tar\""; Content int64 "json:\"content\""; File int64 "json:\"file\""; Entries int "json:\"entries\""}
+type pkg/launcher/stepchild.FileSetUnpacker interface{Unpack(set *pkg/launcher/stepchild.FileSet, tar io.ReadSeeker, root *os.Root) error}
+type pkg/launcher/stepchild.FilesInput struct{Digest string "json:\"digest\""; TarSize int64 "json:\"tarSize\""; Limits pkg/launcher/stepchild.FileSetLimits "json:\"limits\""; Millis int64 "json:\"millis\""; Directory string "json:\"directory\""; Outputs []string "json:\"outputs,omitempty\""}
+type pkg/launcher/stepchild.IO struct{Stdin io.Reader; Stdout io.Writer; Environ []string; Sys pkg/launcher/stepchild.System; Files pkg/launcher/stepchild.FileSetUnpacker}
 type pkg/launcher/stepchild.System struct{Harden func() error; Umask func(mask int) int; Kill func(pid int, sig syscall.Signal) error; Euid func() int; File func(fd uintptr, name string) *os.File}
 type pkg/localuser.Algorithm string
 type pkg/localuser.Blocklist interface{Blocked(ctx context.Context, candidate string) (bool, error)}
@@ -9624,6 +9645,7 @@ var pkg/backup.ErrInvalidAttempt error
 var pkg/backup.ErrInvalidID error
 var pkg/backup.ErrInvalidRestoreID error
 var pkg/backup.ErrKeyUnchecked error
+var pkg/backup.ErrListTooLong error
 var pkg/backup.ErrLiveBlobDamaged error
 var pkg/backup.ErrLiveBlobDeletes error
 var pkg/backup.ErrLiveBlobUnopened error
@@ -9837,6 +9859,7 @@ var pkg/freshstep.ErrNilCheck error
 var pkg/freshstep.ErrNilPolicy error
 var pkg/gate.ErrApprovers error
 var pkg/gate.ErrAuthorApproval error
+var pkg/gate.ErrCollectionNotFound error
 var pkg/gate.ErrConflict error
 var pkg/gate.ErrDenied error
 var pkg/gate.ErrFactsNoAnswer error
@@ -10094,6 +10117,7 @@ var pkg/launcher/stepchild.ErrHelperProgram error
 var pkg/launcher/stepchild.ErrNoChannel error
 var pkg/launcher/stepchild.ErrNoCode error
 var pkg/launcher/stepchild.ErrNoFile error
+var pkg/launcher/stepchild.ErrNoUnpacker error
 var pkg/launcher/stepchild.ErrNotDirectory error
 var pkg/launcher/stepchild.ErrOpenProgram error
 var pkg/launcher/stepchild.ErrOutputTaken error
