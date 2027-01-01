@@ -119,13 +119,14 @@ func maintenanceOf(
 	return maint
 }
 
-// leaveEnd is the installation state after a race, and whether a change waits.
+// leaveEnd is the installation state after a race, and whether a change waits or has approval.
 type leaveEnd struct {
-	state maintenance.State
-	waits bool
+	state    maintenance.State
+	waits    bool
+	approved bool
 }
 
-// mustEnd checks the installation state and whether a change waits.
+// mustEnd checks the installation state and whether a change waits or has approval.
 func (r leaveRace) mustEnd(t *testing.T, want leaveEnd) {
 	t.Helper()
 
@@ -139,7 +140,7 @@ func (r leaveRace) mustEnd(t *testing.T, want leaveEnd) {
 		t.Fatalf("read the chain record: %v", err)
 	}
 
-	if got != want.state || rec.Pending != want.waits {
+	if got != want.state || rec.Pending != want.waits || !rec.MigratingAt.IsZero() != want.approved {
 		t.Errorf("installation state = %s with the record %+v, want %+v", got, rec, want)
 	}
 }
@@ -186,7 +187,7 @@ func TestLeaveKeepsMaintenanceOfAWaitThatStartsDuringIt(t *testing.T) {
 					t.Error("the leave succeeded while a change waits")
 				}
 
-				r.mustEnd(t, leaveEnd{state: maintenance.StateMaintenance, waits: true})
+				r.mustEnd(t, leaveEnd{state: maintenance.StateMaintenance, waits: true, approved: name == "approved"})
 			})
 		})
 	}
@@ -248,7 +249,7 @@ func TestLostApprovalLeavesTheMaintenanceItEntered(t *testing.T) {
 			t.Fatalf("start: %v", err)
 		}
 
-		r.mustEnd(t, leaveEnd{state: maintenance.StateMaintenance, waits: false})
+		r.mustEnd(t, leaveEnd{state: maintenance.StateMaintenance, waits: false, approved: false})
 
 		change := audit.ChainChange{At: r.off.chainNow(), By: "alice", To: audit.ChainStateOff}
 		approved := chainMigration{Change: change, Started: audit.ChangeOf(old)}
@@ -260,7 +261,7 @@ func TestLostApprovalLeavesTheMaintenanceItEntered(t *testing.T) {
 			t.Errorf("undo the approval: %v", err)
 		}
 
-		r.mustEnd(t, leaveEnd{state: maintenance.StateNormal, waits: false})
+		r.mustEnd(t, leaveEnd{state: maintenance.StateNormal, waits: false, approved: false})
 	})
 }
 
@@ -284,7 +285,7 @@ func TestEndOfAMigrationKeepsTheNoteOfALaterEntry(t *testing.T) {
 			t.Fatalf("leave after the migration: %v", err)
 		}
 
-		r.mustEnd(t, leaveEnd{state: maintenance.StateMaintenance, waits: false})
+		r.mustEnd(t, leaveEnd{state: maintenance.StateMaintenance, waits: false, approved: false})
 
 		rec, err := r.on.store.ChainRecord(t.Context())
 		if err != nil || !rec.EnteredMaintenance {
