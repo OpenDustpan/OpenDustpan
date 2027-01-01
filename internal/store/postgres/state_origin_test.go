@@ -99,7 +99,7 @@ func queuedWriteBackJob(
 			},
 			LocationSource: job.LocationSourceRequest,
 			Steps:          nil,
-			Pool:           "", Profile: "", Edits: []job.FileEdit{{
+			Pool:           "", Profiles: nil, Edits: []job.FileEdit{{
 				Path: "network.tfvars.json", Keys: map[string][]byte{"size": []byte(`"large"`)},
 			}},
 			Delivery: job.DeliveryDirectPush, Defaulted: nil,

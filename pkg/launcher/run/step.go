@@ -69,6 +69,10 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 	st, err := r.store.Load(step.Name)
 	switch {
 	case err == nil:
+		if step.Role == string(job.RoleTool) && len(r.sess.Assignment.Profiles) > 0 {
+			r.masksLost = true
+		}
+
 		return r.resumeStep(ctx, step, st)
 	case errors.Is(err, os.ErrNotExist):
 		return r.freshStep(ctx, step)
@@ -192,6 +196,16 @@ func (r *phaseRun) freshStepWith(
 	// secrets the masker cannot hold never starts.
 	if err := masker.Add([]byte(r.cfg.Handoff)); err != nil {
 		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step", unstored: nil}
+	}
+
+	for _, secret := range r.profileMasks {
+		if err := masker.Add(secret); err != nil {
+			return stepResult{
+				exitCode: -1,
+				reason:   "the launcher cannot mask the secrets of the profile",
+				unstored: nil,
+			}
+		}
 	}
 
 	if err := r.maskVariables(masker); err != nil {
@@ -922,6 +936,13 @@ func prepareToolFiles(
 		}
 	}
 
+	for i, secret := range creds.Secrets {
+		// The error names the place only, because the text is a secret.
+		if err := log.Add(secret); err != nil {
+			return nil, fmt.Errorf("mask secret %d of the profile: %w", i, err)
+		}
+	}
+
 	lines, err := writeProfileFiles(creds.Files, id, stepDir)
 	if err != nil {
 		return nil, err
@@ -933,17 +954,8 @@ func prepareToolFiles(
 // refuseStep returns the fail-closed result of a step that this release must
 // not start, and whether the step is refused. It starts no process.
 func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepResult, bool) {
-	// This release cannot deliver the credentials of a tool step that needs
-	// a profile, so the step fails closed before its program starts. A tool
-	// step with no profile needs no credentials, and it runs.
-	if step.Role == string(job.RoleTool) && r.profile != "" {
-		// The profile name comes from the assignment, so it may hold CR or
-		// LF: remove both before the name goes into the reason and the log.
-		name := strings.NewReplacer("\r", "", "\n", "").Replace(r.profile)
-		reason := fmt.Sprintf("this launcher release cannot deliver the credentials of profile %q", name)
-		r.note(log, reason)
-
-		return stepResult{exitCode: -1, reason: reason, unstored: nil}, true
+	if result, refused := r.refuseProfileStep(step, log); refused {
+		return result, true
 	}
 
 	if err := r.checkOutputs(step); err != nil {
@@ -1004,6 +1016,34 @@ func (r *phaseRun) isStopped() bool {
 	default:
 		return false
 	}
+}
+
+// refuseProfileStep refuses a step whose profile this launcher cannot deliver, and
+// one whose log cannot hide the secrets of a profile.
+func (r *phaseRun) refuseProfileStep(step *protocol.Step, log launcher.Masker) (stepResult, bool) {
+	// A server of an older release sets this name for a profile that it does
+	// not deliver, so the step fails closed before its program starts.
+	if step.Role == string(job.RoleTool) && r.profile != "" {
+		// The profile name comes from the assignment, so it may hold CR or
+		// LF: remove both before the name goes into the reason and the log.
+		name := strings.NewReplacer("\r", "", "\n", "").Replace(r.profile)
+		reason := fmt.Sprintf("this launcher release cannot deliver the credentials of profile %q", name)
+		r.note(log, reason)
+
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}, true
+	}
+
+	// A tool step gets the secrets again, and its log hides them. Another step after a
+	// restart has no secrets to hide, and a tool can have left them in a file.
+	if step.Role != string(job.RoleTool) && r.masksLost && len(r.profileMasks) == 0 {
+		reason := "the launcher restarted after a step with a profile, so it cannot hide the secrets of the profile " +
+			"in the log of this step"
+		r.note(log, reason)
+
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}, true
+	}
+
+	return stepResult{exitCode: 0, reason: "", unstored: nil}, false
 }
 
 // execStep runs one step and, for a changing step, watches and uploads its

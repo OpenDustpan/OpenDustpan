@@ -24,16 +24,28 @@ func (noEntriesStore) Append(context.Context, namespace.Fence, audit.Entry) (aud
 	return audit.Entry{}, errAuditDown
 }
 
-// TestProfileServiceCountsALostRefusal proves the wiring of newProfileService: a
+// TestProfileServiceCountsALostRefusal proves the wiring of sharedProfileService: a
 // refused create whose audit entry is lost adds one to the audit append failure
-// counter of the server, and the caller gets the refusal.
+// counter of the server, and the caller gets the audit fault.
 func TestProfileServiceCountsALostRefusal(t *testing.T) {
 	t.Parallel()
 
 	store, namespaces := lostEntryStore(t)
 	observed := metrics.NewServerMetrics("test", time.Unix(1_700_000_000, 0))
 
-	profiles, err := newProfileService(lostEntryInputs(store, namespaces, noEntriesStore{Store: store}, observed))
+	var (
+		svc services
+		cfg settings
+	)
+
+	svc.namespaces = namespaces
+	cfg.profiles.store, cfg.profiles.sessions = store.Profiles(), store.ProfileSessions()
+	cfg.profiles.attachments = store.ProfileAttachments()
+	cfg.namespaceStore, cfg.authorizer = noEntriesStore{Store: store}, allowAllAuthorizer{}
+	cfg.logger, cfg.softDeleteRetention = slog.New(slog.DiscardHandler), time.Hour
+	cfg.now, cfg.observed = lostEntryTime, observed
+
+	profiles, err := sharedProfileService(svc, &cfg)
 	if err != nil {
 		t.Fatalf("profile service: %v", err)
 	}
@@ -43,8 +55,8 @@ func TestProfileServiceCountsALostRefusal(t *testing.T) {
 	_, _, err = profiles.Create(t.Context(), &caller, "acme", profile.NewProfile{
 		Name: "app", Document: []byte("schemaVersion: 1\nimports: [{ profile: a, merge: false }]\n"), Reason: "",
 	})
-	if !errors.Is(err, profile.ErrInvalid) || errors.Is(err, errAuditDown) {
-		t.Errorf("create = %v, want only the refusal", err)
+	if errors.Is(err, profile.ErrInvalid) || !errors.Is(err, errAuditDown) {
+		t.Errorf("create = %v, want only the audit fault", err)
 	}
 
 	wantOneLostEntry(t, observed)
@@ -152,6 +164,7 @@ func lostEntryInputs(
 		authorizer: allowAllAuthorizer{}, addressGate: nil, sessions: nil, policies: nil, idempotency: nil,
 		denialLimiter: nil, onFailure: observed.IncAuditAppendFailure, logger: slog.New(slog.DiscardHandler),
 		now: lostEntryTime, retention: time.Hour, fresh: nil, notifier: nil, units: nil, deletedUnits: nil,
+		profiles: nil,
 	}
 }
 

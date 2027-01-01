@@ -248,42 +248,23 @@ func (p *ProfileAttachments) AttachmentsFor(
 		return nil, err
 	}
 
-	var out []profile.Attachment
-
-	err = p.store.inSnapshotTx(ctx, func(q *db.Queries) error {
-		found, findErr := ruleTx{q: q}.UnitExists(ctx, unit.Namespace(), unitID)
-		if findErr != nil {
-			return findErr
-		}
-
-		if !found {
-			return fmt.Errorf("%w: %s", profile.ErrUnknownObject, unit)
-		}
-
-		nsID, nsErr := profileNamespaceID(ctx, q, unit.Namespace())
-		if nsErr != nil {
-			return nsErr
-		}
-
-		rows, listErr := q.ListProfileAttachmentsForUnit(ctx, db.ListProfileAttachmentsForUnitParams{
-			NamespaceID: nsID, UnitID: unitID,
-		})
-		if listErr != nil {
-			return fmt.Errorf("select profile attachments of the unit: %w", listErr)
-		}
-
-		out, err = codec.ProfileAttachmentsFromRows(unit.Namespace(), rows,
-			func(r db.ListProfileAttachmentsForUnitRow) codec.ProfileAttachmentRow {
-				return codec.ProfileAttachmentRow(r)
-			})
-
-		return err
+	// One statement reads one snapshot, so the read needs no transaction. It takes no swap
+	// lock, so a restore swap can end it with a conflict.
+	rows, err := p.store.queries.ListProfileAttachmentsForUnit(ctx, db.ListProfileAttachmentsForUnitParams{
+		Namespace: unit.Namespace().String(), UnitID: unitID,
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("select profile attachments of the unit: %w", readConflict(err))
 	}
 
-	return out, nil
+	return codec.ProfileAttachmentsOfUnit(unit, rows,
+		func(r db.ListProfileAttachmentsForUnitRow) (codec.ProfileAttachmentRow, bool) {
+			return codec.ProfileAttachmentRow{
+				ID: r.ID, ProfileID: r.ProfileID, ObjectKind: r.ObjectKind, ObjectID: r.ObjectID, Tag: r.Tag,
+				Position: r.Position, AuthorityID: r.AuthorityID, CreatedBy: r.CreatedBy, CreatedAtMs: r.CreatedAtMs,
+				Version: r.Version, UnitTool: r.UnitTool, UnitName: r.UnitName, CollectionName: r.CollectionName,
+			}, r.Attached
+		})
 }
 
 // Reauthorize implements profile.Attachments.

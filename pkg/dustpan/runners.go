@@ -426,6 +426,15 @@ type jobClaiming struct {
 	blocker job.Blocker
 }
 
+// setStepReaders sets the readers of the source and of the profiles of a step.
+func setStepReaders(config *runnerapi.Config, cfg *settings, svc services) error {
+	if err := setSourceReader(config, cfg, svc); err != nil {
+		return err
+	}
+
+	return setJobProfiles(config, svc, cfg)
+}
+
 // newRunnerHandler builds the runner protocol and the runner management API,
 // or returns nil when the server has no runner stores or no public URL. The
 // join challenge names the public URL without a trailing slash, so a runner
@@ -483,14 +492,14 @@ func newRunnerHandler(
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, Sources: nil, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
-		Claims: claims, JobBlocker: blocker, Forges: nil, Unstored: nil,
+		Claims: claims, JobBlocker: blocker, Forges: nil, Unstored: nil, Profiles: nil,
 	}
 	setRunnerForges(&config, svc)
 	if storeErr := setRunnerUnstored(&config, svc, cfg); storeErr != nil {
 		return nil, storeErr
 	}
-	if sourceErr := setSourceReader(&config, cfg, svc); sourceErr != nil {
-		return nil, sourceErr
+	if readErr := setStepReaders(&config, cfg, svc); readErr != nil {
+		return nil, readErr
 	}
 
 	handler, err := runnerapi.NewHandler(config)

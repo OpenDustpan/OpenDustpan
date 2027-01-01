@@ -61,8 +61,16 @@ func TestLinkedDependencies(t *testing.T) {
 	// internal/execution. That package links the standard library,
 	// internal/ident, pkg/job and the YAML decoder of pkg/profile, and the
 	// launcher calls none of its functions.
+	// The launcher marks the secrets of a profile in the readable
+	// plan before the plan leaves the machine of the step. The reader of the plan
+	// is the reader of the server, so that both read a plan in the same way. It
+	// decodes JSON, and opens no file and no connection.
 	allowed := []string{
 		module + "internal/execution",
+		module + "internal/planread",
+		module + "internal/plansummary",
+		module + "internal/textbody",
+		module + "internal/tofuplan",
 		module + "internal/callerror",
 		module + "internal/defaultlog",
 		module + "internal/logguard",

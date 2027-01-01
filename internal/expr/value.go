@@ -56,7 +56,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 	select {
 	case e.limiter.slots <- struct{}{}:
 	default:
-		return profile.Evaluation{}, fmt.Errorf("%w: no run is free", profile.ErrUnfinished)
+		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrUnfinished, profile.ErrEvaluatorBusy)
 	}
 
 	// The virtual machine of Expr has no way to stop a run from outside. The
@@ -132,6 +132,28 @@ func runMachine(prog *vm.Program, env map[string]any) (any, error) {
 	}
 
 	return out, nil
+}
+
+// Check implements profile.Evaluator. It compiles source and does not run it. The
+// compiler of the library cannot stop, so a source with a costly pattern can take
+// longer than the time limit. The error then stops the caller before the next one.
+func (e *Evaluator) Check(ctx context.Context, source string) error {
+	if err := checkValueSource(source); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, e.timeout)
+	defer cancel()
+
+	var none map[string]any
+
+	_, err := compileValues(source, map[string]any{valueEnvKey: none}, newMeter(ctx.Err))
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("%w: %w", profile.ErrUnfinished, ctxErr)
+	}
+
+	return err
 }
 
 // checkValueSource refuses an empty or oversize source and the names that
@@ -278,8 +300,9 @@ func compileValues(source string, env map[string]any, m *meter) (*vm.Program, er
 	}
 
 	refused := &refusals{found: nil}
+	names := &unknownNames{found: map[ast.Node]bool{}}
 	rewrite := &rewriter{regexps: m.regexps, failed: nil}
-	options = append(options, exprlang.Patch(refused), exprlang.Patch(rewrite))
+	options = append(options, exprlang.Patch(refused), exprlang.Patch(names), exprlang.Patch(rewrite))
 
 	prog, err := safeCompile(source, options)
 
@@ -291,7 +314,47 @@ func compileValues(source string, env map[string]any, m *meter) (*vm.Program, er
 		return nil, classifyValueErr(err)
 	}
 
+	if len(names.found) > 0 {
+		return nil, fmt.Errorf("%w: the environment holds %s only", profile.ErrReference, valueEnvKey)
+	}
+
 	return prog, nil
+}
+
+// unknownNames collects each name that is not values and not a function that the
+// source may call, and each call of a member of a value. The compiler of the library
+// reports them, but not inside an argument of a function with more than one type, and
+// + is one. It changes no node.
+type unknownNames struct {
+	found map[ast.Node]bool
+}
+
+// callable reports whether a call can name this function. The names with a space are
+// of the engine: no source can write them.
+func callable(name string) bool {
+	switch name {
+	case concatName, matchesName, containsName, startsWithName, endsWithName:
+		return true
+	default:
+		return slices.Contains(selfservice.ExprBuiltins(), name)
+	}
+}
+
+// Visit implements ast.Visitor. The walk visits a function name before its call.
+func (u *unknownNames) Visit(node nodeRef) {
+	switch n := (*node).(type) {
+	case *ast.IdentifierNode:
+		if n.Value != valueEnvKey {
+			u.found[n] = true
+		}
+	case *ast.CallNode:
+		if name, ok := n.Callee.(*ast.IdentifierNode); ok && callable(name.Value) {
+			delete(u.found, name)
+		} else {
+			u.found[n] = true
+		}
+	default:
+	}
 }
 
 // classifyValueErr turns a compile error into ErrLimit for the node limit
@@ -318,8 +381,12 @@ func (*Evaluator) Reads(source string) ([][]string, error) {
 		return nil, err
 	}
 
-	c := &readCollector{paths: map[ast.Node][]string{}, order: nil, env: false}
+	c := &readCollector{paths: map[ast.Node][]string{}, order: nil, env: false, deep: false}
 	ast.Walk(&tree.Node, c)
+
+	if c.deep {
+		return nil, fmt.Errorf("%w: an expression reads at most %d levels", profile.ErrLimit, profile.MaxDepth)
+	}
 
 	if c.env {
 		return nil, fmt.Errorf("%w: $env is not a name of an open: the environment holds values only",
@@ -377,6 +444,9 @@ type readCollector struct {
 	order []ast.Node
 	// env reports a read of $env, which names the whole environment.
 	env bool
+	// deep reports a path that is deeper than values can be. Each step copies the
+	// path, so a path with no limit costs its square.
+	deep bool
 }
 
 // Visit implements ast.Visitor.
@@ -391,6 +461,12 @@ func (c *readCollector) Visit(node nodeRef) {
 	case *ast.MemberNode:
 		base, isRead := c.paths[n.Node]
 		name, isLiteral := n.Property.(*ast.StringNode)
+
+		if isRead && len(base) >= profile.MaxDepth {
+			c.deep = true
+
+			return
+		}
 
 		if isRead && isLiteral && !n.Optional {
 			delete(c.paths, n.Node)

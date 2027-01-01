@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"go.yaml.in/yaml/v3"
+
+	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // The access says which jobs get a static secret.
@@ -36,6 +38,15 @@ func (e *Entry) EffectiveAccess() string {
 	}
 
 	return e.Access
+}
+
+// grantsPhase reports whether a job in phase gets the secret of e. A plan gets
+// the access read and an apply the access write. Both get a secret with no
+// access. No other phase gets a secret.
+func grantsPhase(e *Entry, phase job.PhaseKind) bool {
+	access, known := map[job.PhaseKind]string{job.PhasePlan: AccessRead, job.PhaseApply: AccessWrite}[phase]
+
+	return known && (e.Access == "" || e.Access == access)
 }
 
 // OpenAccessCount returns the number of secrets with no $access, or 0 when no secret

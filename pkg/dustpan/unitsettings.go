@@ -5,7 +5,9 @@ import (
 	"net/http"
 
 	settingsapi "opendustpan.org/opendustpan/internal/api/settings"
+	"opendustpan.org/opendustpan/internal/profileattachsvc"
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
@@ -71,8 +73,7 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 		return nil, false, err
 	}
 
-	if cfg.unitSettingsStore == nil || cfg.gitHost.store == nil || cfg.runners == nil ||
-		cfg.inventoryReader == nil || svc.namespaces == nil || cfg.authorizer == nil {
+	if !hasUnitSettingsPorts(svc, cfg) {
 		return nil, false, nil
 	}
 
@@ -97,7 +98,7 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 		return nil, false, err
 	}
 
-	handler, err := settingsapi.NewHandler(settingsapi.Config{
+	config := settingsapi.Config{
 		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
 		Units:          cfg.inventoryReader,
@@ -114,12 +115,26 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 		Logger:         cfg.logger,
 		Idempotency:    idem,
 		Records:        cfg.idempotencyStore,
-	})
+		Coverage:       nil,
+	}
+
+	if coverErr := setCoverage(&config, svc, cfg, entries); coverErr != nil {
+		return nil, false, coverErr
+	}
+
+	handler, err := settingsapi.NewHandler(config)
 	if err != nil {
 		return nil, false, fmt.Errorf("unit settings api: %w", err)
 	}
 
 	return handler, true, nil
+}
+
+// hasUnitSettingsPorts reports whether the server has the stores that the
+// unit settings service and the checks of a write read.
+func hasUnitSettingsPorts(svc services, cfg *settings) bool {
+	return cfg.unitSettingsStore != nil && cfg.gitHost.store != nil && cfg.runners != nil &&
+		cfg.inventoryReader != nil && svc.namespaces != nil && cfg.authorizer != nil
 }
 
 // newExecutionSettings returns the reader of the execution settings of the units. The bool
@@ -136,4 +151,37 @@ func newExecutionSettings(cfg *settings) (*unitsettingssvc.Execution, bool, erro
 	}
 
 	return out, true, nil
+}
+
+// setCoverage gives the API the check of the profiles that cover a unit. The nil
+// interface stays for a server with no profiles.
+func setCoverage(config *settingsapi.Config, svc services, cfg *settings, entries audit.Store) error {
+	if cfg.profiles.store == nil {
+		return nil
+	}
+
+	coverage, err := newProfileCoverage(svc, cfg, entries)
+	if err != nil {
+		return err
+	}
+
+	config.Coverage = coverage
+
+	return nil
+}
+
+// newProfileCoverage returns the check of the profiles that cover a unit, for a
+// server with a profile store.
+func newProfileCoverage(svc services, cfg *settings, entries audit.Store) (*profileattachsvc.Service, error) {
+	profiles, err := sharedProfileService(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	var in profileInputs
+
+	in.store, in.attachments, in.entries = cfg.profiles.store, cfg.profiles.attachments, cfg.namespaceStore
+	in.authorizer, in.now = cfg.authorizer, cfg.now
+
+	return newProfileAttachments(in, profiles, entries)
 }

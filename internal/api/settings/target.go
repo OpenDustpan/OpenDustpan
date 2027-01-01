@@ -25,6 +25,8 @@ type target struct {
 	ns   namespace.Namespace
 	unit coreinventory.Entry
 	obj  identity.Object
+	// notice is the text of approvalNotice after a write of the unit.
+	notice string
 }
 
 // findNamespace returns the namespace that the path names. A name that is not
@@ -56,7 +58,7 @@ func (h *Handler) resolveNamespace(r *http.Request) (target, error) {
 
 	var none coreinventory.Entry
 
-	return target{ns: ns, unit: none, obj: identity.NamespaceObject(ns.Name)}, nil
+	return target{ns: ns, unit: none, obj: identity.NamespaceObject(ns.Name), notice: ""}, nil
 }
 
 // resolveUnit finds the live unit with the unit ID of the path in the namespace
@@ -99,7 +101,7 @@ func (h *Handler) unitIn(r *http.Request, ns namespace.Namespace, unitID string)
 		return target{}, errNotFound
 	}
 
-	return target{ns: ns, unit: e, obj: obj.WithUnitID(e.UnitID)}, nil
+	return target{ns: ns, unit: e, obj: obj.WithUnitID(e.UnitID), notice: ""}, nil
 }
 
 // errCollectionRow reports a collection row that does not match the path that the store
@@ -143,6 +145,9 @@ func (h *Handler) resolveCollection(r *http.Request) (target, error) {
 	var none coreinventory.Entry
 
 	return target{
-		ns: ns, unit: none, obj: identity.CollectionObject(ns.Name, c.Ref.Name.String()).WithCollectionID(c.ID),
+		ns:     ns,
+		unit:   none,
+		obj:    identity.CollectionObject(ns.Name, c.Ref.Name.String()).WithCollectionID(c.ID),
+		notice: "",
 	}, nil
 }

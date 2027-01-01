@@ -2029,11 +2029,14 @@ func newProfileAPIs(
 		return profileAPIs{}, err
 	}
 
-	// The outbox of the sink store receives the notifications of profile
-	// changes. A sink store with no outbox leaves it nil.
-	profileOutbox, hasOutbox := cfg.sinks.store.(notify.Outbox)
-	if !hasOutbox {
-		profileOutbox = nil
+	var service *profile.Service
+
+	// newProfileHandler names the store that is missing.
+	if cfg.profiles.store != nil && cfg.profiles.sessions != nil {
+		service, err = sharedProfileService(svc, cfg)
+		if err != nil {
+			return profileAPIs{}, err
+		}
 	}
 
 	deletedUnits, hasDeleted := cfg.inventoryReader.(inventory.DeletedReader)
@@ -2041,17 +2044,20 @@ func newProfileAPIs(
 		deletedUnits = nil
 	}
 
-	profiles, err := newProfileHandler(profileInputs{
-		store: cfg.profiles.store, openSessions: cfg.profiles.sessions,
+	inputs := profileInputs{
+		profiles: service, store: cfg.profiles.store, openSessions: cfg.profiles.sessions,
 		attachments: cfg.profiles.attachments, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
 		addressGate: routeAddressGate(cfg),
 		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
-		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg), notifier: profileOutbox,
+		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg), notifier: nil,
 		units: jobUnits{facts: newInventoryFacts(cfg)}, deletedUnits: deletedUnits,
-	})
+	}
+	inputs.takeOutbox(cfg)
+
+	profiles, err := newProfileHandler(inputs)
 	if err != nil {
 		return profileAPIs{}, err
 	}

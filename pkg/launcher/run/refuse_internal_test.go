@@ -96,6 +96,8 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				beganChange:     false,
 				taken:           false,
 				resourcesLeft:   nil,
+				profileMasks:    nil,
+				masksLost:       false,
 			}
 
 			if tt.lost {
@@ -236,6 +238,8 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		mask:            nil,
 		sess:            nil,
 		profile:         "",
+		profileMasks:    nil,
+		masksLost:       false,
 		claim:           "claim-1",
 		changed:         nil,
 		store:           nil,

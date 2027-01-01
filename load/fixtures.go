@@ -203,7 +203,7 @@ func seedFixtureJob(ctx context.Context, p ports, unit identity.Object, fence na
 				Directory: "network", Revision: "0123456789abcdef",
 			},
 			LocationSource: job.LocationSourceRequest,
-			Steps:          nil, Pool: "rpl-load", Profile: "prf-load", Edits: nil, Delivery: "",
+			Steps:          nil, Pool: "rpl-load", Profiles: nil, Edits: nil, Delivery: "",
 			Defaulted:    nil,
 			RefProtected: false,
 		},

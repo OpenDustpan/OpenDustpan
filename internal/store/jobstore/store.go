@@ -792,6 +792,10 @@ func checkNew(ctx context.Context, tx Tx, j *job.Job, ns namespace.Name) error {
 		return err
 	}
 
+	if err := checkProfilesLive(ctx, tx, j, ns); err != nil {
+		return err
+	}
+
 	return checkLimits(ctx, tx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID())
 }
 
@@ -1140,6 +1144,7 @@ func unitIDText(o identity.Object) string {
 
 // sameSpec reports whether two specs encode to the same JSON. When the server
 // resolved the commit of both from their ref, the commit does not count.
+// A retry also ignores any change in the pinned profile revisions.
 func sameSpec(a, b *job.Spec) (bool, error) {
 	if a.RevisionSource().Resolved() && b.RevisionSource().Resolved() {
 		first, err := withoutResolved(a)
@@ -1155,12 +1160,15 @@ func sameSpec(a, b *job.Spec) (bool, error) {
 		a, b = &first, &second
 	}
 
-	x, err := json.Marshal(encodeSpec(a))
+	first, second := encodeSpec(a), encodeSpec(b)
+	first.Profiles, second.Profiles = nil, nil
+
+	x, err := json.Marshal(first)
 	if err != nil {
 		return false, fmt.Errorf("encode spec: %w", err)
 	}
 
-	y, err := json.Marshal(encodeSpec(b))
+	y, err := json.Marshal(second)
 	if err != nil {
 		return false, fmt.Errorf("encode spec: %w", err)
 	}
@@ -1387,7 +1395,7 @@ func emptySpec() job.Spec {
 		LocationSource: "",
 		Steps:          nil,
 		Pool:           "",
-		Profile:        "",
+		Profiles:       nil,
 		Edits:          nil,
 		Delivery:       "",
 		Defaulted:      nil,

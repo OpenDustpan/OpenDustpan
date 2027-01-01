@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -178,6 +179,9 @@ type Tx interface {
 	// UnitNamespace returns the namespace of the live unit with the stable ID
 	// unitID, and false when no live unit has the ID.
 	UnitNamespace(ctx context.Context, unitID string) (namespace.Name, bool, error)
+
+	// ProfileLive reports that the namespace ns has the live profile id.
+	ProfileLive(ctx context.Context, ns namespace.Name, id profile.ID) (bool, error)
 
 	// Job returns the job id, and false when none exists.
 	Job(ctx context.Context, id job.ID) (Row, bool, error)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -23,8 +24,10 @@ const memFence = 5
 // memSpace is one namespace of memStore: its units, records, defaults and the
 // audit entries of its writes.
 type memSpace struct {
-	units    map[string]string // stable ID to reference text
-	records  map[string]unitsettings.Settings
+	units   map[string]string // stable ID to reference text
+	records map[string]unitsettings.Settings
+	// attached are the IDs of the attachments of each object, by its text.
+	attached map[string][]string
 	defaults unitsettings.NamespaceDefaults
 	audit    []audit.Entry
 	// collections are the live collections by name, members the collection name of
@@ -67,6 +70,23 @@ func (m *memStore) Get(_ context.Context, unit identity.Object) (unitsettings.Se
 	return s, nil
 }
 
+// approve sets the approved location of s, as the SQL adapters do in the
+// transaction of the write.
+func (sp *memSpace) approve(before, s *unitsettings.Settings) error {
+	held := slices.Concat(
+		sp.attached[identity.NamespaceObject(s.Unit.Namespace()).String()], sp.attached[s.Unit.String()],
+	)
+
+	approved, err := unitsettings.Approve(before, s, held)
+	if err != nil {
+		return err
+	}
+
+	s.Approved, s.Approval = approved, nil
+
+	return nil
+}
+
 // Put implements unitsettings.Store.
 func (m *memStore) Put(
 	ctx context.Context, s *unitsettings.Settings, expected int64, fence namespace.Fence, e audit.Entry,
@@ -103,7 +123,17 @@ func (m *memStore) Put(
 		return unitsettings.PutResult{}, unitsettings.ErrConflict
 	}
 
-	if has && unitsettings.Equal(&old, s) {
+	var before *unitsettings.Settings
+	if has {
+		before = &old
+	}
+
+	same, err := sp.checkChange(before, s, &levels)
+	if err != nil {
+		return unitsettings.PutResult{}, err
+	}
+
+	if same {
 		result := unitsettings.PutResult{Settings: old, Levels: levels}
 
 		if err := m.finish(ctx, result); err != nil {
@@ -111,15 +141,6 @@ func (m *memStore) Put(
 		}
 
 		return result, nil
-	}
-
-	var prev *unitsettings.Settings
-	if has {
-		prev = &old
-	}
-
-	if err := unitsettings.CheckOverride(prev, s, &levels); err != nil {
-		return unitsettings.PutResult{}, err
 	}
 
 	next := *s
@@ -134,9 +155,25 @@ func (m *memStore) Put(
 	}
 
 	sp.records[s.Unit.UnitID()] = next
-	sp.audit = append(sp.audit, unitsettings.ChangeEntry(e, prev, &next))
+	sp.audit = append(sp.audit, unitsettings.ChangeEntry(e, before, &next))
 
 	return result, nil
+}
+
+// checkChange checks the approval of next and its apply timing against the stored
+// record old, or nil for none. It reports whether next is equal to old.
+func (sp *memSpace) checkChange(
+	old, next *unitsettings.Settings, levels *unitsettings.Levels,
+) (bool, error) {
+	if err := sp.approve(old, next); err != nil {
+		return false, err
+	}
+
+	if old != nil && unitsettings.Equal(old, next) {
+		return true, nil
+	}
+
+	return false, unitsettings.CheckOverride(old, next, levels)
 }
 
 // Delete implements unitsettings.Store.
@@ -331,9 +368,15 @@ func (m *memStore) SetCollectionDefaults(
 
 func newMemSpace() *memSpace {
 	return &memSpace{
-		units: map[string]string{}, records: map[string]unitsettings.Settings{},
-		defaults: emptyDefaults(), audit: nil, collections: map[string]identity.Object{},
-		members: map[string]string{}, levels: map[string]unitsettings.CollectionDefaults{}, made: 0,
+		units:       map[string]string{},
+		records:     map[string]unitsettings.Settings{},
+		attached:    map[string][]string{},
+		defaults:    emptyDefaults(),
+		audit:       nil,
+		collections: map[string]identity.Object{},
+		members:     map[string]string{},
+		levels:      map[string]unitsettings.CollectionDefaults{},
+		made:        0,
 	}
 }
 
@@ -401,7 +444,24 @@ func (m *memStore) harness() unitsettingstest.Harness {
 		Audit:     m.entries,
 
 		Collection: m.makeCollection, Move: m.move, DeleteCollection: m.deleteCollection,
+		Attach: m.attach,
 	}
+}
+
+func (m *memStore) attach(t *testing.T, fence namespace.Fence, obj identity.Object, name string) string {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sp := m.spaces[fence.Namespace]
+	if sp == nil {
+		t.Fatalf("no namespace %s", fence.Namespace)
+	}
+
+	sp.attached[obj.String()] = append(sp.attached[obj.String()], "pat-"+name)
+
+	return "pat-" + name
 }
 
 func (m *memStore) makeNamespace(t *testing.T, name string) namespace.Fence {

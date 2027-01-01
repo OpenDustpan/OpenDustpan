@@ -77,7 +77,10 @@ func (r settingsRig) settings() unitsettings.Settings {
 		Unit:      r.unit, Executor: "", Pool: "", Steps: nil, Version: 0, UpdatedAt: time.Time{},
 		CodeLocation:   unitsettings.CodeLocation{Connection: "", Repository: "acme/infra", Ref: "main", Directory: ""},
 		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, ApplyTiming: "",
+		ReviewRequests: unitsettings.ReviewRequests{Enabled: false},
+		Approved:       unitsettings.ApprovedLocation{Connection: "", Repository: ""},
+		Approval:       nil,
+		ApplyTiming:    "",
 	}
 }
 
@@ -314,11 +317,16 @@ func TestCheckStagedUnitSettings(t *testing.T) {
 		"a body with an unknown executor": `UPDATE unit_settings SET body = '{"executor":"shell"}'`,
 		"a body that is not JSON":         `UPDATE unit_settings SET body = 'nope'`,
 		"a directory that leaves":         `UPDATE unit_settings SET body = '{"codeLocation":{"directory":"/etc"}}'`,
-		"defaults with a bad pool":        `UPDATE unit_defaults SET pool = 'x y'`,
-		"defaults with a bad timing":      `UPDATE unit_defaults SET apply_timing = 'later'`,
-		"a forbid with no timing":         `UPDATE unit_defaults SET forbid_timing_override = true`,
-		"collection with a bad timing":    `UPDATE collection_defaults SET apply_timing = 'later'`,
-		"collection forbids no timing":    `UPDATE collection_defaults SET apply_timing = '', forbid_timing_override = true`,
+		"a bad approved repository":       `UPDATE unit_settings SET approved_repository = '../x'`,
+		"a bad approved connection": `UPDATE unit_settings SET approved_connection = 'x y',
+			approved_repository = 'acme/infra'`,
+		"an approved connection alone": `UPDATE unit_settings SET approved_repository = '',
+			approved_connection = 'gitconn-00000000000000000000000000000001'`,
+		"defaults with a bad pool":     `UPDATE unit_defaults SET pool = 'x y'`,
+		"defaults with a bad timing":   `UPDATE unit_defaults SET apply_timing = 'later'`,
+		"a forbid with no timing":      `UPDATE unit_defaults SET forbid_timing_override = true`,
+		"collection with a bad timing": `UPDATE collection_defaults SET apply_timing = 'later'`,
+		"collection forbids no timing": `UPDATE collection_defaults SET apply_timing = '', forbid_timing_override = true`,
 		"defaults of no collection": `DO $$ BEGIN
 			ALTER TABLE collection_defaults DROP CONSTRAINT collection_defaults_collection_id_fkey;
 			UPDATE collection_defaults SET collection_id = 'col-absent';
@@ -375,5 +383,22 @@ func checkCorruptBody(t *testing.T, body string) {
 
 	if _, err := r.store.Get(t.Context(), r.unit); err != nil {
 		t.Fatalf("Get after the repair: %v", err)
+	}
+}
+
+// TestDamagedApprovedLocation proves that a read refuses an approved location that
+// a write would refuse.
+func TestDamagedApprovedLocation(t *testing.T) {
+	t.Parallel()
+
+	r := newSettingsRig(t)
+	r.seedSettings(t)
+
+	if _, err := r.s.pool.Exec(t.Context(), "UPDATE unit_settings SET approved_repository = '../x'"); err != nil {
+		t.Fatalf("change the row: %v", err)
+	}
+
+	if _, err := r.store.Get(t.Context(), r.unit); !errors.Is(err, unitsettings.ErrInvalid) {
+		t.Fatalf("Get = %v, want ErrInvalid", err)
 	}
 }
