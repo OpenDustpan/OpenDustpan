@@ -107,7 +107,7 @@ func TestFinishSignInWaitEnds(t *testing.T) {
 			lanes:       NewLanes(1),
 			glass:       newGlassHints(),
 			failures:    newGlassFailures(),
-			decoy:       nil,
+			decoy:       nil, first: nil,
 		}
 		at := s.now()
 		start := signinchallenge.Claims{
@@ -222,7 +222,7 @@ func TestAddressesTakeTurnsForTheChecks(t *testing.T) {
 			principals:  onePerson{},
 			lanes:       NewLanes(1),
 			glass:       newGlassHints(), failures: newGlassFailures(),
-			decoy: nil,
+			decoy: nil, first: nil,
 		}
 		at := s.now()
 

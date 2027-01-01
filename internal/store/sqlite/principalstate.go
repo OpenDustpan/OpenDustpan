@@ -62,6 +62,15 @@ func (t generationTx) BumpGeneration(ctx context.Context, id string, expected in
 	return n, nil
 }
 
+// EndPendingFactor deletes the pending TOTP factor of the principal.
+func (t generationTx) EndPendingFactor(ctx context.Context, id string) error {
+	if _, err := t.q.DeletePendingTOTPFactor(ctx, id); err != nil {
+		return fmt.Errorf("delete pending TOTP factor: %w", err)
+	}
+
+	return nil
+}
+
 func (t generationTx) Generation(ctx context.Context, id string) (int64, error) {
 	g, err := t.q.GetSessionGeneration(ctx, id)
 	if err != nil {

@@ -25,6 +25,12 @@ A change that needs a fresh sign-in is made in the console. The console sends th
 | `workload` | A machine that proves its identity with a JWT or a client certificate. |
 | `agent` | An agent that acts for a person. A person cannot create it through this API. `GET /api/server/principals` filters by it. |
 
+An account of an identity provider can become a service principal at a sign-in, when
+a service classification rule matches its username. Such an account
+[gets no access token](access-tokens.md#no-token-for-an-external-service-principal)
+and no console session. The server tells the person only that the sign-in is
+refused. The denied audit entry has the cause and the rule.
+
 A create request for a person, a service or a workload with the subject `dusty`
 answers `400` with the code `agent.subject-reserved`. The subject belongs to the
 agent principal. The model connect service refuses a sponsor list with the
@@ -403,6 +409,7 @@ These actions are sensitive:
 | `installation:store-check` | Runs the deep check of the blob store, and writes throwaway objects in it. |
 | `namespace:break-freeze` | Starts a job through an active change freeze. |
 | `namespace:manage-ip-allowlist` | Changes the addresses that can reach a namespace. |
+| `principal:issue-enrollment-code` | Issues the code that adds the first factor of another person, and so can help an attacker who has the password of that person. |
 | `principal:manage-tokens` | Makes the tokens of a service principal, and so acts as that principal with its grants. |
 | `server:backup` | Starts a backup, and reads the data of the installation. |
 | `server:create-namespace` | Creates a namespace, and gives its creator the admin role on it. |

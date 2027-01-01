@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,6 +246,24 @@ func TestFireChangedSaver(t *testing.T) {
 	}
 	p.checkTrace(t, " get"+fireChecks+" saver:bob object", 1)
 	p.checkDenial(t, "the last saver of the trigger no longer holds the actions of a start")
+}
+
+// TestFireUnreadSaver fires a trigger whose saver has a classification that the
+// server cannot read. The caller gets the answer of a fault, and the refused
+// start has one entry.
+func TestFireUnreadSaver(t *testing.T) {
+	t.Parallel()
+	var p fireProbe
+	h := p.setup(t, allowEverything{})
+	p.at = 3
+	p.change = func(row *trigger.Trigger) { row.LastSaver, row.LastSaverID = "bob", "prn-bob" }
+	p.err = trigger.ErrSaverUnread
+	w := serve(t, h, fireRequest("trg-seed"))
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "classification") {
+		t.Errorf("%d %q, want the answer of a fault", w.Code, w.Body.String())
+	}
+	p.checkTrace(t, " get"+fireChecks+" saver:bob object", 1)
+	p.checkDenial(t, "the classification of the last saver of the trigger cannot be read")
 }
 
 func (p *fireProbe) checkDenial(t *testing.T, reason string) {

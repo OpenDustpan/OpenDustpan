@@ -93,6 +93,7 @@ func sweepChainServer(
 		shipper:              nil,
 		beforeServe:          nil,
 		deleted:              deleted,
+		enrollmentCodes:      nil,
 
 		usedTickets:      nil,
 		signInPruneEvery: 0,

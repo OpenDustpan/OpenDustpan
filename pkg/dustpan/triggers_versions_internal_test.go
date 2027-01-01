@@ -142,7 +142,7 @@ func TestTriggerDispatcherVersionsOfJobStore(t *testing.T) {
 			cfg := new(settings)
 			cfg.jobStore = tc.st
 			cfg.logger = slog.New(slog.NewTextHandler(&buf, nil))
-			got := triggerDispatcherConfig(cfg, &triggerPorts{records: nil, entries: nil}, triggerParts{
+			got := triggerDispatcherConfig(cfg, &triggerPorts{records: nil, entries: nil, classes: nil}, triggerParts{
 				starter: nil, savers: nil, units: nil, fences: nil,
 			}).Versions
 

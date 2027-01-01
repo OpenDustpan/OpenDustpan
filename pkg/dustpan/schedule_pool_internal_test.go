@@ -72,7 +72,7 @@ func scheduleServer(t *testing.T, env *artifactEnv) scheduleServices {
 	manager, err := newTriggerManager(
 		env.svc,
 		cfg,
-		&triggerPorts{records: st, entries: st},
+		&triggerPorts{records: st, entries: st, classes: st},
 		jobs,
 		func(c trigger.DispatcherConfig) (trigger.Dispatcher, error) {
 			d, buildErr := trigger.NewDispatcher(c)

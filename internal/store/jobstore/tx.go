@@ -176,6 +176,10 @@ type Tx interface {
 	// match the stored ID. The caller checks the returned kind.
 	PrincipalKind(ctx context.Context, subject, expectedID string) (kind identity.Kind, found bool, err error)
 
+	// Classified reports whether the principal with the stable ID principalID
+	// has a classification as a service principal. An unknown principal has none.
+	Classified(ctx context.Context, principalID string) (bool, error)
+
 	// UnitNamespace returns the namespace of the live unit with the stable ID
 	// unitID, and false when no live unit has the ID.
 	UnitNamespace(ctx context.Context, unitID string) (namespace.Name, bool, error)

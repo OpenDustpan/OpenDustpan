@@ -25,6 +25,9 @@ const (
 	// GiveBackRevisionUnread is the code of a give-back after the server cannot
 	// read the profile revision that the job fixed.
 	GiveBackRevisionUnread = "revision-unread"
+	// GiveBackStarterUnread is the code of a give-back after the
+	// classification of the starter of the job cannot be read.
+	GiveBackStarterUnread = "starter-unread"
 	// GiveBackJobUnwritten is the code of a give-back after the server cannot
 	// write the claim or the end of the phase, or the end of an operation whose
 	// job does not run it.
@@ -54,7 +57,7 @@ type giveBackAudit struct {
 
 // WithGiveBackAudit gives the claimer the store that receives the denied audit
 // entry of each claim that it gives back after an error: a read of the job, of
-// the namespace fence, of the gates or of the profile revision, or a write of the
+// the namespace fence, of the gates, of the starter or of the profile revision, or a write of the
 // job. The counter holds the window of each job and cause, as the shared denial limiter does:
 //
 //   - count records one give-back of the job with the code. It calls emit for

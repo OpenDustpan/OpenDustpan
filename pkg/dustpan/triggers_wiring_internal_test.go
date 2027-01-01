@@ -137,7 +137,7 @@ func TestNewTriggerManagerReadsFinalVersionFromJobStore(t *testing.T) {
 			cfg.jobStore = js
 			cfg.authorizer = identity.AdminOnly{}
 			cfg.logger = slog.New(slog.DiscardHandler)
-			ports := &triggerPorts{records: nil, entries: noAudit{Store: nil}}
+			ports := &triggerPorts{records: nil, entries: noAudit{Store: nil}, classes: allClassified{}}
 
 			var svc services
 
@@ -213,7 +213,7 @@ func TestTriggerDispatcherReadsFinalVersionFromJobStore(t *testing.T) {
 			cfg.triggerLimits = struct{ trigger.LimitReader }{nil}
 			cfg.jobStore = js
 			cfg.logger = slog.New(slog.DiscardHandler)
-			ports := &triggerPorts{records: nil, entries: noAudit{Store: nil}}
+			ports := &triggerPorts{records: nil, entries: noAudit{Store: nil}, classes: allClassified{}}
 			parts := triggerParts{
 				starter: noStarter{Starter: nil}, savers: doubles, units: doubles, fences: noFences{},
 			}
@@ -287,7 +287,7 @@ func TestTriggerDispatcherFollowsService(t *testing.T) {
 		row: job.FinalVersion{UnitID: "a", VersionID: "v-2", Commit: "", Job: "", At: time.Time{}},
 		ok:  true, err: nil, gotNS: "", gotID: "",
 	}}
-	ports := &triggerPorts{records: wiredRecords{RecordStore: nil}, entries: grants}
+	ports := &triggerPorts{records: wiredRecords{RecordStore: nil}, entries: grants, classes: allClassified{}}
 	doubles := triggertest.NewDoubles()
 	d, err := trigger.NewDispatcher(triggerDispatcherConfig(cfg, ports, triggerParts{
 		starter: noStarter{Starter: nil}, savers: doubles, units: doubles, fences: noFences{},

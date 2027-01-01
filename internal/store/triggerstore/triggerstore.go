@@ -407,6 +407,8 @@ type PutTx interface {
 	// unit source as a live unit. A delete removes the entry in its own
 	// transaction under the same namespace fence.
 	SourceLive(ctx context.Context, source graph.Unit) (bool, error)
+	// Classified reports whether the principal has a classification.
+	Classified(ctx context.Context, principalID string) (bool, error)
 }
 
 // WriteChecks selects the checks for a write.
@@ -461,13 +463,18 @@ func checkCycle(ctx context.Context, tx PutTx, t trigger.Trigger, onSkip func(Ro
 // schedule, which cannot add a follows edge. A follows trigger needs a
 // live source unit in tx: a source that a delete removed after the caller found
 // it gives trigger.ErrUnitGone. It returns trigger.ErrInvalid,
-// trigger.ErrUnitGone, a *trigger.CycleError, or an error of tx.
+// trigger.ErrUnitGone, trigger.ErrSaverClassified, trigger.ErrSaverUnread, a
+// *trigger.CycleError, or an error of tx.
 //
 // A row of the namespace that fails its checks does not fail the call: no
 // dispatcher starts a plan for that row, so it is no edge of the graph, and one
 // bad row must not stop each save of the namespace. onSkip, when set, gets each
 // such row, for a log entry. Get and List still fail closed for the row.
 func ApplyPut(ctx context.Context, tx PutTx, t trigger.Trigger, at time.Time, onSkip func(Row)) error {
+	if err := checkAuthor(ctx, tx, t); err != nil {
+		return err
+	}
+
 	old, found, err := tx.Find(ctx, t.Unit.Namespace, t.ID)
 	if err != nil {
 		return err
@@ -510,6 +517,26 @@ func ApplyPut(ctx context.Context, tx PutTx, t trigger.Trigger, at time.Time, on
 	r.NextSlotMs = toMs(slot)
 
 	return tx.Upsert(ctx, r)
+}
+
+// checkAuthor refuses a save whose author has a classification. It fails
+// closed when the classification cannot be read.
+//
+// Defense in depth: the saver check of the server refuses this author before
+// the write, and the start of the trigger refuses it too. This check stays so
+// that a classification that commits between that check and the save stops the
+// save. It does not rely on either of them.
+func checkAuthor(ctx context.Context, tx PutTx, t trigger.Trigger) error {
+	classified, err := tx.Classified(ctx, t.LastSaverID)
+	if err != nil {
+		return fmt.Errorf("put trigger: %w: %w", trigger.ErrSaverUnread, err)
+	}
+
+	if classified {
+		return fmt.Errorf("put trigger: %w", trigger.ErrSaverClassified)
+	}
+
+	return nil
 }
 
 // Defense in depth: check the current row even if the manager read an older one.

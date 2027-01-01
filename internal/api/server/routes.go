@@ -104,52 +104,56 @@ func authorizedRoute(
 // console and operators read only this API, and they update on their own
 // schedule.
 func (h *Handler) buildRoutes() []Route {
-	routes := append([]Route{}, h.coreRoutes()...)
-	routes = append(routes, h.backupRoutes()...)
-	routes = append(routes, h.checkRoutes()...)
-	routes = append(routes, h.workerRoutes()...)
-	routes = append(routes, h.restoreRoutes()...)
-	routes = append(routes, h.maintenanceRoutes()...)
-	routes = append(routes, h.auditChainRoutes()...)
-	routes = append(routes, h.deletedUnitRoutes()...)
-	routes = append(routes, h.namespaceOverrideRoutes()...)
-	routes = append(routes, h.gateConfigRoutes()...)
-	routes = append(routes, h.principalRoutes()...)
-	routes = append(routes, h.breakGlassRoutes()...)
-	routes = append(routes, h.namespacePrincipalRoutes()...)
-	routes = append(routes, h.groupRoutes()...)
-	routes = append(routes, h.roleRoutes()...)
-	routes = append(routes, h.grantRoutes()...)
-	routes = append(routes, h.reviewRoutes()...)
-	routes = append(routes, h.tokenRoutes()...)
-	routes = append(routes, h.ownTokenRoutes()...)
-	routes = append(routes, h.tokenPolicyRoutes()...)
-	routes = append(routes, slices.Concat(h.sessionPolicyRoutes(), h.sessionKeyRoutes())...)
-	routes = append(routes, h.localUserRoutes()...)
-	routes = append(routes, h.passkeyRoutes()...)
-	routes = append(routes, h.firstAdministratorRoutes()...)
-	routes = append(routes, h.passkeySignInRoutes()...)
-	routes = append(routes, h.auditSinkRoutes()...)
-	routes = append(routes, h.checkpointRoutes()...)
-	routes = append(routes, slices.Concat(h.instanceRoutes(), h.agreementRoutes())...)
-	routes = append(routes, h.storeCheckRoutes()...)
-	routes = append(routes, h.signInRoutes()...)
-	routes = append(routes, slices.Concat(h.directorySignInRoutes(), h.secondFactorRoutes())...)
-	routes = append(routes, h.devSignInRoutes()...)
-	routes = append(routes, h.capabilitiesRoutes()...)
-	routes = append(routes, h.openAPIRoutes()...)
-	routes = append(routes, h.signInProviderRoutes()...)
-	routes = append(routes, h.preferencesRoutes()...)
-	routes = append(routes, h.settingsRoutes()...)
-	routes = append(routes, h.ipAllowlistViewRoutes()...)
-	routes = append(routes, h.gitHostRoutes()...)
-	routes = append(routes, h.gitHostLinkRoutes()...)
-	routes = append(routes, h.proxyRuleRoutes()...)
-	routes = append(routes, h.agentSecretRoutes()...)
-	routes = append(routes, h.agentConnectionRoutes()...)
-	routes = append(routes, h.egressAllowlistRoutes()...)
+	groups := [][]Route{
+		h.coreRoutes(),
+		h.backupRoutes(),
+		h.checkRoutes(),
+		h.workerRoutes(),
+		h.restoreRoutes(),
+		h.maintenanceRoutes(),
+		h.auditChainRoutes(),
+		h.deletedUnitRoutes(),
+		h.namespaceOverrideRoutes(),
+		h.gateConfigRoutes(),
+		h.principalRoutes(),
+		h.breakGlassRoutes(),
+		h.namespacePrincipalRoutes(),
+		h.groupRoutes(),
+		h.roleRoutes(),
+		h.grantRoutes(),
+		h.reviewRoutes(),
+		h.tokenRoutes(),
+		h.ownTokenRoutes(),
+		h.tokenPolicyRoutes(),
+		slices.Concat(h.sessionPolicyRoutes(), h.sessionKeyRoutes()),
+		h.localUserRoutes(),
+		h.passkeyRoutes(),
+		h.enrollmentCodeRoutes(),
+		h.totpFactorRoutes(),
+		h.firstAdministratorRoutes(),
+		h.passkeySignInRoutes(),
+		h.auditSinkRoutes(),
+		h.checkpointRoutes(),
+		slices.Concat(h.instanceRoutes(), h.agreementRoutes()),
+		h.storeCheckRoutes(),
+		h.signInRoutes(),
+		slices.Concat(h.directorySignInRoutes(), h.secondFactorRoutes()),
+		h.devSignInRoutes(),
+		h.capabilitiesRoutes(),
+		h.openAPIRoutes(),
+		h.signInProviderRoutes(),
+		h.preferencesRoutes(),
+		h.settingsRoutes(),
+		h.ipAllowlistViewRoutes(),
+		h.gitHostRoutes(),
+		h.gitHostLinkRoutes(),
+		h.proxyRuleRoutes(),
+		h.agentSecretRoutes(),
+		h.agentConnectionRoutes(),
+		h.egressAllowlistRoutes(),
+	}
 
-	return routes
+	return slices.Concat(groups...)
 }
 
 // auditSinkRoutes returns the audit sink rows of the route table: the list

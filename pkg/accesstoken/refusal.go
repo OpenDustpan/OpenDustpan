@@ -30,6 +30,12 @@ const (
 	ReasonPrincipalDisabled Reason = "principal disabled"
 	// ReasonPrincipalDeleted is a token whose principal was deleted.
 	ReasonPrincipalDeleted Reason = "principal deleted"
+	// ReasonExternalOwner is a token of an external service principal: the server
+	// cannot check its account in the source.
+	ReasonExternalOwner Reason = "external service principal"
+	// ReasonOwnerMisfit is a personal token whose principal is not a person, or
+	// another token whose principal is a person.
+	ReasonOwnerMisfit Reason = "owner does not fit the token"
 	// ReasonNamespaceService is a token of the namespace service principal.
 	ReasonNamespaceService Reason = "namespace service principal"
 	// ReasonHousekeeping is a token of a housekeeping principal.
@@ -56,6 +62,8 @@ func Reasons() []Reason {
 		ReasonDisabled,
 		ReasonPrincipalDisabled,
 		ReasonPrincipalDeleted,
+		ReasonExternalOwner,
+		ReasonOwnerMisfit,
 		ReasonNamespaceService,
 		ReasonHousekeeping,
 		ReasonBreakGlass,

@@ -445,7 +445,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 			},
 		},
 		SecondFactor: nil,
-		MFA:          nil, Directories: nil,
+		MFA:          nil, Directories: nil, EnrollmentCodes: nil, TOTPEnrollment: nil,
 	}
 
 	settings := lockoutSettings(t, st, signIn, opts.lockout)
@@ -1794,7 +1794,7 @@ func TestSignInProviderDown(t *testing.T) {
 				},
 			},
 			SecondFactor: nil,
-			MFA:          nil, Directories: nil,
+			MFA:          nil, Directories: nil, EnrollmentCodes: nil, TOTPEnrollment: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,

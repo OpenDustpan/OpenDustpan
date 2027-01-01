@@ -113,7 +113,7 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 		return stores{
 			records:    s.Idempotency(idempotencytest.TestWrapper(t, 1)),
 			namespaces: s, operations: s.DurableOperations(), jobs: s.Jobs(), jobtokens: s.JobTokens(), units: s,
-			runners: s.Runners(), audit: s, ageCancel: nil, expireClaim: nil,
+			runners: s.Runners(), audit: s, ageCancel: nil, expireClaim: nil, classify: nil,
 		}
 	}
 

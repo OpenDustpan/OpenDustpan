@@ -2,10 +2,21 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 )
+
+// ValidateRenewal returns ErrInvalid unless the session names a session and a
+// principal and generation is not zero.
+func (s Session) ValidateRenewal(generation uint64) error {
+	if s.ID == "" || s.PrincipalID == "" || generation == 0 {
+		return fmt.Errorf("%w: a renewal needs a session, a principal and a generation", ErrInvalid)
+	}
+
+	return nil
+}
 
 // Store is the persistence port for sessions. Sessions
 // belong to the installation, so no write carries a namespace fence.
@@ -54,4 +65,15 @@ type Store interface {
 	// ErrInvalid for a reason that ValidEndReason refuses, ErrNotFound when
 	// no such session exists, and ErrEnded when it ended.
 	EndSession(ctx context.Context, id string, reason EndReason, e audit.Entry) error
+	// RenewSession gives the session s.ID of the principal s.PrincipalID the
+	// secret with the digest d and the generation, and appends e, in one
+	// transaction. The old secret stops at once. The ID, the start, the
+	// sign-in time, the last use and the provider stay, so the session keeps
+	// its deadlines. It returns ErrInvalid for a zero generation or an empty
+	// ID, ErrNotFound when the principal has no such session, ErrEnded when it
+	// ended, ErrPrincipalNotFound and ErrPrincipalDisabled as CreateSession
+	// does, ErrGenerationChanged when generation is not the stored one of the
+	// principal or not higher than the one of the session, and ErrAlreadyExists
+	// when a session has the digest.
+	RenewSession(ctx context.Context, s Session, generation uint64, d Digest, e audit.Entry) error
 }

@@ -108,6 +108,7 @@ func newSpyHarness(
 
 	h := jobtest.NewRecorderHarness(t, jobtest.RecorderParts{
 		Harness: jobtest.Harness{
+			Classes: nil, Classify: nil, Tokens: nil,
 			Claims:     nil,
 			Jobs:       db,
 			Durable:    db.durable,
@@ -403,6 +404,7 @@ func TestRecorderAppendLogRoundTrips(t *testing.T) {
 
 	h := jobtest.NewRecorderHarness(t, jobtest.RecorderParts{
 		Harness: jobtest.Harness{
+			Classes: nil, Classify: nil, Tokens: nil,
 			Claims: nil,
 			Jobs:   &countingJobs{Store: db, reads: reads}, Durable: db.durable, Freezes: db,
 			Claimer: job.NewClaimer(db, db.durable, db, jobtest.NoGates{}), Namespaces: db, Domain: db,

@@ -548,6 +548,8 @@ An entry never holds the value, its digest or a part of it.
 | `disabled` | The inactivity sweep disabled the token. |
 | `principal disabled` | The principal of the token is disabled. |
 | `principal deleted` | The principal of the token was deleted. |
+| `external service principal` | The token belongs to an external service principal, which can have no access token. |
+| `owner does not fit the token` | A personal token whose principal is not a person, or another token whose principal is a person. |
 | `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
 | `housekeeping principal` | The token belongs to a housekeeping principal, which acts only in the server. No token can act as it. |
 | `break-glass account` | The token belongs to a break-glass account, which acts only through its console session. |
