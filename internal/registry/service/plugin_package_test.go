@@ -945,6 +945,12 @@ func (s otherAddressStore) List(ctx context.Context, addr registry.Address) ([]r
 // answer releases at another address.
 func serviceOverOtherAddresses(t *testing.T, e packageEnv) *service.Service {
 	t.Helper()
+	return packageServiceWith(t, e, func(cfg *service.Config) { cfg.Store = otherAddressStore{e.store} })
+}
+
+// packageServiceWith changes the ports of the service over the records of e.
+func packageServiceWith(t *testing.T, e packageEnv, change func(*service.Config)) *service.Service {
+	t.Helper()
 
 	dir, err := blobfs.Open(t.TempDir())
 	if err != nil {
@@ -960,8 +966,9 @@ func serviceOverOtherAddresses(t *testing.T, e packageEnv) *service.Service {
 
 	cfg := configAudit(e.store, dir, e.ns, fixtureNow(),
 		auditSinks{aud: e.aud, logger: slog.New(slog.DiscardHandler), onFail: func() {}})
-	cfg.Store, cfg.PluginURLs = otherAddressStore{e.store}, signer
+	cfg.PluginURLs = signer
 	cfg.Principals = e.people
+	change(&cfg)
 
 	svc, err := service.New(cfg)
 	if err != nil {

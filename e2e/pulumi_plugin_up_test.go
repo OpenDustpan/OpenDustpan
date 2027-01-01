@@ -3,8 +3,10 @@
 package e2e_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -69,8 +71,6 @@ func runPluginBeforeUp(t *testing.T, cli e2e.Install) {
 	noDownload := func(name string) error {
 		entries := stepEntries(env, name)
 		for i := range entries {
-			t.Logf("%s: %s %s = %d", name, entries[i].Method, entries[i].Path, entries[i].Status)
-
 			if strings.HasPrefix(entries[i].Path, "/api/dustpan/v1/plugin-downloads/") {
 				return fmt.Errorf("%w: pulumi up downloaded the plugin", errUnexpected)
 			}
@@ -82,7 +82,19 @@ func runPluginBeforeUp(t *testing.T, cli e2e.Install) {
 	const fresh = "pulumi up with no installed plugin"
 
 	env.Step(ctx, t, failStep(fresh, func(r e2e.Result) error {
-		t.Logf("%s: %s %s", fresh, r.Stdout, r.Stderr)
+		if err := outputContains(pluginName)(r); err != nil {
+			return err
+		}
+
+		dir := filepath.Join(env.Home(), ".pulumi", "plugins", "resource-"+pluginName+"-v1.0.0")
+		_, err := os.Lstat(dir)
+		if err == nil {
+			return fmt.Errorf("%w: the first up installed the private plugin", errUnexpected)
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("check the private plugin directory: %w", err)
+		}
 
 		return noDownload(fresh)
 	}, "up", "--yes", "--skip-preview", "--stack", stack))
@@ -93,8 +105,6 @@ func runPluginBeforeUp(t *testing.T, cli e2e.Install) {
 	const installed = "pulumi up after the plugin install"
 
 	env.Step(ctx, t, failStep(installed, func(r e2e.Result) error {
-		t.Logf("%s: %s %s", installed, r.Stdout, r.Stderr)
-
 		resource := filepath.Join(
 			"resource-"+pluginName+"-v1.0.0", "pulumi-resource-"+pluginName,
 		)

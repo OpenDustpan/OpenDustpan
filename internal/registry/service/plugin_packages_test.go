@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
 
@@ -272,5 +273,140 @@ func TestListPluginPackages_AnotherAddress(t *testing.T) {
 
 	if page, err := e.list(t, "", 1); err != nil || len(page.Packages) != 0 || len(e.aud.entries) != 0 {
 		t.Fatalf("list = %+v, %v; want no package and no issue", page, err)
+	}
+}
+
+func TestListPluginPackages_JobToken(t *testing.T) {
+	t.Parallel()
+
+	for name, mark := range map[string]func(*identity.Principal){
+		"job ID":     func(p *identity.Principal) { p.JobID = "job-1" },
+		"credential": func(p *identity.Principal) { p.Credential = identity.CredentialJobToken },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newListEnv(t, testAuthz{deny: nil}, map[namespace.Name]map[string]registry.State{"acme": published()})
+			caller := callerOf("alice")
+			mark(&caller.Principal)
+			page, err := e.svc.ListPluginPackages(
+				t.Context(),
+				caller,
+				service.PluginPackageList{Name: "payments", After: "", Limit: 1},
+			)
+			if err != nil || len(page.Packages) != 0 || page.Next != "" {
+				t.Fatalf("job token got %d packages and error %v", len(page.Packages), err)
+			}
+
+			denied := e.aud.serverEntries()
+			if len(e.aud.entries) != 0 || len(denied) != 1 || denied[0].Outcome != audit.OutcomeDenied ||
+				denied[0].Subject != "alice" {
+				t.Fatal("want one denial for alice and no issued URL")
+			}
+		})
+	}
+}
+
+// disappearingIssuer removes the principal after the initial check and the first issue.
+type disappearingIssuer struct {
+	principalStub
+
+	reads int
+}
+
+func (s *disappearingIssuer) GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) {
+	s.reads++
+	if s.reads == 3 {
+		clear(s.principalStub)
+	}
+
+	return s.principalStub.GetPrincipalBySubject(ctx, subject)
+}
+
+func TestListPluginPackages_PrincipalGoneDuringIssue(t *testing.T) {
+	t.Parallel()
+
+	e := newListEnv(
+		t,
+		testAuthz{deny: nil},
+		map[namespace.Name]map[string]registry.State{"acme": published(), "beta": published()},
+	)
+	e.svc = packageServiceWith(
+		t,
+		e,
+		func(cfg *service.Config) { cfg.Principals = &disappearingIssuer{principalStub: e.people, reads: 0} },
+	)
+
+	page, err := e.list(t, "", 2)
+	if err != nil || len(page.Packages) != 0 || page.Next != "" {
+		t.Fatalf("got %d packages and error %v, want an empty page", len(page.Packages), err)
+	}
+
+	entries := e.aud.entries
+	if len(entries) != 2 || entries[0].Outcome != audit.OutcomeSuccess || entries[1].Outcome != audit.OutcomeDenied ||
+		changeOf(&entries[0], "registry.urlIssuance") == "" {
+		t.Fatal("want a record of the first URL and a denial of the second")
+	}
+}
+
+type failedListRead struct {
+	*memStore
+
+	scan bool
+}
+
+func (f failedListRead) PluginNamespaces(
+	ctx context.Context,
+	name string,
+	after namespace.Name,
+	limit int,
+) ([]namespace.Name, error) {
+	if f.scan {
+		return nil, errStoreHost
+	}
+
+	return f.memStore.PluginNamespaces(ctx, name, after, limit)
+}
+
+func (f failedListRead) List(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+	if addr.Namespace == "beta" {
+		return nil, errStoreHost
+	}
+
+	return f.memStore.List(ctx, addr)
+}
+
+func TestListPluginPackages_StoreFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, port := range []string{"scan", "namespace", "release"} {
+		t.Run(port, func(t *testing.T) {
+			t.Parallel()
+
+			e := newListEnv(
+				t,
+				testAuthz{deny: nil},
+				map[namespace.Name]map[string]registry.State{"acme": published(), "beta": published()},
+			)
+			e.svc = packageServiceWith(t, e, func(cfg *service.Config) {
+				if port == "namespace" {
+					cfg.Namespaces = failingNamespaces{err: errStoreHost}
+				} else {
+					cfg.Store = failedListRead{memStore: e.store, scan: port == "scan"}
+				}
+			})
+			page, err := e.list(t, "", 2)
+			if err == nil || errors.Is(err, errStoreHost) || strings.Contains(err.Error(), "pg-7") ||
+				len(page.Packages) != 0 ||
+				page.Next != "" {
+				t.Fatalf("got %d packages and error %v, want no package and a fixed error", len(page.Packages), err)
+			}
+
+			entries := e.aud.serverEntries()
+			if len(e.aud.entries) != 0 || len(entries) != 1 || entries[0].Outcome != audit.OutcomeFailure ||
+				entries[0].Reason != "store-read-failed" {
+				t.Fatal("want one failed store read and no issued URL")
+			}
+		})
 	}
 }

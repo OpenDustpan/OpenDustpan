@@ -415,6 +415,8 @@ func (r registryStore) PluginNamespaces(
 		return nil, err
 	}
 
+	// Defense in depth: bound the conversion to int32 here, without
+	// relying on the page check above.
 	if limit < 1 || limit > registry.MaxAddressPage {
 		return nil, registry.ErrInvalid
 	}

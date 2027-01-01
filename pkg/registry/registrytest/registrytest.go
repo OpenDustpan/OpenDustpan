@@ -1544,6 +1544,8 @@ func testPluginNamespaces(t *testing.T, h Harness) {
 
 	fa, fb, fc := homed(t, h, acme), homed(t, h, beta), homed(t, h, "gamma")
 
+	checkWithdrawnPluginNames(t, h)
+
 	mustPublish(t, h, in(beta, addressModule, v100), fb)
 	mustPublish(t, h, in(acme, addressModule, v100), fa)
 	mustPublish(t, h, in(acme, addressModule, "1.1.0"), fa)
@@ -1577,6 +1579,38 @@ func testPluginNamespaces(t *testing.T, h Harness) {
 				err,
 				tc.want,
 			)
+		}
+	}
+}
+
+// checkWithdrawnPluginNames checks that a page includes names with only a
+// withdrawn release and compares punctuation and digits by byte.
+func checkWithdrawnPluginNames(t *testing.T, h Harness) {
+	t.Helper()
+
+	const (
+		name                 = "withdrawn"
+		dash  namespace.Name = "team-a"
+		digit namespace.Name = "team0"
+	)
+
+	for ns, state := range map[namespace.Name]registry.State{digit: registry.Revoked, dash: registry.Retracted} {
+		f := homed(t, h, ns)
+		r := plugin(name, v100)
+		r.Address.Namespace = ns
+		mustPublish(t, h, r, f)
+		e := entry(ns)
+		e.Action, e.Reason = "registry:manage", "the plugin cannot start"
+		move := registry.Move{Address: r.Address, Version: r.Version, Target: state}
+		if err := h.Store.Move(t.Context(), move, f, e); err != nil {
+			t.Fatalf("move %s to %s: %v", ns, state, err)
+		}
+	}
+
+	for after, want := range map[namespace.Name]namespace.Name{"": dash, dash: digit} {
+		got, err := h.Store.PluginNamespaces(t.Context(), name, after, 1)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Errorf("namespaces after %q = %v, %v; want %q", after, got, err, want)
 		}
 	}
 }

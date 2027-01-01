@@ -123,8 +123,16 @@ func (s *Service) ListPluginPackages(ctx context.Context, c *Caller, req PluginP
 		page.Next = found[req.Limit-1].rec.Name
 	}
 
+	// Each signed URL needs its own record, even when a later issue fails
+	// and the caller receives no page. The record identifies the signed URL.
 	for i := range found {
 		pkg, err := s.issuePluginURL(ctx, c, found[i].rec, found[i].rel)
+		if errors.Is(err, errPrincipalMoved) {
+			// The principal disappeared after the first check. Give the same
+			// empty page as at that check. The issue recorded the denial.
+			return none, nil
+		}
+
 		if err != nil {
 			return none, err
 		}
