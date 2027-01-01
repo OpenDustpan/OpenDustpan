@@ -293,6 +293,10 @@ type Store interface {
 	// ErrNotFound for a file set with no record, for one whose tar file is not
 	// stored yet, and for a unit of another namespace.
 	Get(ctx context.Context, ref Ref) (Record, error)
+	// NextUnredacted returns the next committed, unredacted record of u in
+	// item order, or false at the end. Use an empty after for the first
+	// record. An invalid unit or item returns ErrInvalid.
+	NextUnredacted(ctx context.Context, u history.Unit, after string) (Record, bool, error)
 	// RedactItem redacts the file set of r.Item in one transaction, with the
 	// rules and the errors of history.Redactor: it marks the record, shreds the
 	// item key, stores the redaction and writes the audit entry e. The rule of
