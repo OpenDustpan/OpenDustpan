@@ -115,6 +115,7 @@ A row holds these fields:
 | `memberCount` | The number of members of a group. Shown on a snapshot. |
 | `lastAccessTracked`, `lastAccessAtMs` | For a principal row, the last time the principal used a token or a session. Omitted when there is no use. |
 | `via` | For a member row, the group, the member and the period of the membership. |
+| `selfGranted` | `true` when the holder of the row made the grant. On a member row, the holder is the member. A row of a group with no `via` names no member, so it is `false`. |
 | `canGrantAccess` | Whether the caller can give this access to another principal. |
 
 With `access.installationGrantsReachNamespaces` set to `false`, a grant on the

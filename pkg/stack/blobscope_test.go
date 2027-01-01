@@ -135,6 +135,7 @@ func putForeignCheckpoint(t *testing.T, f updatesFixture, s stack.Started, key s
 	t.Helper()
 
 	row := stack.Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt:       f.clock.Now(),
 		Features:      nil,
@@ -147,8 +148,8 @@ func putForeignCheckpoint(t *testing.T, f updatesFixture, s stack.Started, key s
 		Digest:        sha256.Sum256([]byte("body")),
 		Invalid:       false,
 		BlobKey:       blob.Key(key),
-		BlobSize:      1,
-		BlobMD5:       [16]byte{},
+		BlobSize:      1, Size: 0,
+		BlobMD5: [16]byte{},
 
 		AttemptStartedAt: f.clock.Now(), Origin: identity.StateOrigin{Job: "", Commit: ""},
 	}

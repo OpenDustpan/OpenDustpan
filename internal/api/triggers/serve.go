@@ -702,7 +702,7 @@ func (h *Handler) toResponse(
 	}
 
 	if (got.Kind == trigger.KindFollows || got.Kind == trigger.KindSchedule) &&
-		got.RunAsID != "" && h.manager.MayBind(r.Context(), p, got.RunAsID) {
+		got.RunAsID != "" && h.manager.ShowsBinding(r.Context(), p, got.RunAsID) {
 		out.RunAsID = got.RunAsID
 	}
 
@@ -760,7 +760,7 @@ func (h *Handler) readBeforeSave(ctx context.Context, in *trigger.SaveInput, t *
 func (h *Handler) sourceResponse(r *http.Request, p identity.Principal, source graph.Unit) (*unitResponse, bool) {
 	out := &unitResponse{ID: source.ID, Tool: toolLabel(source.Tool), Name: ""}
 
-	ok, err := h.manager.CanRead(r.Context(), p, source)
+	ok, err := h.manager.ShowsUnit(r.Context(), p, source)
 	if err != nil {
 		faultlog.LogFault(r.Context(), h.logger, "cannot check the read of the source of a trigger",
 			faultlog.Cause(err), "trigger.source-read")

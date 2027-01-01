@@ -164,7 +164,8 @@ const (
 // for any other grant. ObjectState is "live", "deleted" (a unit that a
 // restore can bring back) or "purged". CanGrantAccess is true when the role
 // can change who has access to an object (a grant, a custom role, a group
-// membership), so its holder can give itself access. RevokedAtMs is
+// membership), so its holder can give itself access. SelfGranted is true when
+// the holder of the row, or the member in Via, made the grant. RevokedAtMs is
 // null for a current grant. Via is set on a row that a principal filter or
 // expand=members reads through a group. EffectiveFromMs and
 // EffectiveUntilMs are the time that the row gave access (null while it
@@ -200,6 +201,7 @@ type reviewRowResponse struct {
 	GrantedBy         string             `json:"grantedBy"`
 	RevokedBy         string             `json:"revokedBy"`
 	CanGrantAccess    bool               `json:"canGrantAccess"`
+	SelfGranted       bool               `json:"selfGranted"`
 }
 
 // reviewViaResponse is the membership of a principal in the group of a
@@ -262,7 +264,8 @@ type grantedByResponse struct {
 // an action. All is true, with no objects, when a grant on the
 // installation covers every object. Excluded then names the namespaces
 // whose objects all does not cover, such as a namespace whose IP allowlist
-// refuses the client address; its list is empty otherwise. An object of a
+// refuses the client address; its list is empty otherwise. It does not name a
+// namespace whose read an access limit forbids. An object of a
 // containing kind covers each object of the type inside it.
 type accessObjectsResponse struct {
 	Type          string                 `json:"type"`
@@ -656,6 +659,7 @@ func reviewRowOf(e access.ReviewEntry) (reviewRowResponse, error) {
 		Source: source, Rule: rule,
 		Role: row.Grant.Role, Object: row.Grant.Object.String(), ObjectState: e.ObjectState, InheritedFrom: "",
 		GrantedBy: row.Grant.CreatedBy, RevokedBy: row.RevokedBy, CanGrantAccess: e.CanGrantAccess,
+		SelfGranted: row.SelfGranted(),
 	}
 
 	if e.Holder == "" {
@@ -902,7 +906,8 @@ func grantableActions() []identity.Action {
 // callerAccessByType answers one page of the objects of kind where p can
 // do the action of the query, as lister, the authorizer of the routes, lists
 // them: a namespace whose IP allowlist refuses the client address is not in
-// the page, and an answer with all=true names it in excludedNamespaces.
+// the page, and an answer with all=true names it in excluded.namespaces. A namespace
+// whose read an access limit forbids is in neither.
 func callerAccessByType(
 	r *http.Request, svc *access.Service, lister identity.Authorizer, p identity.Principal, kind access.ObjectKind,
 ) (principalResult, error) {

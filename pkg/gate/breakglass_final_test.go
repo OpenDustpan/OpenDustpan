@@ -142,10 +142,21 @@ func TestNewServiceNeedsAnAuthorizerForPasses(t *testing.T) {
 	t.Parallel()
 
 	_, err := gate.NewService(gate.ServiceConfig{
-		Store: newBGEnv(t).swEnv.store, Engine: swEngine{Engine: nil, fail: nil, failCheck: nil}, Producers: nil,
-		Units: idUnits{id: ""}, Subjects: swSubjects{}, Fences: swFences{nss: nil}, KindReader: fixedKind("production"),
-		IsDev: func(string) bool { return false }, BreakGlass: newBGPasses(), Authorizer: nil, Now: nil,
-		Log: slog.New(slog.DiscardHandler),
+		Store:     newBGEnv(t).swEnv.store,
+		Engine:    swEngine{Engine: nil, fail: nil, failCheck: nil},
+		Producers: nil,
+		Units: idUnits{
+			id: "",
+		},
+		Subjects:   swSubjects{},
+		Fences:     swFences{nss: nil},
+		Namespaces: noNamespaces,
+		KindReader: fixedKind("production"),
+		IsDev:      func(string) bool { return false },
+		BreakGlass: newBGPasses(),
+		Authorizer: nil,
+		Now:        nil,
+		Log:        slog.New(slog.DiscardHandler),
 	})
 	if !errors.Is(err, gate.ErrInvalid) {
 		t.Errorf("NewService(a pass store and no authorizer) = %v, want gate.ErrInvalid", err)

@@ -309,9 +309,10 @@ func FromCheckpointRow(row CheckpointRow, ref stack.Ref) (stack.Checkpoint, erro
 		Invalid:       row.Invalid,
 		BlobKey:       key,
 		BlobSize:      row.BlobSize,
+		Size:          row.Size,
 		BlobMD5:       sum,
 		// The row does not keep the start of the write attempt.
-		AttemptStartedAt: time.Time{}, Origin: identity.StateOrigin{Job: "", Commit: ""},
+		AttemptStartedAt: time.Time{}, Origin: identity.StateOrigin{Job: "", Commit: ""}, Expect: nil,
 	}, nil
 }
 

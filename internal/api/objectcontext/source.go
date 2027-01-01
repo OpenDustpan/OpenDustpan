@@ -127,7 +127,14 @@ func (s *requestSource) Layers(ctx context.Context, chain []objectcontext.Ref) (
 			return nil, err
 		}
 
-		if out[i], err = s.allowed(ctx, objectcontext.ReadAction(ref.Kind), obj); err != nil {
+		// The caller asked for the object itself, so a "no" is a refusal. A parent
+		// layer only adds to the document.
+		may := s.probe
+		if ref == s.t.ref {
+			may = s.h.authz.Authorize
+		}
+
+		if out[i], err = s.allowed(ctx, may, objectcontext.ReadAction(ref.Kind), obj); err != nil {
 			return nil, err
 		}
 	}
@@ -142,13 +149,25 @@ func (s *requestSource) Holds(ctx context.Context, action identity.Action, objec
 		return false, err
 	}
 
-	return s.allowed(ctx, action, obj)
+	// The section is part of what the caller asked for, so a "no" is a refusal.
+	return s.allowed(ctx, s.h.authz.Authorize, action, obj)
 }
+
+// ask is a question to the authorizer.
+type ask func(context.Context, identity.Principal, identity.Action, identity.Object) error
 
 // Readable implements objectcontext.Access. The read document of this API
 // has no section that names other units, so it never calls this method.
 func (*requestSource) Readable(context.Context, []graph.Unit) (map[graph.Unit]bool, error) {
 	return nil, errNoReaderList
+}
+
+// probe asks the authorizer a question that refuses nothing, so a "no" gets no
+// record.
+func (s *requestSource) probe(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	return identity.Probe(ctx, s.h.authz, p, action, obj)
 }
 
 // objectFor returns the authorization object of a layer of the chain of the
@@ -172,9 +191,11 @@ func (s *requestSource) objectFor(ref objectcontext.Ref) (identity.Object, error
 	}
 }
 
-// allowed reports whether the caller holds action on object.
-func (s *requestSource) allowed(ctx context.Context, action identity.Action, object identity.Object) (bool, error) {
-	err := s.h.authz.Authorize(ctx, s.p, action, object)
+// allowed reports whether the caller holds action on object, with the question may.
+func (s *requestSource) allowed(
+	ctx context.Context, may ask, action identity.Action, object identity.Object,
+) (bool, error) {
+	err := may(ctx, s.p, action, object)
 
 	switch {
 	case err == nil:

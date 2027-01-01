@@ -185,7 +185,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	},
 	// The cache wraps the blob store that the purge of deleted objects also uses.
 	"blobCacheBytes":          {"wrapBlobCache": "all"},
-	"maxCheckpointBytes":      {"journalWriter": "api", "newUpdateService": "api"},
+	"maxCheckpointBytes":      {"journalWriter": "api", "newUpdateService": "api", "settingDeclarations": "api"},
 	"checkpointDeltaCutoff":   {"newPulumiHandler": "api"},
 	"disablePulumiJournaling": {"newPulumiHandler": "api"},
 	"maxSecretBatchBytes":     {"newServices": "api"},

@@ -44,8 +44,14 @@ func grantRole(t *testing.T, st *sqlite.Store, name, role string, obj identity.O
 	fence, entry := storetest.GrantWrite(t, st, obj, at, "grant:test")
 
 	err := st.CreateGrant(t.Context(), access.Grant{
-		ExpiresAt: nil, CreatedAt: at, Condition: nil, Object: obj, ID: "grt-more-" + name, Role: role,
-		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-" + name},
+		ExpiresAt: nil,
+		CreatedAt: at,
+		Condition: nil,
+		Object:    obj,
+		ID:        strings.TrimSuffix("grt-more-"+name+"-"+obj.Namespace().String(), "-"),
+		Role:      role,
+		CreatedBy: "admin",
+		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: "prn-" + name},
 	}, fence, entry, nil)
 	if err != nil {
 		t.Fatalf("grant %s to %s: %v", role, name, err)

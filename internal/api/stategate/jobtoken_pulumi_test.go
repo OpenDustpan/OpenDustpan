@@ -90,6 +90,11 @@ func (f namespaceFences) Fence(ctx context.Context, ns namespace.Name) (namespac
 	return n.Fence(), nil
 }
 
+// NamespaceNames returns the name of each namespace.
+func (namespaceFences) NamespaceNames(context.Context) ([]namespace.Name, error) {
+	return []namespace.Name{"acme"}, nil
+}
+
 // kindStub is a production installation.
 type kindStub struct{}
 
@@ -142,6 +147,7 @@ func newJobGate(t *testing.T, subjects gate.SubjectSource) *gate.Service {
 		Units:      unitStub{},
 		Subjects:   subjects,
 		Fences:     namespaceFences{nss: nss},
+		Namespaces: namespaceFences{nss: nss}.NamespaceNames,
 		KindReader: kindStub{},
 		IsDev:      func(string) bool { return false },
 		BreakGlass: nil,

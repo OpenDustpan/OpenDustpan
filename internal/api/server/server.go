@@ -787,7 +787,7 @@ func keepDenied(err error) (problem.Problem, bool) {
 		// when a grant of a move target gives more than the caller holds. The
 		// check of a member add wraps it too, and its text names the disabled
 		// principals that count.
-		return keptForbidden(err, access.RefusalText(err)), true
+		return keptForbidden(err, withBreakGlassHint(access.RefusalText(err), err)), true
 	case errors.Is(err, access.ErrProtectionUnreadable):
 		// The refusal wraps the failed read, which may hold driver detail. The
 		// text is the text of the sentinel.
@@ -796,7 +796,7 @@ func keepDenied(err error) (problem.Problem, bool) {
 		// The token service wraps this refusal in identity.ErrDenied. Its text
 		// names the principal and the actions of the principal that the caller
 		// does not hold. The refusal never holds a cause.
-		return keptForbidden(err, err.Error()), true
+		return keptForbidden(err, withBreakGlassHint(err.Error(), err)), true
 	case errors.Is(err, errSignInRefused):
 		// The reason names no code, token or state: the sign-in handler adds it
 		// on purpose, as a signInRefusalError.
@@ -809,6 +809,16 @@ func keepDenied(err error) (problem.Problem, bool) {
 	default:
 		return problem.Internal(), false
 	}
+}
+
+// withBreakGlassHint returns text with the hint of err, which names the grant
+// to revoke first. It returns text as it is when err has no hint.
+func withBreakGlassHint(text string, err error) string {
+	if hint := access.BreakGlassHint(err); hint != "" {
+		return text + ": " + hint
+	}
+
+	return text
 }
 
 // keptForbidden returns the 403 of a kept class with text.

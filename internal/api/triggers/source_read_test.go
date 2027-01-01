@@ -31,7 +31,8 @@ func TestSourceNameNeedsRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := newRig(t, newAuthorizer(tc.holds...))
+			auth := newAuthorizer(tc.holds...)
+			r := newRig(t, auth)
 			r.store.plant(trigger.Trigger{
 				ID: "trg-follows", Unit: unitNet(), Kind: trigger.KindFollows,
 				Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: graphUnit("pulumi", appID),
@@ -42,6 +43,10 @@ func TestSourceNameNeedsRead(t *testing.T) {
 				src := readSource(t, r, path)
 				if src == nil || src.ID != appID || src.Tool != "Pulumi" || src.Name != tc.wantName {
 					t.Errorf("GET %s: source = %+v, want ID %s, tool Pulumi, name %q", path, src, appID, tc.wantName)
+				}
+
+				if len(auth.refused) != 0 {
+					t.Errorf("GET %s: refusals = %q, want none for a hidden name", path, auth.refused)
 				}
 			}
 		})

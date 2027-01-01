@@ -124,6 +124,7 @@ func TestUpdateStartMeetsAManualLock(t *testing.T) {
 
 			lock := heldCollectionLock()
 			f := newUpdateFixtureWithAuthenticator(t, allowAll(), tokenAuthenticator{}, fixtureOptions{
+				gate: nil,
 				manual: manualLockHolder{
 					lock: lock,
 				},

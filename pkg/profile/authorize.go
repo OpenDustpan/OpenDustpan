@@ -91,11 +91,41 @@ func (s *Service) sessionRoot(
 
 // requireOn checks action on obj.
 func (s *Service) requireOn(ctx context.Context, a *Actor, obj identity.Object, action identity.Action) error {
-	if err := s.authz.Authorize(ctx, a.Principal, action, obj); err != nil {
+	return authorizeOn(ctx, s.authz, a, obj, action)
+}
+
+// authorizeOn asks authz for action on obj.
+func authorizeOn(
+	ctx context.Context, authz identity.Authorizer, a *Actor, obj identity.Object, action identity.Action,
+) error {
+	if err := authz.Authorize(ctx, a.Principal, action, obj); err != nil {
 		return fmt.Errorf("authorize %s: %w", action, err)
 	}
 
 	return nil
+}
+
+// quiet is an authorizer whose "no" gets no record. It is only for a question
+// that refuses nothing.
+type quiet struct {
+	identity.Authorizer
+}
+
+// Authorize implements identity.Authorizer with a probe.
+func (q quiet) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	return identity.Probe(ctx, q.Authorizer, p, action, obj)
+}
+
+// requireOpen checks profile:open on the profile id of ns.
+func (s *Service) requireOpen(ctx context.Context, a *Actor, ns namespace.Name, id ID) error {
+	obj, err := ObjectOf(ns, id)
+	if err != nil {
+		return err
+	}
+
+	return s.requireOn(ctx, a, obj, identity.ActionProfileOpen)
 }
 
 // requireProfile checks action on the profile id of ns.
@@ -118,9 +148,16 @@ func (s *Service) requireProfile(
 // the handler runs. This check stays at the point of use so that a new
 // caller of the service cannot skip it, and it does not rely on the route.
 func (s *Service) findAuthorized(ctx context.Context, a *Actor, t Target, action identity.Action) (Profile, error) {
+	return s.findBy(ctx, s.authz, a, t, action)
+}
+
+// findBy is findAuthorized with the authorizer that it asks.
+func (s *Service) findBy(
+	ctx context.Context, authz identity.Authorizer, a *Actor, t Target, action identity.Action,
+) (Profile, error) {
 	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
 	if errors.Is(err, ErrNotFound) {
-		if authErr := s.require(ctx, a, t.Namespace, action); authErr != nil {
+		if authErr := authorizeOn(ctx, authz, a, identity.NamespaceObject(t.Namespace), action); authErr != nil {
 			return Profile{}, authErr
 		}
 	}
@@ -129,7 +166,12 @@ func (s *Service) findAuthorized(ctx context.Context, a *Actor, t Target, action
 		return Profile{}, fmt.Errorf("get profile %s: %w", t.Ref, err)
 	}
 
-	if err := s.requireProfile(ctx, a, t.Namespace, p.ID, action); err != nil {
+	obj, err := ObjectOf(t.Namespace, p.ID)
+	if err != nil {
+		return Profile{}, err
+	}
+
+	if err := authorizeOn(ctx, authz, a, obj, action); err != nil {
 		return Profile{}, err
 	}
 

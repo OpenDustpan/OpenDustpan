@@ -193,13 +193,13 @@ func (s *Service) checkReach(ctx context.Context, actor, target string) error {
 		return fmt.Errorf("%w: read the reach of the person: %w", localuser.ErrOutsideReach, err)
 	}
 
-	covers, err := holder.Covers(ctx, person)
+	missing, err := holder.Missing(ctx, person)
 	if err != nil {
 		return fmt.Errorf("%w: compare the reaches: %w", localuser.ErrOutsideReach, err)
 	}
 
-	if !covers {
-		return localuser.ErrOutsideReach
+	if len(missing) > 0 {
+		return access.WithBreakGlassHint(ctx, localuser.ErrOutsideReach, holder, person, missing)
 	}
 
 	return nil

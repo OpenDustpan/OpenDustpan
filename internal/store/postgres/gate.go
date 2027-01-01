@@ -469,31 +469,31 @@ func (t *gateTx) UnitCollection(ctx context.Context, scope gate.Scope) (string, 
 	return key, true, nil
 }
 
-func (t *gateTx) InsertPass(ctx context.Context, ns namespace.Name, p gatestore.PassRow) error {
+func (t *gateTx) InsertPass(ctx context.Context, ns namespace.Name, p gatestore.PassRow) (bool, error) {
 	nsID, ok, err := t.namespaceID(ctx, ns)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if !ok || ns == audit.ServerScope {
-		return namespace.ErrNotFound
+		return false, namespace.ErrNotFound
 	}
 
-	err = t.q.InsertGateBreakGlassPass(ctx, db.InsertGateBreakGlassPassParams{
+	rows, err := t.q.InsertGateBreakGlassPass(ctx, db.InsertGateBreakGlassPassParams{
 		ID: p.ID, NamespaceID: nsID, Holder: p.Holder, UnitID: p.UnitID, OperationKind: p.Kind,
 		RecordID: p.Record, Reason: p.Reason, IssuedAtMs: p.IssuedAtMs,
 		ExpiresAtMs: p.IssuedAtMs + gate.BreakGlassPassWindow.Milliseconds(), FinalGates: p.FinalGates,
 		UnansweredGates: p.Unanswered,
 	})
 	if isUniqueViolation(err) {
-		return fmt.Errorf("%w: the break-glass pass ID %s is used", gate.ErrConflict, p.ID)
+		return false, fmt.Errorf("%w: the break-glass pass ID %s is used", gate.ErrConflict, p.ID)
 	}
 
 	if err != nil {
-		return fmt.Errorf("insert break-glass pass: %w", err)
+		return false, fmt.Errorf("insert break-glass pass: %w", err)
 	}
 
-	return nil
+	return rows == 1, nil
 }
 
 func (t *gateTx) UsePass(ctx context.Context, ns namespace.Name, u gatestore.PassUse) (gatestore.PassRow, bool, error) {

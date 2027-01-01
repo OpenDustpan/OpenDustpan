@@ -1,5 +1,7 @@
 package errcode
 
+import "slices"
+
 // The codes of the area. A code is never removed and never changes its
 // meaning.
 const (
@@ -38,6 +40,10 @@ const (
 	// GateNotInError means that no break-glass can pass the write of a decision record: no gate in error alone
 	// refused the write.
 	GateNotInError = "gate.not-in-error"
+	// GatePassIssued means that the refused write of a decision record already has a break-glass pass.
+	GatePassIssued = "gate.pass-issued"
+	// GateRecordTooOld means that a decision record is too old for a break-glass pass.
+	GateRecordTooOld = "gate.record-too-old"
 	// GateUnavailable means that the gates could not decide the request, so the server refuses it.
 	GateUnavailable = "gate.unavailable"
 	// GateObjectExists means that a request to only make a gate configuration object found one.
@@ -50,7 +56,7 @@ const (
 // gateSpecs are the codes of a request that a gate or an access limit
 // refuses.
 func gateSpecs() []Spec {
-	return append(append(accessLimitSpecs(), gateApproverSpecs()...), []Spec{
+	return slices.Concat(accessLimitSpecs(), breakGlassPassSpecs(), gateApproverSpecs(), []Spec{
 		{Code: GateDenied, Meaning: "a gate refused the request", Args: nil},
 		{
 			Code:    GateFinal,
@@ -79,12 +85,6 @@ func gateSpecs() []Spec {
 				"named group or a set of named groups",
 			Args: nil,
 		},
-		{
-			Code: GateNotInError,
-			Meaning: "no break-glass can pass the write of a decision record, because no gate in error alone " +
-				"refused it",
-			Args: nil,
-		},
 		{Code: GateNotFound, Meaning: "the gate configuration has no such object at the scope", Args: nil},
 		{Code: GateUnavailable, Meaning: "the gates could not decide the request, so the server refuses it", Args: nil},
 		{
@@ -97,7 +97,29 @@ func gateSpecs() []Spec {
 			Meaning: "the stored version of a gate configuration object is not the version of the request",
 			Args:    nil,
 		},
-	}...)
+	})
+}
+
+// breakGlassPassSpecs are the codes of a request for a break-glass pass.
+func breakGlassPassSpecs() []Spec {
+	return []Spec{
+		{
+			Code: GateNotInError,
+			Meaning: "no break-glass can pass the write of a decision record, because no gate in error alone " +
+				"refused it",
+			Args: nil,
+		},
+		{
+			Code:    GatePassIssued,
+			Meaning: "the refused write of a decision record already has a break-glass pass",
+			Args:    nil,
+		},
+		{
+			Code:    GateRecordTooOld,
+			Meaning: "a decision record is not of the last 24 hours, so it gives no break-glass pass",
+			Args:    nil,
+		},
+	}
 }
 
 // gateApproverSpecs are the codes of a gate whose approver list is not usable.
