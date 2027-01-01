@@ -3,11 +3,13 @@
 package e2e_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -241,4 +243,117 @@ func checkLoopMembers(t *testing.T, env *e2e.Env, pool string, want ...loopMembe
 			return nil
 		},
 	})
+}
+
+// TestRunnerProgramCancelDrainRetire keeps the same process after a cancel.
+// Drain must let its next plan finish and stop the process without a signal.
+func TestRunnerProgramCancelDrainRetire(t *testing.T) {
+	t.Parallel()
+
+	runnerCancelDrainRetire(t, programRunners(t, e2e.OpenTofu()))
+}
+
+// TestMachineRunnerCancelDrainRetire drives the production loop in process
+// with the launcher binary and OpenTofu.
+func TestMachineRunnerCancelDrainRetire(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" || !onMemoryVolume() {
+		t.Skip("the launcher needs Linux and " + memoryDir + " on tmpfs")
+	}
+
+	runnerCancelDrainRetire(t, machineRunners)
+}
+
+func runnerCancelDrainRetire(t *testing.T, kind realRunnerKind) {
+	t.Helper()
+
+	runs := tofuRuns()
+	stores, err := e2e.Databases()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), installLimit)
+	t.Cleanup(cancel)
+	cli, err := sharedFetcher(t).Install(ctx, runs.tool, runs.tool.Single())
+	if err != nil {
+		t.Fatalf("install OpenTofu: %v", err)
+	}
+
+	launcher := buildLauncherBinary(t)
+	for _, store := range stores {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+
+			env := e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store)
+			pool := realRunSetup(t, env)
+			runs.prepare(t, env)
+			held := newHeldFile(t, runs.held(t))
+			start := kind(t, env, &realRunnerParts{
+				cli: cli, launcher: launcher, code: realRunCode(t, runs, held.server.URL), pool: pool,
+			})
+			host := start("host-1", nil)
+			realRunCancels(t, env, runs, held, host)
+			held.drain()
+			drainAfterCancel(t, env, host, held, pool)
+		})
+	}
+}
+
+func drainAfterCancel(t *testing.T, env *e2e.Env, host realRunner, held *heldFile, pool string) {
+	t.Helper()
+
+	unit := tofuRuns().unit
+	id := realRunStart(t, env, unit, "")
+	held.waitForRequest(t, env, id)
+	checkDrainPlan(t, env, id, "running", host.ID())
+
+	base := "/api/dustpan/v1/namespaces/" + e2e.Namespace
+	members := base + "/runner-pools/" + pool
+	control := func(action string) {
+		t.Helper()
+		checkControlResponse(t, env, env.AdminToken(), controlRequest{
+			path: base + "/runners/" + host.ID() + "/" + action,
+			key:  "program-" + action, status: http.StatusNoContent, replay: false,
+		})
+	}
+	control("drain")
+	checkLoopMembers(t, env, members, loopMember{ID: host.ID(), Draining: true})
+	next := realRunStart(t, env, unit, "")
+	waitForDrainSignal(t, "a drain heartbeat with a claim", func() bool {
+		return activeDrainHeartbeat(env)
+	})
+	held.release()
+	realRunWait(t, env, id)
+	checkDrainPlan(t, env, id, "succeeded", host.ID())
+	err := waitForRunnerDrain(t, host)
+	if err != nil {
+		t.Fatalf("drained runner: %v", err)
+	}
+
+	doc := realRunRead(t, env, next)
+	if doc.State != "dispatched" || len(doc.Phases) != 1 || doc.Phases[0].Claims != 0 {
+		t.Fatal("the next plan must stay dispatched with no claim")
+	}
+	before := len(runnerAuditEntries(t, env, e2e.Namespace))
+	control("retire")
+	checkLoopMembers(t, env, members)
+	checkRetirementAudit(t, env, pool, host.ID(), before)
+}
+
+// Stop would ask the runner to exit. First observe the end of the process
+// or the decision of the in-process loop to exit.
+func waitForRunnerDrain(t *testing.T, host realRunner) error {
+	t.Helper()
+
+	if program, ok := host.(*e2e.RunnerProgram); ok {
+		return program.Wait()
+	}
+
+	waitForDrainSignal(t, "the loop to end on drain", func() bool {
+		return strings.Contains(host.Output(), "the runner drains: the loop ends")
+	})
+
+	return host.Stop()
 }

@@ -108,7 +108,12 @@ labels that the runner sent when it joined, for example `{"gpu":"a100"}`.
 Set `runner` to the `id` from the runner list. Drain and retire each return
 `204` on success.
 
+Cancel stops one job. The runner can still claim the next job.
+
 A draining runner claims no new work. It keeps the work that it has.
+To let a plan finish before you retire the runner, send the drain request.
+A `204` response means the server accepted the request. Wait for the plan to finish and
+for `dustpan-runner run` to exit before you send the retire request.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/drain" \
@@ -121,7 +126,9 @@ You can send a drain again after a lost answer. See
 ## Retire a runner
 
 A retired runner authenticates nothing. The retire ends the claims of the
-runner in the same transaction.
+runner in the same transaction. List the runners of the pool again to
+see that the runner ID is absent. The audit log keeps the retirement
+record.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/retire" \

@@ -7,6 +7,7 @@
 - [x] 1.1 Check the operator lists on SQLite and PostgreSQL in `e2e/runner_real_test.go`. `TestRunnerE2EPoolJoinTokenList` uses the token of the bootstrap administrator to list pools at `GET /api/dustpan/v1/namespaces/{namespace}/runner-pools` and to list `/{pool}/join-tokens` and `/{pool}/runners` under that path. It checks scope, token redaction and membership before and after a signed `POST /runner/v1/join` with a join token. A wrong pool returns 400 and reuse returns 401. Neither refusal changes the listed tokens or membership.
 - [x] 1.1a #5692 added the routes to `e2e.ServedRoutes` through `e2e/coverage_runner.go`. `TestServedRoutesIncludeRunnerManagementAndJoin` checks that each of the 11 management routes and `POST /runner/v1/join` occurs once and has an allowlist entry. It rejects all other routes under `/runner/v1/` in this inventory.
 - [ ] 1.2 Start with a failing e2e test `TestRunnerE2EPlanApplyCancelDrainRetire` in `e2e/runner_real_flow_test.go`. Poll and claim work with a runner key under `/runner/v1`. Use an access token to POST to `/api/dustpan/v1/namespaces/{namespace}/runners/{runner}/drain` and its sibling `retire`. Test drain during a plan separately from retirement during a claim.
+  - `TestRunnerProgramCancelDrainRetire` uses the external runner and OpenTofu. It cancels one plan, drains during the next plan, waits for the process to exit and retires the runner. `TestMachineRunnerCancelDrainRetire` checks the same steps with the production loop in process. It cannot verify the external sandbox. The live-claim retirement test in 5.2 still uses a signed fixture. Apply and retirement during a claim with the external runner remain open.
 
 ## 2. Wiring and routes
 
@@ -21,6 +22,7 @@
 ## 4. Definition of done
 
 - [ ] 4.1 Run `make e2e` against the real binary on SQLite and PostgreSQL over TLS. Check plan, apply, cancel, drain and retire without a retry mask. Use the runner key for protocol calls after join and the access token for management.
+  - For the OpenTofu plan flow, set `DUSTPAN_TEST_RUNNER_BIN` to the absolute path of `dustpan-runner` and `DUSTPAN_TEST_RUNNER_REQUIRED=1`. Run `E2E_SERVER=binary E2E_DATABASES=sqlite,postgres go test -tags=e2e -race ./e2e -run '^TestRunnerProgramCancelDrainRetire$' -count=1` with `DUSTPAN_TEST_POSTGRES_URL` set. A host that cannot mount proc in the process sandbox fails before join.
 - [ ] 4.2 Add the operator docs page for pool setup, join, drain and retire in NEW file docs/guides/runner-pools.md. Check: Docs page commands run as written in a clean installation. Confirmed by: CI (an e2e step in the NEW file e2e/add_e2e_step_runs_real_runner_docs_test.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
 - [ ] 4.3 Run the usability check, route test and real-runner flow from 4.1. Confirm in CI that `make check` reports zero findings. The agent runs the fast checks only.
 
