@@ -495,10 +495,11 @@ func (r *scaleRun) measure(
 		wait.Go(func() { r.loop(ctx, one) })
 	}
 
-	defer func() {
+	stopClients := sync.OnceFunc(func() {
 		r.stop.Store(true)
 		wait.Wait()
-	}()
+	})
+	defer stopClients()
 
 	logger.InfoContext(ctx, "warm up", slog.Duration("for", r.flags.warmup))
 	sleep(ctx, r.flags.warmup)
@@ -538,7 +539,7 @@ func (r *scaleRun) measure(
 	}
 
 	if r.flags.kill {
-		report.Kill = r.killOne(ctx, logger)
+		report.Kill = r.killOne(ctx, logger, stopClients)
 	}
 
 	report.ClientErrors = r.failed.Load()
@@ -599,7 +600,7 @@ func (r *scaleRun) restartOne(ctx context.Context, logger *slog.Logger) *Restart
 // answers the statistics of the requests around it. The clients keep running.
 // Nothing tells the balancer about the kill: it finds the dead instance with
 // its health check, as a load balancer does.
-func (r *scaleRun) killOne(ctx context.Context, logger *slog.Logger) *KillStats {
+func (r *scaleRun) killOne(ctx context.Context, logger *slog.Logger, stopClients func()) *KillStats {
 	proc := r.procs[0]
 	began := r.rec.since()
 
@@ -610,7 +611,6 @@ func (r *scaleRun) killOne(ctx context.Context, logger *slog.Logger) *KillStats 
 	sleep(ctx, r.flags.killDown)
 
 	down := r.rec.since()
-	samples := r.rec.window(began, down)
 
 	startErr := errRestartSkipped
 	if restartMayStart(killErr, proc.pid() != 0) {
@@ -623,12 +623,8 @@ func (r *scaleRun) killOne(ctx context.Context, logger *slog.Logger) *KillStats 
 
 	end := r.rec.since()
 
-	out := &KillStats{
-		Instance: proc.index, TakeoverMs: ms(lastFailure(samples, began)), StartMs: ms(ready - down),
-		KillError: "", StartError: "",
-		Down:  summarize(samples, down-began),
-		After: summarize(r.rec.window(ready, end), end-ready),
-	}
+	out := r.killStats(began, down, ready, end, stopClients)
+	out.Instance = proc.index
 
 	if killErr != nil {
 		out.KillError = killErr.Error()
@@ -1158,4 +1154,18 @@ func memoryMB() int {
 	}
 
 	return 0
+}
+
+// killStats counts each request in the window where it began. The recorder
+// adds a sample only when a request finishes, so first join the clients.
+func (r *scaleRun) killStats(began, down, ready, end time.Duration, stopClients func()) *KillStats {
+	stopClients()
+	samples := r.rec.window(began, down)
+
+	return &KillStats{
+		Instance: 0, TakeoverMs: ms(lastFailure(samples, began)), StartMs: ms(ready - down),
+		KillError: "", StartError: "",
+		Down:  summarize(samples, down-began),
+		After: summarize(r.rec.window(ready, end), end-ready),
+	}
 }
