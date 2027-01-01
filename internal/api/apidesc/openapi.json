@@ -7117,6 +7117,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "live": {
+            "$ref": "#/components/schemas/JobRestoredLive"
+          },
           "restore": {
             "type": "string"
           },
@@ -7127,6 +7130,23 @@
         "required": [
           "at",
           "stateInBackup"
+        ],
+        "type": "object"
+      },
+      "JobRestoredLive": {
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
         ],
         "type": "object"
       },

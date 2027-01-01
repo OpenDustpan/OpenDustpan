@@ -67,6 +67,48 @@ func TestForceUnlockNamesTheJobToTheService(t *testing.T) {
 	}
 }
 
+// TestForceUnlockOfTheLockOfARestoreIsAudited runs the force-unlock of a job on the
+// lock of a restore as if the route allowed the job. The refusal of the service
+// answers 409 and writes one denied entry.
+func TestForceUnlockOfTheLockOfARestoreIsAudited(t *testing.T) {
+	t.Parallel()
+
+	p, err := bindingAuth{}.AuthenticateToken(t.Context(), "bind-job-a")
+	if err != nil {
+		t.Fatalf("caller: %v", err)
+	}
+
+	units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil}
+	units.ws.Lock = workspace.NewRestoreLock(units.ws.CreatedAt, "rst-1", "job-a")
+
+	port := newJobUnlocks(units)
+	units.onForce = func(context.Context) error {
+		return &workspace.LockRefusedError{Lock: units.ws.Lock, Err: workspace.ErrLockedByOther}
+	}
+
+	obj, err := identity.UnitObject("opentofu", "acme", "prod")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	entries := newTestAudit()
+
+	h, ok := newBindingHandler(t, port, newFakeGuard(gate.ResultAllow, nil), entries).(*tofuhttp.Handler)
+	if !ok {
+		t.Fatal("the test handler is not a *tofuhttp.Handler")
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), "UNLOCK", unitPath, http.NoBody)
+	tofuhttp.ForceUnlockAsAllowed(h, rec, req, p, &tofuhttp.Target{Object: obj, Workspace: units.ws})
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("answer %d, want 409: %s", rec.Code, rec.Body)
+	}
+
+	checkForcedDenials(t, entries, 1)
+}
+
 // createUnits keeps the job of each create.
 type createUnits struct {
 	*fakeUnits

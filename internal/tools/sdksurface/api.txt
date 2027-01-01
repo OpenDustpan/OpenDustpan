@@ -2930,6 +2930,9 @@ const pkg/workspace.ResourcesSome pkg/workspace.ResourceCount = 3
 const pkg/workspace.RestoreChangeFrom untyped string = "restored-from"
 const pkg/workspace.RestoreChangeVersion untyped string = "state-version"
 const pkg/workspace.RestoreLockHolder untyped string = "housekeeping:restore"
+const pkg/workspace.RestoreLockLiveChange pkg/workspace.RestoreLockCause = 1
+const pkg/workspace.RestoreLockLiveUnknown pkg/workspace.RestoreLockCause = 2
+const pkg/workspace.RestoreLockNoResult pkg/workspace.RestoreLockCause = 0
 const pkg/workspace.StatusFinalized pkg/workspace.StateStatus = "finalized"
 const pkg/workspace.StatusPending pkg/workspace.StateStatus = "pending"
 const pkg/workspace.StrictDataSource pkg/workspace.StrictCase = "data-source"
@@ -3422,11 +3425,12 @@ func (*pkg/job.FrozenError).Error() string
 func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
-func (*pkg/job.Job).AfterRestore() (pkg/job.State, string)
+func (*pkg/job.Job).AfterRestore(live *pkg/job.LiveJob) (pkg/job.State, string)
 func (*pkg/job.Job).ApplyStepRuns() bool
 func (*pkg/job.Job).CanRunHeldAgain() bool
 func (*pkg/job.Job).ChangeBegan() bool
 func (*pkg/job.Job).Changes() bool
+func (*pkg/job.Job).ChangesNow() bool
 func (*pkg/job.Job).ChangesResources() bool
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
 func (*pkg/job.Job).CurrentPhaseChangeBegan() bool
@@ -3449,6 +3453,8 @@ func (*pkg/job.LimitError).Error() string
 func (*pkg/job.LimitError).Limit() string
 func (*pkg/job.LimitError).Max() int
 func (*pkg/job.LimitError).Unwrap() error
+func (*pkg/job.LiveJob).ChangeBegan() bool
+func (*pkg/job.LiveJob).Validate() error
 func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
@@ -4133,6 +4139,7 @@ func (*pkg/workspace.Service).RepeatsRelease(w pkg/workspace.Workspace, q pkg/wo
 func (*pkg/workspace.Service).Restore(ctx context.Context, id pkg/workspace.ID, from pkg/workspace.StateVersionID, holder string, e pkg/audit.Entry) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).RestoreDeleted(ctx context.Context, ns pkg/namespace.Name, id pkg/workspace.ID, newName pkg/workspace.Name, e pkg/audit.Entry) (pkg/workspace.Ref, error)
 func (*pkg/workspace.Service).RestoreExpecting(ctx context.Context, id pkg/workspace.ID, from pkg/workspace.StateVersionID, holder string, want pkg/workspace.ExpectedRestore) (pkg/workspace.StateVersion, error)
+func (*pkg/workspace.Service).RestoreLockOf(cause pkg/workspace.RestoreLockCause, at time.Time, restore string, jobID string) pkg/workspace.Lock
 func (*pkg/workspace.Service).SafeDelete(ctx context.Context, ref pkg/workspace.Ref, e pkg/audit.Entry) error
 func (*pkg/workspace.Service).SetOverrides(ctx context.Context, id pkg/workspace.ID, ov pkg/namespace.Overrides, e pkg/audit.Entry) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).StateClientEncrypted(ctx context.Context, id pkg/workspace.StateVersionID) (bool, error)
@@ -5748,6 +5755,7 @@ func pkg/job.GatesStatus(gates []pkg/job.Gate, approvals []pkg/job.Approval, sta
 func pkg/job.IsCredentialEnv(name string) bool
 func pkg/job.LateProxyEntry(j *pkg/job.Job, k pkg/job.StepKey, n pkg/jobproxy/proxyrecord.RecordCounts, m *pkg/job.ProxyLogMark) *pkg/audit.Entry
 func pkg/job.LateProxyKey(j *pkg/job.Job, c *pkg/job.PhaseClaim, now time.Time) (pkg/job.StepKey, error)
+func pkg/job.LiveChange(j *pkg/job.Job) *pkg/job.LiveJob
 func pkg/job.LogChunkAttemptKey(id pkg/job.ID, version string, seq int, attempt string) (pkg/blob.Key, error)
 func pkg/job.LogItem(unit pkg/history.Unit, version string) pkg/history.ItemRef
 func pkg/job.LogVersionOf(j *pkg/job.Job, version string) *pkg/job.LogRef
@@ -6860,6 +6868,7 @@ func pkg/workspace.NewMemoryClaimStore(workspaces pkg/workspace.ClaimWorkspaces)
 func pkg/workspace.NewOutputStates(svc *pkg/workspace.Service) *pkg/workspace.OutputStates
 func pkg/workspace.NewOverrideRefusedError(override pkg/workspace.Override, msg string, causes ...error) *pkg/workspace.OverrideRefusedError
 func pkg/workspace.NewRestoreLock(at time.Time, restore string, jobID string) pkg/workspace.Lock
+func pkg/workspace.NewRestoreLockOf(cause pkg/workspace.RestoreLockCause, at time.Time, restore string, jobID string) pkg/workspace.Lock
 func pkg/workspace.NewService(cfg pkg/workspace.Config) (*pkg/workspace.Service, error)
 func pkg/workspace.NewServiceWithClaims(cfg pkg/workspace.Config, claims pkg/workspace.ClaimStore) (*pkg/workspace.Service, error)
 func pkg/workspace.NoRelease() pkg/workspace.Release
@@ -7862,6 +7871,7 @@ type pkg/job.GroupReader interface{MemberOfAny(ctx context.Context, subject stri
 type pkg/job.ID string
 type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; WaitsFor string; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; StartedByID string; StartedWith pkg/identity.Credential; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Intent *pkg/job.DeliveryIntent; NoPush *pkg/job.NoPush; Delivery *pkg/job.DeliveryResult; Restored *pkg/job.RestoreMark; Cleanup *pkg/job.Cleanup; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; VerificationNote *pkg/job.VerificationNote; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
 type pkg/job.LimitError struct{}
+type pkg/job.LiveJob struct{State pkg/job.State; Step string; Branch string}
 type pkg/job.Location struct{Connection string; Repository string; Ref string; Directory string; Revision string}
 type pkg/job.LocationSource string
 type pkg/job.LogCap string
@@ -7932,7 +7942,7 @@ type pkg/job.Refusal struct{Runner string; Reason pkg/job.ReleaseReason; At time
 type pkg/job.ReleaseReason string
 type pkg/job.Requirement struct{Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/job.ResourceCount struct{Resources int64; State string}
-type pkg/job.RestoreMark struct{Restore string; At time.Time; State pkg/job.State}
+type pkg/job.RestoreMark struct{Restore string; At time.Time; State pkg/job.State; Live *pkg/job.LiveJob}
 type pkg/job.ResultStore interface{SetCleanup(ctx context.Context, id pkg/job.ID, c pkg/job.Cleanup, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; SetVerification(ctx context.Context, id pkg/job.ID, r pkg/job.VerificationResult, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
 type pkg/job.RevisionSource string
 type pkg/job.RunAs struct{UID uint32; GID uint32}
@@ -9193,7 +9203,7 @@ type pkg/store/storetest.IssuerSeeder interface{IssuerPorts() pkg/store/storetes
 type pkg/store/storetest.ItemKeyBackupFactory func(t *testing.T, in pkg/store/storetest.ItemKeyBackupInput) *pkg/store/storetest.ItemKeyBackupRig
 type pkg/store/storetest.ItemKeyBackupInput struct{Key pkg/secret.Wrapper; Target pkg/blob.Store}
 type pkg/store/storetest.ItemKeyBackupRig struct{Store interface{pkg/secret.KeyStore; pkg/secret/secrettest.ItemKeyStore; pkg/history.RedactionLog}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Live pkg/blob.Store}
-type pkg/store/storetest.JobBackup struct{Store pkg/store/storetest.JobInventoryStore; Jobs pkg/job.Store; Domain pkg/job/jobtest.Domain; Namespaces pkg/job.NamespaceReader}
+type pkg/store/storetest.JobBackup struct{Store pkg/store/storetest.JobInventoryStore; Jobs pkg/job.Store; Domain pkg/job/jobtest.Domain; Namespaces pkg/job.NamespaceReader; BeforeSwapCommit func(hook func(context.Context) error)}
 type pkg/store/storetest.JobClaimEndFactory func(t *testing.T) pkg/store/storetest.JobClaimEndWorld
 type pkg/store/storetest.JobClaimEndWorld struct{Claims pkg/workspace.ClaimStore; Jobs pkg/job.Store; Durable pkg/durable.Store; Fence pkg/namespace.Fence; Unit pkg/identity.Object}
 type pkg/store/storetest.JobInventoryStore interface{ApplyStaging(ctx context.Context) error; pkg/store/storetest.PortableStore}
@@ -9455,6 +9465,7 @@ type pkg/workspace.ReleaseRepeat struct{LockID string; Holder string; Caller str
 type pkg/workspace.ResourceChange struct{At time.Time; Workspace pkg/workspace.ID; StateVersion pkg/workspace.StateVersionID; Address string; Kind pkg/workspace.ResourceChangeKind; By pkg/history.Actor; Ordinal int64; ChangedPaths int; Restored bool; Forced bool; LineageChanged bool}
 type pkg/workspace.ResourceChangeKind string
 type pkg/workspace.ResourceCount uint8
+type pkg/workspace.RestoreLockCause int
 type pkg/workspace.RollbackChange struct{Current pkg/workspace.StateVersionID; Resources int64; Removed []string; Encrypted bool}
 type pkg/workspace.Sealer interface{LoadStateKeys(ctx context.Context, scopes []pkg/secret.Scope) (pkg/workspace.stateOpenFunc, error); OpenOutputs(ctx context.Context, ns pkg/namespace.Name, workspaceID string, versionID string, sealed []byte) ([]byte, error); OpenState(ctx context.Context, ns pkg/namespace.Name, workspaceID string, versionID string, r io.Reader) (io.ReadCloser, error); SealOutputs(ctx context.Context, ns pkg/namespace.Name, workspaceID string, versionID string, plain []byte) ([]byte, error); SealState(ctx context.Context, ns pkg/namespace.Name, workspaceID string, versionID string, r io.Reader) (io.Reader, error)}
 type pkg/workspace.SensitiveMarks map[string][]string

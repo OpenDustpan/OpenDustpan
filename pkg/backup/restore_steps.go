@@ -2128,16 +2128,22 @@ func heldUnitAuditObjects(in restoreInput, units []string) []string {
 }
 
 // endedJobsAuditObject returns the audit object of the count of the jobs that
-// the swap of the restore in ended.
+// the swap of the restore in ended, and of the workspaces that stay locked.
 func endedJobsAuditObject(in restoreInput, jobs JobChanges) string {
 	noun := " jobs"
 	if jobs.Ended() == 1 {
 		noun = " job"
 	}
 
-	return "restore " + in.ID.String() + " ended " + strconv.FormatInt(jobs.Ended(), 10) + noun +
+	text := "restore " + in.ID.String() + " ended " + strconv.FormatInt(jobs.Ended(), 10) + noun +
 		" of backup " + in.BackupID.String() + ", " + strconv.FormatInt(jobs.Failed, 10) +
 		" of them as failed: a person starts a new job to make a new plan"
+
+	if jobs.LockedWorkspaces > 0 {
+		text += "; workspaces locked by a restore: " + strconv.FormatInt(jobs.LockedWorkspaces, 10)
+	}
+
+	return text
 }
 
 // expiredUpdateLeasesAuditObject names the update leases that restore in
