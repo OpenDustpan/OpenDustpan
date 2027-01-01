@@ -56,6 +56,10 @@ The server SHALL accept on the SCIM routes only a live token of the kind `scim` 
 - **WHEN** a request has no token, an expired token, a token of another kind or a token of another connection
 - **THEN** the answer is 401 in the SCIM error form, nothing changes and the audit log has an entry
 
+#### Scenario: Expired credential flood
+- **WHEN** a client uses the same expired SCIM token 1,000 times in one minute across two servers, including a restart
+- **THEN** each request gets 401 and the audit log has exactly one denied entry for that token ID and expiry value, without the token
+
 #### Scenario: Token on another API
 - **WHEN** a SCIM token calls a route outside its connection
 - **THEN** the answer is 401

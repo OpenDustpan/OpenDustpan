@@ -45,7 +45,8 @@ Out of scope:
 - A link to a person with protected rights, for example an administrator. The server refuses it. The companion `scim-links-to-protected-members` adds pending links under ADR 491. Before that change ships, exclude these people from automatic provisioning and provide independent offboarding.
 - The restore, the unpin and the end after 30 days of a suspended membership (ADR 70 decision 20). Main has no route for them. Until they exist, a person ends the suspended membership and adds the member again.
 - Microsoft Entra ID. Its `sub` is different for each application, so SCIM cannot send the subject of the sign-in. A subject from the claim `oid` needs a decision of the owner.
-- Bulk, sort, `/Me`, `/Search`, passwords and the Events extension. `/ServiceProviderConfig` says so.
+- Bulk (RFC 21, the supported operations). This retires the per-operation Bulk status task transferred from `one-membership-function-identity-provider`. Atomic PATCH stays in scope.
+- Sort, `/Me`, `/Search`, passwords and the Events extension. `/ServiceProviderConfig` says so.
 - A connection of a namespace. Main has no setting `identity.principalHome`.
 - The pattern rules of a group mapping (ADR 332 decision 6). They come with the change that adds them for each provider. This change uses explicit mappings (ADR 332 decision 7).
 - Console views. The console lives in its own repository.

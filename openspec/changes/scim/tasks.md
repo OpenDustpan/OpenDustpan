@@ -15,6 +15,8 @@ Each guard task names its removal test and its denial test. "Removal" is the tes
 
 ## 2. Connections and tokens
 
+- [ ] 2.0 SECURITY. Add the expired denial table and test both stores. Removal test `TestSCIMExpiredTokenFlood` sends 1,000 expired requests across replicas and a restart. It fails without the expiry check or unique key. `TestSCIMExpiredTokenDenied` reads one denied audit entry per token ID and expiry, checks that the bearer value is absent and retries after a failed audit write.
+
 ADR 491 governs this part. It mounts no route, because no SCIM route exists yet: part 3 mounts them all.
 
 - [ ] 2.1 Write the conformance suite of the connections in the NEW package `pkg/scim/scimtest`: the create in one transaction, one connection for each provider, two live tokens, and the delete. Check: it does not compile on main.
