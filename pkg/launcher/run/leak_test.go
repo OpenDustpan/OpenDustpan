@@ -8,6 +8,7 @@ import (
 
 	"go.uber.org/goleak"
 
+	"opendustpan.org/opendustpan/internal/source/fileset/launcherfiles"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
@@ -21,6 +22,7 @@ func TestMain(m *testing.M) {
 		// is not the result of the tests: only syscall.Exit gives it.
 		syscall.Exit(stepchild.Main(os.Args[1:], os.Stderr, &stepchild.IO{
 			Stdin: os.Stdin, Stdout: os.Stdout, Environ: os.Environ(), Sys: stepchild.Real(),
+			Files: launcherfiles.Unpacker{},
 		}))
 	}
 

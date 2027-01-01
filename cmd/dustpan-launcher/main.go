@@ -18,6 +18,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/logguard"
+	"opendustpan.org/opendustpan/internal/source/fileset/launcherfiles"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/helper"
 	"opendustpan.org/opendustpan/pkg/launcher/procwalk"
@@ -172,6 +173,7 @@ func stepChildMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
 	go func() {
 		done <- stepchild.Main(args.HelperArgs, stderr, &stepchild.IO{
 			Stdin: os.Stdin, Stdout: os.Stdout, Environ: os.Environ(), Sys: stepchild.Real(),
+			Files: launcherfiles.Unpacker{},
 		})
 	}()
 
@@ -311,6 +313,7 @@ func phaseConfig(args *launcher.Args, log *slog.Logger, mask *run.LogMask) *run.
 		StepState: nil, Audit: logAudit{log: log},
 		StepUser: args.StepUser, SecretsDir: args.SecretsDir, Capabilities: run.ReadCapabilities,
 		MarkPlan: markPlan,
+		FileSets: launcherfiles.Unpacker{},
 	}
 }
 

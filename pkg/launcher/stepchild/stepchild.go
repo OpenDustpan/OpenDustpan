@@ -54,6 +54,7 @@ const (
 	opCreate   = "create"
 	opLink     = "link"
 	opCheckout = "checkout"
+	opFiles    = "files"
 	opCheck    = "check"
 	opCache    = "plugins"
 )
@@ -124,6 +125,8 @@ type IO struct {
 	Stdout  io.Writer
 	Environ []string
 	Sys     System
+	// Files unpacks a file set. With nil, the operation files is refused.
+	Files FileSetUnpacker
 }
 
 // Main runs one operation of args, the arguments after the program name. It
@@ -222,6 +225,7 @@ func operations() map[string]operation {
 		opCheck:    {parse: parseCheck, do: doCheck},
 		opCache:    {parse: parsePluginCache, do: doPluginCache},
 		opCheckout: {parse: parseCheckout, do: func(_ *op, in *IO) error { return doCheckout(in) }},
+		opFiles:    {parse: parseFiles, do: func(_ *op, in *IO) error { return doFiles(in) }},
 	}
 }
 
@@ -267,7 +271,7 @@ func stepDirIndex(name string) bool {
 // below dir.
 func dirName(dir, name string) bool {
 	switch name {
-	case nameCheckout, nameHome, nameTmp:
+	case nameCheckout, nameHome, nameTmp, StagingName:
 		return true
 	case nameProfile, namePulumiHome:
 		// These directories are in the directory of a step.
