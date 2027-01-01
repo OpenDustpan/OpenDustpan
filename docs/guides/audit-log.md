@@ -424,6 +424,11 @@ The check of the action can fail with an error that is not a refusal. The reques
 If the database did not answer, the `reason` is `the store did not answer on` and the route. The server does not know then whether a rule refuses the request. For any other error, the `reason` is `authorization failed on` and the route. It never holds the text of the error.
 A gate can refuse a state write and the database can then fail to store the decision record. If the database did not answer, the client gets 503, because it may send the write again. For any other error, the client gets 403 with the code `gate.unavailable`. In both cases, the `reason` names the refusal, for example `state.write refused with gate.denied; the decision record was not stored`.
 
+A failed backup writes one entry in the log of the installation, in the transaction that ends the backup.
+The `action` is `server:backup`, the `outcome` is `failure`, the object is `backup <id>` and the subject is `@server`.
+The `reason` is `cause ` and one cause of the [list in the backup guide](backup-restore-upgrade.md#find-out-why-a-backup-failed).
+The error text is not in the entry, because it can name a workspace. Read it with `GET /api/dustpan/v1/backups/{id}`.
+
 An entry holds no request body, no header value and no secret.
 In the subject, the object and the reason, the server writes each control character, format character, line separator and paragraph separator as `\uXXXX`.
 It replaces each byte that is not valid UTF-8 with U+FFFD.

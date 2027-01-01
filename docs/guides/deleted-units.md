@@ -250,6 +250,13 @@ checkpoint, and to the blobs that no row names.
 - A purge commits at once. When a backup or a restore runs, the purge keeps
   the blobs and the blob purge record. The server logs one INFO line with the
   tool, the unit ID and the backup or restore ID.
+- A purge of an OpenTofu workspace can still make a running backup fail. The
+  purge deletes the data key of the state, and the backup must open each state
+  to check it. The backup then ends as `failed` with the cause `data-removed`
+  and names the workspace by its ID. Run `opendustpan backup` again: the new
+  backup does not hold the purged workspace. A restore that takes its backup of
+  the live data at that moment stops, and the live data does not change. Run
+  the restore again. The backup does not try again by itself.
 - The expiry run deletes the blobs of such a record when it is older than 24
   hours and no backup or restore runs. It counts the record in
   `waitingBlobPurges`.

@@ -2013,10 +2013,41 @@ WHERE NOT EXISTS (
 )
 ON CONFLICT (holder) DO UPDATE SET expires_at_ms = excluded.expires_at_ms;
 
+-- name: LastGoodBackup :one
+-- The newest end time of a succeeded backup that no restore started, 0 when
+-- none exists. A restore that stops before applying never links its row to
+-- the backup. The operation already names the restore at the start.
+SELECT CAST(COALESCE(MAX(b.ended_at_ms), 0) AS INTEGER) AS ended_at_ms
+FROM backups AS b
+WHERE b.state = 'succeeded'
+  AND NOT EXISTS (SELECT 1 FROM restores AS r WHERE r.pre_backup_id = b.id)
+  AND NOT EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.start_key = sqlc.arg('prefix') || b.id
+        AND o.kind = sqlc.arg('kind')
+        AND CASE WHEN json_valid(CAST(o.input AS TEXT))
+            THEN json_extract(CAST(o.input AS TEXT), '$.id') = b.id
+             AND json_extract(CAST(o.input AS TEXT), '$.restore') GLOB 'rst-????????????????????'
+             AND substr(json_extract(CAST(o.input AS TEXT), '$.restore'), 5) NOT GLOB '*[^a-z2-7]*'
+            ELSE 0 END);
+
 -- name: ListBackups :many
 SELECT id, state, started_at_ms, ended_at_ms, target, error, attempt
 FROM backups
 ORDER BY started_at_ms DESC, id ASC;
+
+-- name: ListEndedBackups :many
+-- The IDs of the running backups whose operation ended failed or canceled
+-- without a finish write.
+SELECT b.id
+FROM backups AS b
+WHERE b.state = 'running'
+  AND EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.start_key = sqlc.arg('prefix') || b.id
+        AND o.kind = sqlc.arg('kind')
+        AND o.state IN ('failed', 'canceled'))
+ORDER BY b.id;
 
 -- name: RecordBackupAttempt :execrows
 -- Stores the attempt of the write step on the running row. The Go code
@@ -2033,24 +2064,6 @@ WHERE id = ? AND state = 'running';
 UPDATE backups
 SET state = ?, error = ?, ended_at_ms = ?
 WHERE id = ? AND state = 'running';
-
--- name: FailEndedBackups :execrows
--- Marks failed each running backup whose operation ended failed or canceled
--- without a finish write. The error text is the last error of the
--- operation, or sqlc.arg('fallback') when it holds none.
-UPDATE backups
-SET state = 'failed',
-    error = COALESCE(NULLIF((
-        SELECT o.last_error FROM durable_operations AS o
-        WHERE o.start_key = sqlc.arg('prefix') || backups.id
-          AND o.kind = sqlc.arg('kind')), ''), sqlc.arg('fallback')),
-    ended_at_ms = sqlc.arg('ended_at_ms')
-WHERE state = 'running'
-  AND EXISTS (
-      SELECT 1 FROM durable_operations AS o
-      WHERE o.start_key = sqlc.arg('prefix') || backups.id
-        AND o.kind = sqlc.arg('kind')
-        AND o.state IN ('failed', 'canceled'));
 
 -- name: GetWriteState :one
 -- The installation state and the minimum binary versions that the migrations

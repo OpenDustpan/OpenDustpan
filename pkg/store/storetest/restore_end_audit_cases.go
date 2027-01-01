@@ -80,8 +80,13 @@ func testRestoreEndAuditEntries(t *testing.T, newStore RestoreFactory) {
 		a := r.service(t, workerService{
 			owner: "instance-a", ops: nil, live: nil, maint: nil, blobs: nil, lockWait: 0, afterApply: nil,
 		})
+		before := mustLastGoodBackup(t, r.st)
 		id := r.start(t, a, false, false)
 		r.driveToEnd(t, a, id)
+
+		if after := mustLastGoodBackup(t, r.st); before.IsZero() || !after.Equal(before) {
+			t.Errorf("last good backup after the restore = %v, want %v from before it", after, before)
+		}
 
 		endAuditWant{outcome: audit.OutcomeSuccess, has: "(access tables replaced", hasNot: ""}.check(
 			t, r.restoreEntryOf(t, id),
@@ -125,6 +130,10 @@ func testRestoreEndAuditEntries(t *testing.T, newStore RestoreFactory) {
 			hasNot:  "replaced",
 		}
 		want.check(t, r.restoreEntryOf(t, id))
+	})
+
+	t.Run("a restore whose backup of the live data fails", func(t *testing.T) {
+		testPreBackupFails(t, newStore)
 	})
 
 	t.Run("a restore whose operation ended with no end write", func(t *testing.T) {
@@ -190,7 +199,9 @@ func testRestoreEndAuditEntries(t *testing.T, newStore RestoreFactory) {
 		r.driveToEnd(t, a, id)
 
 		want := endAuditWant{
-			outcome: audit.OutcomeFailure, has: "failed after the swap (access tables replaced", hasNot: "",
+			outcome: audit.OutcomeFailure,
+			has:     "failed after the swap (access tables replaced",
+			hasNot:  "",
 		}
 		want.check(t, r.restoreEntryOf(t, id))
 	})

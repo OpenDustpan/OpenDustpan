@@ -3913,21 +3913,24 @@ func (s *Service) openLoadedState(
 	// nothing, so one workspace never opens another's sealed bytes. The
 	// refusal goes to the audit log in the namespace of the row.
 	if parsed.Workspace != sv.Workspace || parsed.Version != sv.ID || w.ID != sv.Workspace {
-		return nil, fmt.Errorf(
+		return nil, &stateOwnerError{owner: w, err: fmt.Errorf(
 			"open state blob %s of workspace %s: %w",
 			parsed.Version, parsed.Workspace, s.blobs.refuseMismatch(ctx, w.NamespaceID),
-		)
+		)}
 	}
 
-	r, err := s.blobs.get(ctx, w.NamespaceID, w.ID, key)
+	raw, err := s.blobs.get(ctx, w.NamespaceID, w.ID, key)
 	if err != nil {
-		return nil, fmt.Errorf("open state %s of %s: %w", sv.ID, w.describe(), err)
+		return nil, &stateOwnerError{err: &stateReadError{err: fmt.Errorf("open state %s: %w", sv.ID, err)}, owner: w}
 	}
 
+	r := &stateSourceReader{ReadCloser: raw}
 	opened, err := open(ctx, w.Namespace, w.ID.String(), string(sv.ID), r)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", w.describe(), errors.Join(sanitizeOpenError(sv.ID, err), r.Close()))
+		return nil, &stateOwnerError{err: errors.Join(sanitizeOpenError(sv.ID, err), r.Close()), owner: w}
 	}
 
-	return &closeReader{reader: newVerifiedReader(opened, sv), opened: opened, closer: r, id: sv.ID}, nil
+	content := &closeReader{reader: newVerifiedReader(opened, sv), opened: opened, closer: r, id: sv.ID}
+
+	return &ownedReader{ReadCloser: content, owner: w}, nil
 }

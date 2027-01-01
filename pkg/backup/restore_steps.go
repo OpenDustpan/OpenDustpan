@@ -1519,7 +1519,7 @@ func (s *RestoreService) stepPreBackup(ctx context.Context, sc durable.StepConte
 
 	pre, err := s.backups.Await(ctx, in.PreBackupID)
 	if err != nil {
-		return nil, fmt.Errorf("backup live data before restore %s: %w", in.ID, err)
+		return nil, fmt.Errorf("backup live data before restore %s: %w", in.ID, preBackupFailure(err))
 	}
 
 	manifest, err := readManifest(ctx, s.target, pre.ID)

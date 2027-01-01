@@ -10,6 +10,7 @@ package storetest_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -2492,16 +2493,11 @@ func (s *fakeBackupStore) StartBackupClaimed(
 // step write of the durable harness, which checks the claim first and records
 // the step only when the row change succeeds. The ignoreFence knob skips the
 // claim check on purpose.
-//
-//nolint:revive // The signature of the backup.Registry port.
 func (s *fakeBackupStore) FinishBackup(
 	ctx context.Context,
 	f durable.StepFence,
 	id backup.ID,
-	state backup.State,
-	errText string,
-	endedAt time.Time,
-	attempt string,
+	end backup.End,
 ) (backup.Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2519,12 +2515,16 @@ func (s *fakeBackupStore) FinishBackup(
 	var out backup.Record
 
 	finishAfter := func() error {
-		rec, err := s.finishRow(id, state, errText, endedAt, attempt)
+		rec, err := s.finishRow(id, end)
 		if err != nil {
 			return err
 		}
 
 		out = rec
+
+		if end.State() == backup.StateFailed {
+			return s.appendFailedEntry(ctx, id, end.EndedAt, end.Failure)
+		}
 
 		return nil
 	}
@@ -2578,7 +2578,7 @@ func appendServerEntries(s *fakeBackupStore, entries []audit.Entry) {
 
 // finishRow moves the running row id to state with the error text and the
 // end time, and returns the finished row. A missing row reports
-// backup.ErrNotFound, a row that is not running or another state reports
+// backup.ErrNotFound, a row that is not running reports
 // backup.ErrNotRunning. A succeeded finish commits only on the attempt that
 // the row records, and reports durable.ErrClaimLost otherwise.
 // RecordBackupAttempt implements backup.Registry: it records the step of f
@@ -2833,21 +2833,21 @@ func (s *fakeBackupStore) LiveLeases(_ context.Context) (int, error) {
 // FailEndedBackups implements backup.Registry. The noopFailEnded knob leaves
 // the rows alone on purpose. The failLive knob also fails the rows of
 // operations that run or wait.
-func (s *fakeBackupStore) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error) {
+func (s *fakeBackupStore) FailEndedBackups(ctx context.Context, endedAt time.Time) ([]backup.ID, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.closed {
-		return 0, errFakeClosed
+		return nil, errFakeClosed
 	}
 
 	if s.noopFailEnded {
-		return 0, nil
+		return nil, nil
 	}
 
 	ops, err := s.mem.Store().List(ctx, durable.Filter{Kind: backup.OperationKind, States: nil, Limit: 0})
 	if err != nil {
-		return 0, fmt.Errorf("list backup operations: %w", err)
+		return nil, fmt.Errorf("list backup operations: %w", err)
 	}
 
 	byKey := make(map[string]durable.Operation, len(ops))
@@ -2855,7 +2855,7 @@ func (s *fakeBackupStore) FailEndedBackups(ctx context.Context, endedAt time.Tim
 		byKey[ops[i].Key] = ops[i]
 	}
 
-	changed := 0
+	var changed []backup.ID
 
 	for id := range s.data.backups {
 		r := s.data.backups[id]
@@ -2870,18 +2870,60 @@ func (s *fakeBackupStore) FailEndedBackups(ctx context.Context, endedAt time.Tim
 		}
 
 		r.State = backup.StateFailed
-		r.Error = op.LastError
-
-		if r.Error == "" {
-			r.Error = backup.EndedWithoutFinishText
-		}
+		r.Error = backup.StoppedFailure().Text()
 
 		r.EndedAt = endedAt
 		s.data.backups[id] = r
-		changed++
+		changed = append(changed, r.ID)
+
+		if err := s.appendFailedEntry(ctx, r.ID, endedAt, backup.StoppedFailure()); err != nil {
+			return nil, err
+		}
 	}
 
 	return changed, nil
+}
+
+// LastGoodBackup implements backup.Registry.
+func (s *fakeBackupStore) LastGoodBackup(ctx context.Context) (time.Time, error) {
+	ops, err := s.DurableOperationsPort().List(ctx, durable.Filter{Kind: backup.OperationKind, States: nil, Limit: 0})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read backup operations: %w", err)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return time.Time{}, errFakeClosed
+	}
+
+	started := map[backup.ID]bool{}
+	for i := range ops {
+		var input struct {
+			ID      backup.ID `json:"id"`
+			Restore string    `json:"restore"`
+		}
+		if json.Unmarshal(ops[i].Input, &input) != nil || backup.OperationKey(input.ID) != ops[i].Key {
+			continue
+		}
+		if _, parseErr := backup.ParseRestoreID(input.Restore); parseErr == nil {
+			started[input.ID] = true
+		}
+	}
+	for id := range s.data.restores {
+		started[s.data.restores[id].PreBackupID] = true
+	}
+
+	var last time.Time
+
+	for id := range s.data.backups {
+		r := s.data.backups[id]
+		if r.State == backup.StateSucceeded && !started[r.ID] && r.EndedAt.After(last) {
+			last = r.EndedAt
+		}
+	}
+
+	return last, nil
 }
 
 // GetRestore implements backup.RestoreRegistry.
@@ -3318,14 +3360,14 @@ func TestBackupDetectsRefinishAllowed(t *testing.T) {
 	claim := fakeOperationClaim(t, s, r, "test", time.Hour)
 
 	_, finishErr := s.FinishBackup(
-		t.Context(), claim.Step(backup.StepFinish), r.ID, backup.StateSucceeded, "", fakeTime(), "1",
+		t.Context(), claim.Step(backup.StepFinish), r.ID, succeededEnd(fakeTime(), "1"),
 	)
 	if finishErr != nil {
 		t.Fatalf("finish backup: %v", finishErr)
 	}
 
 	redone, err := s.FinishBackup(
-		t.Context(), claim.Step("probe"), r.ID, backup.StateFailed, "again", fakeTime(), "",
+		t.Context(), claim.Step("probe"), r.ID, failedEnd(fakeTime()),
 	)
 	if err != nil {
 		t.Fatalf("finish a finished backup without the running check: %v", err)
@@ -3362,7 +3404,7 @@ func TestBackupDetectsOldestFirst(t *testing.T) {
 		claim := fakeOperationClaim(t, s, r, "test", time.Hour)
 
 		_, finishErr := s.FinishBackup(
-			t.Context(), claim.Step(backup.StepFinish), r.ID, backup.StateSucceeded, "", fakeTime(), "1",
+			t.Context(), claim.Step(backup.StepFinish), r.ID, succeededEnd(fakeTime(), "1"),
 		)
 		if finishErr != nil {
 			t.Fatalf("finish backup: %v", finishErr)
@@ -3405,8 +3447,8 @@ func TestBackupDetectsNoopFailEnded(t *testing.T) {
 		t.Fatalf("fail operation: %v", err)
 	}
 
-	if n, failErr := s.FailEndedBackups(t.Context(), fakeTime()); failErr != nil || n != 0 {
-		t.Fatalf("fail ended backups = %d, %v, want 0 and no error", n, failErr)
+	if ids, failErr := s.FailEndedBackups(t.Context(), fakeTime()); failErr != nil || len(ids) != 0 {
+		t.Fatalf("fail ended backups = %d, %v, want 0 and no error", len(ids), failErr)
 	}
 
 	got, err := s.GetBackup(t.Context(), r.ID)
@@ -3436,8 +3478,8 @@ func TestBackupDetectsFailLive(t *testing.T) {
 
 	fakeOperationClaim(t, s, r, "test", time.Hour)
 
-	if n, err := s.FailEndedBackups(t.Context(), fakeTime()); err != nil || n != 1 {
-		t.Fatalf("fail ended backups = %d, %v, want 1 and no error", n, err)
+	if ids, err := s.FailEndedBackups(t.Context(), fakeTime()); err != nil || len(ids) != 1 {
+		t.Fatalf("fail ended backups = %d, %v, want 1 and no error", len(ids), err)
 	}
 
 	got, err := s.GetBackup(t.Context(), r.ID)
@@ -3485,7 +3527,7 @@ func staleFinish(t *testing.T, s *fakeBackupStore) error {
 	}
 
 	_, err := s.FinishBackup(
-		t.Context(), stale.Step(backup.StepFinish), r.ID, backup.StateSucceeded, "", fakeTime(), "1",
+		t.Context(), stale.Step(backup.StepFinish), r.ID, succeededEnd(fakeTime(), "1"),
 	)
 
 	return err
@@ -3554,21 +3596,43 @@ func (s *fakeBackupStore) SaveWorkspaceRecording(
 	return s.SaveWorkspace(ctx, w, fence)
 }
 
+// appendFailedEntry chains the audit entry of the failed backup id in the log of
+// the installation. The caller holds the lock.
+func (s *fakeBackupStore) appendFailedEntry(
+	_ context.Context, id backup.ID, at time.Time, failure backup.Failure,
+) error {
+	e := backup.FailedEntry(id, at, failure)
+	if err := e.Validate(); err != nil {
+		return err
+	}
+
+	scope := audit.ServerScope.String()
+	chain := s.data.audit[scope]
+	prevHash := ""
+
+	if len(chain) > 0 {
+		prevHash = chain[len(chain)-1].Hash
+	}
+
+	e.Sequence = int64(len(chain)) + 1
+	e.PrevHash = prevHash
+	e.Hash = audit.ComputeHash(e, prevHash)
+	s.data.audit[scope] = append(chain, e)
+
+	return nil
+}
+
 // finishRow moves the running row id to state with the error text and the
 // end time, and returns the finished row. A missing row reports
-// backup.ErrNotFound, a row that is not running or another state reports
+// backup.ErrNotFound, a row that is not running reports
 // backup.ErrNotRunning. A succeeded finish commits only on the attempt that
 // the row records, and reports durable.ErrClaimLost otherwise.
 func (s *fakeBackupStore) finishRow(
-	id backup.ID, state backup.State, errText string, endedAt time.Time, attempt string,
+	id backup.ID, end backup.End,
 ) (backup.Record, error) {
 	r, ok := s.data.backups[id.String()]
 	if !ok {
 		return backup.Record{}, backup.ErrNotFound
-	}
-
-	if state != backup.StateSucceeded && state != backup.StateFailed {
-		return backup.Record{}, backup.ErrNotRunning
 	}
 
 	if r.State != backup.StateRunning && !s.allowRefinish {
@@ -3577,8 +3641,8 @@ func (s *fakeBackupStore) finishRow(
 
 	// A succeeded finish names an attempt in the allowlist, as the adapters
 	// require. The empty attempt is refused too.
-	if state == backup.StateSucceeded {
-		if err := backup.ValidAttempt(attempt); err != nil {
+	if end.State() == backup.StateSucceeded {
+		if err := backup.ValidAttempt(end.Attempt); err != nil {
 			return backup.Record{}, err
 		}
 	}
@@ -3587,13 +3651,13 @@ func (s *fakeBackupStore) finishRow(
 	// Defense in depth: the fence check of the caller already refused a claim
 	// that another holder took. This check stays so that the row never
 	// reads succeeded on an attempt that the caller did not check.
-	if state == backup.StateSucceeded && r.Attempt != attempt {
+	if end.State() == backup.StateSucceeded && r.Attempt != end.Attempt {
 		return backup.Record{}, durable.ErrClaimLost
 	}
 
-	r.State = state
-	r.Error = errText
-	r.EndedAt = endedAt
+	r.State = end.State()
+	r.Error = end.Failure.Text()
+	r.EndedAt = end.EndedAt
 	s.data.backups[id.String()] = r
 
 	return r, nil
@@ -3800,4 +3864,14 @@ func TestBackupHoldsNoSessionKey(t *testing.T) {
 	if !slices.Contains(backup.EmptiedTables, backup.TableSessionKeys) {
 		t.Fatalf("a restore does not empty the table %s", backup.TableSessionKeys)
 	}
+}
+
+// succeededEnd returns the end of a good backup.
+func succeededEnd(at time.Time, attempt string) backup.End {
+	return backup.End{EndedAt: at, Failure: backup.Failure{}, Attempt: attempt}
+}
+
+// failedEnd returns the end of a failed backup.
+func failedEnd(at time.Time) backup.End {
+	return backup.End{EndedAt: at, Failure: backup.StoppedFailure(), Attempt: ""}
 }

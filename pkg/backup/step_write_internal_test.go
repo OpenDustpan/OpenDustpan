@@ -205,10 +205,8 @@ func (r *stepRegistry) RecordBackupAttempt(
 
 // FinishBackup ends the running row id with state, as the registry does for a
 // failed finish. A succeeded finish is not used by the tests of this fake.
-//
-//nolint:revive // The method implements backup.Registry, whose FinishBackup signature has seven parameters.
 func (r *stepRegistry) FinishBackup(
-	_ context.Context, _ durable.StepFence, id ID, state State, errText string, endedAt time.Time, _ string,
+	_ context.Context, _ durable.StepFence, id ID, end End,
 ) (Record, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -222,9 +220,9 @@ func (r *stepRegistry) FinishBackup(
 		return Record{}, ErrNotRunning
 	}
 
-	row.State = state
-	row.Error = errText
-	row.EndedAt = endedAt
+	row.State = end.State()
+	row.Error = end.Failure.Text()
+	row.EndedAt = end.EndedAt
 	r.rows[id] = row
 
 	return row, nil
@@ -313,7 +311,7 @@ func stepService(target blob.Store, reg *stepRegistry, ops *stepOps) *Service {
 		jobs: nil, exporter: stepExporter{}, kinds: stepKinds{}, registry: reg,
 		source: newStepTarget(), opener: nil, target: target, targetName: "test",
 		now: time.Now, version: "test", maxSQL: 0, maxUnverified: 0, runner: nil,
-		operations: ops, lease: 0, logger: slog.New(slog.DiscardHandler),
+		operations: ops, lease: 0, logger: slog.New(slog.DiscardHandler), onFailure: nil,
 	}
 }
 

@@ -7811,45 +7811,6 @@ func (q *Queries) ExpireRunnerClaimsWithoutSession(ctx context.Context, runnerID
 	return err
 }
 
-const failEndedBackups = `-- name: FailEndedBackups :execrows
-UPDATE backups
-SET state = 'failed',
-    error = COALESCE(NULLIF((
-        SELECT o.last_error FROM durable_operations AS o
-        WHERE o.start_key = ?1 || backups.id
-          AND o.kind = ?2), ''), ?3),
-    ended_at_ms = ?4
-WHERE state = 'running'
-  AND EXISTS (
-      SELECT 1 FROM durable_operations AS o
-      WHERE o.start_key = ?1 || backups.id
-        AND o.kind = ?2
-        AND o.state IN ('failed', 'canceled'))
-`
-
-type FailEndedBackupsParams struct {
-	Prefix    string
-	Kind      string
-	Fallback  string
-	EndedAtMs sql.NullInt64
-}
-
-// Marks failed each running backup whose operation ended failed or canceled
-// without a finish write. The error text is the last error of the
-// operation, or sqlc.arg('fallback') when it holds none.
-func (q *Queries) FailEndedBackups(ctx context.Context, arg FailEndedBackupsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, failEndedBackups,
-		arg.Prefix,
-		arg.Kind,
-		arg.Fallback,
-		arg.EndedAtMs,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const failEndedStoreChecks = `-- name: FailEndedStoreChecks :execrows
 UPDATE store_checks
 SET state = 'failed',
@@ -21591,6 +21552,37 @@ func (q *Queries) LastDurableStepAt(ctx context.Context, operationID string) (in
 	return done_at_ms, err
 }
 
+const lastGoodBackup = `-- name: LastGoodBackup :one
+SELECT CAST(COALESCE(MAX(b.ended_at_ms), 0) AS INTEGER) AS ended_at_ms
+FROM backups AS b
+WHERE b.state = 'succeeded'
+  AND NOT EXISTS (SELECT 1 FROM restores AS r WHERE r.pre_backup_id = b.id)
+  AND NOT EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.start_key = ?1 || b.id
+        AND o.kind = ?2
+        AND CASE WHEN json_valid(CAST(o.input AS TEXT))
+            THEN json_extract(CAST(o.input AS TEXT), '$.id') = b.id
+             AND json_extract(CAST(o.input AS TEXT), '$.restore') GLOB 'rst-????????????????????'
+             AND substr(json_extract(CAST(o.input AS TEXT), '$.restore'), 5) NOT GLOB '*[^a-z2-7]*'
+            ELSE 0 END)
+`
+
+type LastGoodBackupParams struct {
+	Prefix string
+	Kind   string
+}
+
+// The newest end time of a succeeded backup that no restore started, 0 when
+// none exists. A restore that stops before applying never links its row to
+// the backup. The operation already names the restore at the start.
+func (q *Queries) LastGoodBackup(ctx context.Context, arg LastGoodBackupParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, lastGoodBackup, arg.Prefix, arg.Kind)
+	var ended_at_ms int64
+	err := row.Scan(&ended_at_ms)
+	return ended_at_ms, err
+}
+
 const lastSelfServiceBlueprintVersion = `-- name: LastSelfServiceBlueprintVersion :one
 SELECT CAST(COALESCE(MAX(v.number), 0) AS BIGINT) AS number
 FROM self_service_blueprint_versions AS v
@@ -23537,6 +23529,48 @@ func (q *Queries) ListEnabledFollowTriggers(ctx context.Context, namespace strin
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEndedBackups = `-- name: ListEndedBackups :many
+SELECT b.id
+FROM backups AS b
+WHERE b.state = 'running'
+  AND EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.start_key = ?1 || b.id
+        AND o.kind = ?2
+        AND o.state IN ('failed', 'canceled'))
+ORDER BY b.id
+`
+
+type ListEndedBackupsParams struct {
+	Prefix string
+	Kind   string
+}
+
+// The IDs of the running backups whose operation ended failed or canceled
+// without a finish write.
+func (q *Queries) ListEndedBackups(ctx context.Context, arg ListEndedBackupsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listEndedBackups, arg.Prefix, arg.Kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
