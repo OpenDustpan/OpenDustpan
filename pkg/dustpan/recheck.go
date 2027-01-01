@@ -194,3 +194,13 @@ func (a lateRefusalAudit) entry(ctx context.Context, refusal recheck.Refusal) au
 		Origin:        nil,
 	}
 }
+
+// sameRights compares the credential and the rights that the request keeps
+// from the first lookup. Only the display name may change.
+func sameRights(first, now identity.Principal) bool {
+	return first.Subject == now.Subject && first.Kind == now.Kind && first.Admin == now.Admin &&
+		first.IsBootstrap() == now.IsBootstrap() && first.Credential == now.Credential &&
+		first.TokenID == now.TokenID && first.JobID == now.JobID &&
+		first.TemporaryAdministrator == now.TemporaryAdministrator &&
+		first.TemporaryExpiresAt.Equal(now.TemporaryExpiresAt) && first.TokenExpiresAt.Equal(now.TokenExpiresAt)
+}
