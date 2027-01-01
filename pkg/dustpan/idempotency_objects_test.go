@@ -32,6 +32,8 @@ func namedParams() map[string]bool {
 		"revision": false, "tag": false, "fingerprint": false, "system": false, "version": false,
 		"subscription_id": false, "view_id": false, "runner": false, "sink_id": false,
 		"unit_id": false, "trigger_id": false, "rule_id": false,
+		"attachment": false, "job_id": false, "attempt": false, "invocation": false,
+		"key_id": false, "pool": true,
 	}
 }
 
@@ -60,7 +62,15 @@ func keyedByName(t *testing.T) []keyedPath {
 
 			id := strings.Trim(string(op["operationId"]), `"`)
 			if _, keyed := headertest.KeptRecords()[id]; keyed && hasNamedParam(t, path) {
-				out = append(out, keyedPath{id, strings.ToUpper(method), path})
+				// These four operations use runnerpools.keyedControl, which deliberately
+				// replays without resolving the pool after a rename or delete. Its
+				// contract has separate tests in runnerpools/pool_replay_test.go.
+				switch id {
+				case "deleteRunnerPool", "updateRunnerPool", "createRunnerJoinToken", "revokeRunnerJoinToken":
+					continue
+				default:
+					out = append(out, keyedPath{id, strings.ToUpper(method), path})
+				}
 			}
 		}
 	}
@@ -236,7 +246,7 @@ func askWith(t *testing.T, srv *dustpan.Server, request string, c reuseCall, key
 	return rec
 }
 
-// TestAKeyNeverAnswersForANewObject sends each operation that names an object by a name
+// TestAKeyNeverAnswersForANewObject sends each object-bound operation with a name
 // two times with one key: before and after the object is deleted and made again. The
 // second answer refuses the key, because nothing was written to the new object.
 func TestAKeyNeverAnswersForANewObject(t *testing.T) {
