@@ -266,7 +266,7 @@ func testRestoreReportsRetractions(t *testing.T, newStore RestoreFactory) {
 
 	c.retractAfter(t)
 
-	_, err := ps.dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, ps.dst))
+	_, err := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
 	mustDo(t, "stage the backup", err)
 
 	got, err := keeper.ApplyStagingKeepingAccess(t.Context())
@@ -439,7 +439,7 @@ func backupOf(t *testing.T, s RestoreStore) func(t *testing.T, kind RestoreKind)
 	return func(t *testing.T, kind RestoreKind) {
 		t.Helper()
 
-		_, err := ps.dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, ps.dst))
+		_, err := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
 		mustDo(t, "stage the backup", err)
 		ApplyStagedAs(t, ps.dst, kind)
 	}

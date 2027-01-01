@@ -41,7 +41,7 @@ func exportShreds(t *testing.T, s RestoreShredStore) shredExport {
 func (e shredExport) restore(t *testing.T, s RestoreShredStore, kind RestoreKind) {
 	t.Helper()
 
-	if _, err := s.StagePortable(t.Context(), e.sink.read, e.sum, e.files, StageAs(t, s)); err != nil {
+	if _, err := s.StagePortable(t.Context(), e.sink.read, backup.WantOf(e.sum), e.files, StageAs(t, s)); err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}
 

@@ -126,7 +126,7 @@ func testRestoreCountsWaitingNotifications(t *testing.T, newStore RestoreFactory
 			ps := portableRestoreStores(t, s, s)
 			sink, sum, files := exportPortable(t, ps.src)
 
-			_, err := ps.dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, ps.dst))
+			_, err := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
 			mustDo(t, "stage the backup", err)
 
 			keeper, ok := s.(backup.AccessKeepingApplier)

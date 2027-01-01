@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"errors"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"slices"
 	"strings"
 	"testing"
@@ -41,7 +42,7 @@ func testRestoreOpenings(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 	before := dst.Holds(t)
 	files, sum, descs := PortableFiles(t, src.Store)
 	stage := func() {
-		_, stageErr := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+		_, stageErr := dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, dst.Store))
 		if stageErr != nil {
 			t.Fatal(stageErr)
 		}
