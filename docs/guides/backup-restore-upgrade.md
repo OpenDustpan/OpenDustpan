@@ -871,6 +871,8 @@ The commands use the file `access.header` and the variable `api` of [Operate a r
 curl -q -fsS -H @access.header -d '{}' "$server/api/dustpan/v1/maintenance/enter"
 ```
 
+Let the running jobs end before you enter maintenance mode. In maintenance mode a runner cannot renew the lease of its job. Under many writes, the entry itself can delay a renewal too. The lease is 90 seconds, unless the pool sets another value. Shortly before it ends, the runner stops the tool at once. Changes that the tool did not save yet are then not in the state. When a runner polls again, a plan or a preview runs again. A job that was changing resources fails with a message like this one: `the executor stopped during step "<name>", which can change resources: read the state of the unit before you start a new job`. Compare the state with the real resources before you start it again.
+
 These are steps 3 and 4, for the pool `ci` of one namespace:
 
 ```sh

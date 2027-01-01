@@ -382,15 +382,6 @@ FROM namespaces
 WHERE name = $1
 FOR SHARE;
 
--- name: GetFailoverVersionForUpdate :one
--- Locks the namespace row FOR UPDATE so concurrent audit appends of one
--- namespace wait for each other: the next append reads the new last entry.
--- A promotion still waits the same way, so the fence still holds.
-SELECT failover_version
-FROM namespaces
-WHERE name = $1
-FOR UPDATE;
-
 -- name: CreateStack :execrows
 INSERT INTO stacks (namespace, project, name, id, version, created_at_ms, updated_at_ms)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -3444,6 +3435,108 @@ SELECT pg_advisory_xact_lock_shared(
 -- Takes the exclusive form of the lock of LockNamespaceCreatesShared.
 SELECT pg_advisory_xact_lock(
   hashtextextended('namespace-creates:' || current_schema() || ':' || sqlc.arg(namespace)::text, 0));
+
+-- name: LockNamespaceQueueExclusive :one
+-- Takes the write queue of a namespace alone, starts the limit of the time that
+-- a write keeps a namespace, and then locks the row of the namespace FOR UPDATE. Each
+-- part reads the answer of the part before it, so the order is fixed. It is one
+-- statement, so that a write does not need another round trip.
+--
+-- A row lock at READ COMMITTED reads the newest committed version of the row, also when
+-- the statement waited in the queue. So the version is the one that a promotion wrote.
+--
+-- The answer is no row, and no lock, when the connection has no search path. The version
+-- is -1 for a namespace that does not exist.
+-- The setting opendustpan.hold_end holds the start of the transaction and the time at
+-- which the hold ends, in epoch milliseconds. A value that does not name the start of
+-- this transaction does not count, so a preset value cannot turn the limit off. A second queue
+-- finds its own value and does not start the limit again. PostgreSQL does not restart a running timer for a new value, so the
+-- statement turns the timer off first. A smaller value of the operator keeps its timer.
+WITH held AS MATERIALIZED (
+    SELECT pg_advisory_xact_lock(k.key)::text AS lock
+    FROM (
+        SELECT hashtextextended(NULLIF(current_setting('search_path'), '') || ':namespace write queue:' || sqlc.arg(name)::text, 0) AS key
+    ) AS k
+    WHERE k.key IS NOT NULL
+), limited AS MATERIALIZED (
+    SELECT (CASE
+        WHEN starts_with(current_setting('opendustpan.hold_end', true),
+            (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':')
+        THEN current_setting('opendustpan.hold_end')
+        WHEN current_setting('transaction_timeout')::interval > '0'
+            AND current_setting('transaction_timeout')::interval <= '20s'
+        THEN set_config('opendustpan.hold_end', held.lock
+            || (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':'
+            || (extract(epoch FROM
+            transaction_timestamp() + current_setting('transaction_timeout')::interval) * 1000)::bigint::text, true)
+        ELSE left(set_config('transaction_timeout',
+            held.lock || left(set_config('transaction_timeout', '0', true), 0) || '20s', true), 0)
+            || set_config('opendustpan.hold_end',
+                held.lock || (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':'
+                    || (extract(epoch FROM clock_timestamp()) * 1000 + 20000)::bigint::text, true)
+    END)::text AS hold_limit
+    FROM held
+)
+SELECT COALESCE((
+    SELECT n.failover_version FROM namespaces AS n
+    WHERE n.name = sqlc.arg(name)::text AND limited.hold_limit <> ''
+    FOR UPDATE
+), -1)::bigint AS failover_version
+FROM limited;
+
+-- name: LockNamespaceQueueShared :one
+-- Takes the write queue of a namespace next to other shared writes, starts the limit of
+-- the time that a write keeps a namespace, and then locks the row of the namespace FOR SHARE. Each
+-- part reads the answer of the part before it, so the order is fixed. It is one
+-- statement, so that a write does not need another round trip.
+--
+-- A row lock at READ COMMITTED reads the newest committed version of the row, also when
+-- the statement waited in the queue. So the version is the one that a promotion wrote.
+--
+-- The answer is no row, and no lock, when the connection has no search path. The version
+-- is -1 for a namespace that does not exist.
+-- The setting opendustpan.hold_end holds the start of the transaction and the time at
+-- which the hold ends, in epoch milliseconds. A value that does not name the start of
+-- this transaction does not count, so a preset value cannot turn the limit off. A second queue
+-- finds its own value and does not start the limit again. PostgreSQL does not restart a running timer for a new value, so the
+-- statement turns the timer off first. A smaller value of the operator keeps its timer.
+WITH held AS MATERIALIZED (
+    SELECT pg_advisory_xact_lock_shared(k.key)::text AS lock
+    FROM (
+        SELECT hashtextextended(NULLIF(current_setting('search_path'), '') || ':namespace write queue:' || sqlc.arg(name)::text, 0) AS key
+    ) AS k
+    WHERE k.key IS NOT NULL
+), limited AS MATERIALIZED (
+    SELECT (CASE
+        WHEN starts_with(current_setting('opendustpan.hold_end', true),
+            (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':')
+        THEN current_setting('opendustpan.hold_end')
+        WHEN current_setting('transaction_timeout')::interval > '0'
+            AND current_setting('transaction_timeout')::interval <= '20s'
+        THEN set_config('opendustpan.hold_end', held.lock
+            || (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':'
+            || (extract(epoch FROM
+            transaction_timestamp() + current_setting('transaction_timeout')::interval) * 1000)::bigint::text, true)
+        ELSE left(set_config('transaction_timeout',
+            held.lock || left(set_config('transaction_timeout', '0', true), 0) || '20s', true), 0)
+            || set_config('opendustpan.hold_end',
+                held.lock || (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':'
+                    || (extract(epoch FROM clock_timestamp()) * 1000 + 20000)::bigint::text, true)
+    END)::text AS hold_limit
+    FROM held
+)
+SELECT COALESCE((
+    SELECT n.failover_version FROM namespaces AS n
+    WHERE n.name = sqlc.arg(name)::text AND limited.hold_limit <> ''
+    FOR SHARE
+), -1)::bigint AS failover_version
+FROM limited;
+
+-- name: LockRestoredNamespace :one
+-- Locks the row of a namespace FOR UPDATE for the swap of a restore. It takes no place in
+-- the write queue and starts no limit: a swap can take longer than the limit, and it wrote
+-- this row before in its own transaction.
+SELECT failover_version FROM namespaces WHERE name = $1 FOR UPDATE;
 
 -- name: TryLockSweep :one
 -- Takes the session lock of the retention sweep without a wait. It answers
@@ -7681,7 +7774,7 @@ LIMIT sqlc.arg(max_rows);
 -- active, so the read locks the row either way. A lock on a freeze row alone
 -- locks an existing row only.
 -- Defense in depth: the fence check of a write transaction locks the same
--- namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
+-- namespace row FOR UPDATE (LockNamespaceQueueExclusive); this lock stays so
 -- that a read outside a fenced write cannot pass a freeze create.
 SELECT f.id AS id
 FROM namespaces AS n
@@ -7699,7 +7792,7 @@ FOR SHARE OF n;
 -- and a freeze that this insert makes cannot pass a dispatch that read no
 -- freeze. A lock on the freeze row alone locks an existing row only.
 -- Defense in depth: the fence check of a write transaction locks the same
--- namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
+-- namespace row FOR UPDATE (LockNamespaceQueueExclusive); this lock stays so
 -- that an insert without that fence lock cannot pass a dispatch.
 WITH locked AS (
     SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace) FOR NO KEY UPDATE
@@ -9311,10 +9404,23 @@ SET state = sqlc.arg(state), done_at_ms = sqlc.arg(done_at_ms), attempts = sqlc.
     try_id = sqlc.arg(try_id)
 WHERE redaction_targets.redaction_id = sqlc.arg(redaction_id) AND redaction_targets.ref = sqlc.arg(ref);
 
--- name: SetTransactionTimeout :exec
+-- name: SetTransactionTimeout :one
 -- The attempt deadline of an item key transaction, on the clock of the
 -- database. The setting ends with the transaction. The value is milliseconds.
-SELECT set_config('transaction_timeout', sqlc.arg(timeout_ms)::text, true);
+-- It never goes past the end of the hold of the namespace, and it is at most 20 seconds,
+-- also when the clock of the database host goes back. The answer is the
+-- value that it set, in milliseconds. PostgreSQL does not restart a running timer for a new value,
+-- so the statement turns the timer off first.
+SELECT (extract(epoch FROM set_config('transaction_timeout',
+    left(set_config('transaction_timeout', '0', true), 0) || GREATEST(1, LEAST(
+        sqlc.arg(timeout_ms)::bigint,
+        20000,
+        CASE WHEN starts_with(current_setting('opendustpan.hold_end', true),
+            (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':')
+        THEN split_part(current_setting('opendustpan.hold_end'), ':', 2)::bigint
+            - (extract(epoch FROM clock_timestamp()) * 1000)::bigint
+        END
+    ))::text, true)::interval) * 1000)::bigint AS effective;
 
 -- name: InsertJobPlan :exec
 -- The caller checks the fence and the claim in the same transaction.

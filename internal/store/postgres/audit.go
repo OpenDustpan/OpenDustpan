@@ -164,6 +164,13 @@ func (s *Store) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, e
 // outside such a transaction.
 type serverAuditTx struct {
 	q *db.Queries
+	// open lets the transaction lock namespaces alone, after the lock of @server.
+	open auditlock.Open
+}
+
+// onQueries returns fn as a step of a transaction that holds the lock of @server.
+func onQueries(fn func(q *db.Queries) error) func(tx serverAuditTx) error {
+	return func(tx serverAuditTx) error { return fn(tx.q) }
 }
 
 // Queries implements lockedTx.
@@ -217,12 +224,14 @@ func takeServerAuditLock(ctx context.Context, q *db.Queries) error {
 // an append of an entry of @server that runs without the lock does not
 // compile.
 func runServerAuditTx(ctx context.Context, run txRunner, fn func(tx serverAuditTx) error) error {
-	return run(ctx, func(q *db.Queries) error {
+	return openTx(ctx, run, func(open auditlock.Open) error {
+		q := open.Queries()
+
 		if err := takeServerAuditLock(ctx, q); err != nil {
 			return err
 		}
 
-		return fn(serverAuditTx{q: q})
+		return fn(serverAuditTx{q: q, open: open.WithServerLock()})
 	})
 }
 
@@ -244,7 +253,7 @@ func (s *Store) inServerAuditTxHandle(
 			return err
 		}
 
-		return fn(tx, serverAuditTx{q: q})
+		return fn(tx, serverAuditTx{q: q, open: auditlock.NewOpen(q).WithServerLock()})
 	}, func(tx pgx.Tx) error {
 		_, err := readWritable(ctx, tx, readStateSQL, nil, s.binaryVersion)
 
@@ -407,7 +416,7 @@ func (s *Store) inLockedAuditedTx(
 	}
 
 	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
-		locked, err := auditlock.Fence(ctx, tx.q, fence)
+		locked, err := auditlock.Fence(ctx, tx.open, fence)
 		if err != nil {
 			return err
 		}
@@ -786,8 +795,8 @@ func insertPlacedEntry(
 func (s *Store) inFencedUpdateTx(
 	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
-	return s.inTx(ctx, func(q *db.Queries) error {
-		tx, err := auditlock.Fence(ctx, q, fence)
+	return openTx(ctx, s.inTx, func(open auditlock.Open) error {
+		tx, err := auditlock.Fence(ctx, open, fence)
 		if err != nil {
 			return err
 		}
@@ -802,8 +811,8 @@ func (s *Store) inFencedUpdateTx(
 func (s *Store) inControlFencedUpdateTx(
 	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
-	return s.inControlTx(ctx, func(q *db.Queries) error {
-		tx, err := auditlock.Fence(ctx, q, fence)
+	return openTx(ctx, s.inControlTx, func(open auditlock.Open) error {
+		tx, err := auditlock.Fence(ctx, open, fence)
 		if err != nil {
 			return err
 		}
@@ -819,8 +828,8 @@ func (s *Store) inControlFencedUpdateTx(
 func (s *Store) inMinimumFencedUpdateTx(
 	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
-	return s.inMinimumTx(ctx, func(q *db.Queries) error {
-		tx, err := auditlock.Fence(ctx, q, fence)
+	return openTx(ctx, s.inMinimumTx, func(open auditlock.Open) error {
+		tx, err := auditlock.Fence(ctx, open, fence)
 		if err != nil {
 			return err
 		}

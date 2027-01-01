@@ -33,6 +33,7 @@ func TestErrorWrapsTheSentinelsOfItsClass(t *testing.T) {
 		{storeerr.Capacity, false},
 		{storeerr.Busy, false},
 		{storeerr.StatementTimeout, false},
+		{storeerr.TransactionTimeout, false},
 		{storeerr.Class("not a class"), false},
 	}
 

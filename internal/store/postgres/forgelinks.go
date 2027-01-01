@@ -123,7 +123,7 @@ func (f forgeLinks) AcceptRequest(
 	err := f.s.inAuditedTxOf(ctx, &e, func(tx serverAuditTx) error {
 		var acceptErr error
 
-		accepted, acceptErr = forgelinkstore.ApplyAccept(ctx, linkTx{requestTx(tx)}, a)
+		accepted, acceptErr = forgelinkstore.ApplyAccept(ctx, linkTx{requestTx{q: tx.q}}, a)
 		if acceptErr != nil || accepted.Replaced == "" {
 			return acceptErr
 		}

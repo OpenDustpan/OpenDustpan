@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +26,9 @@ import (
 // the same time.
 const raceWriters = 8
 
+// errQueueHeld reports a waiting append that holds the write queue.
+var errQueueHeld = errors.New("the waiting append holds the write queue")
+
 // errRaceNoGrant reports an expiry that did not end one grant.
 var errRaceNoGrant = errors.New("the expiry did not end one grant")
 
@@ -33,7 +37,7 @@ var errRaceNoGrant = errors.New("the expiry did not end one grant")
 func lockedForTest(t *testing.T, s *Store, ns namespace.Name) auditlock.Tx {
 	t.Helper()
 
-	locked, err := auditlock.Namespace(t.Context(), s.queries, ns)
+	locked, err := auditlock.Namespace(t.Context(), auditlock.NewOpen(s.queries), ns)
 	if err != nil {
 		t.Fatalf("lock %s: %v", ns, err)
 	}
@@ -337,8 +341,8 @@ func TestAppendNeedsTheLockOfItsNamespace(t *testing.T) {
 	txs := map[string]lockedTx{
 		"no lock":                       auditlock.Tx{},
 		"the lock of another namespace": lockedForTest(t, fx.Store, "other"),
-		"the lock of @server":           serverAuditTx{q: fx.queries},
-		"no lock of @server":            serverAuditTx{q: nil},
+		"the lock of @server":           serverAuditTx{q: fx.queries, open: auditlock.Open{}},
+		"no lock of @server":            serverAuditTx{q: nil, open: auditlock.Open{}},
 	}
 
 	for name, tx := range txs {
@@ -366,12 +370,12 @@ func TestAuditLockRefusals(t *testing.T) {
 	ctx, q := t.Context(), fx.queries
 
 	fence := func(f namespace.Fence) error {
-		_, err := auditlock.Fence(ctx, q, f)
+		_, err := auditlock.Fence(ctx, auditlock.NewOpen(q), f)
 
 		return err
 	}
 	existing := func(ns namespace.Name) error {
-		_, err := auditlock.Existing(ctx, q, ns)
+		_, err := auditlock.Existing(ctx, auditlock.NewOpen(q), ns)
 
 		return err
 	}
@@ -621,6 +625,21 @@ func TestWaitingAppendHoldsNoNamespaceRow(t *testing.T) {
 		_, err := tx.Exec(t.Context(), "SELECT 1 FROM namespaces WHERE name = 'acme' FOR UPDATE NOWAIT")
 		if err != nil {
 			return fmt.Errorf("lock the namespace row next to the waiting append: %w", err)
+		}
+
+		// The waiting append has no place in the write queue either, so this transaction
+		// can take the queue alone.
+		_, rest, _ := strings.Cut(auditlock.SharedQueueSQL, "WITH held AS MATERIALIZED (")
+		take, _, _ := strings.Cut(rest, ")\nSELECT (CASE")
+		alone := strings.Replace(take, "pg_advisory_xact_lock_shared", "pg_try_advisory_xact_lock", 1)
+
+		var free string
+		if err = tx.QueryRow(t.Context(), alone, "acme").Scan(&free); err != nil || free != "true" {
+			return fmt.Errorf(
+				"take the write queue next to the waiting append: %q, %w",
+				free,
+				errors.Join(errQueueHeld, err),
+			)
 		}
 
 		return nil

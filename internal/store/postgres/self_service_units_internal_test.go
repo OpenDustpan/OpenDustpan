@@ -119,7 +119,7 @@ type dyingUnitTx struct {
 }
 
 func (d dyingUnitTx) Provision(ctx context.Context, p *selfservice.Provision) (identity.Object, error) {
-	locked, err := auditlock.Fence(ctx, d.q, d.fence)
+	locked, err := auditlock.Fence(ctx, auditlock.NewOpen(d.q), d.fence)
 	if err != nil {
 		return identity.Object{}, fmt.Errorf("lock the namespace: %w", err)
 	}

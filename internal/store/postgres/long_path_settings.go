@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"opendustpan.org/opendustpan/internal/store/pgtransport"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -15,6 +16,9 @@ const (
 	// SettingIdleInTransactionTimeout is the key of the idle-in-transaction
 	// timeout of each connection of the pool.
 	SettingIdleInTransactionTimeout = "database.postgres.idleInTransactionTimeout"
+	// SettingFencedWriteTimeout is the key of the longest time that a write keeps
+	// a namespace.
+	SettingFencedWriteTimeout = "database.postgres.fencedWriteTimeout"
 	// SettingClientConnectionCheckInterval is the key of the interval at
 	// which the PostgreSQL server checks that a client of a connection of the
 	// store is still there.
@@ -44,6 +48,12 @@ const (
 // database layer holds no value. Register the declarations only for a
 // PostgreSQL store.
 func SettingDeclarations() []setting.Declaration {
+	return append(sessionLimitDeclarations(), longWorkDeclarations()...)
+}
+
+// sessionLimitDeclarations returns the bounds of each connection of the pool and of each
+// write in a namespace.
+func sessionLimitDeclarations() []setting.Declaration {
 	return []setting.Declaration{
 		{
 			Key: SettingStatementTimeout, Level: setting.LevelInstallation, Kind: setting.KindString,
@@ -60,6 +70,14 @@ func SettingDeclarations() []setting.Declaration {
 			Limit: 0,
 		},
 		{
+			Key: SettingFencedWriteTimeout, Level: setting.LevelInstallation, Kind: setting.KindString,
+			Default: auditlock.HoldLimit.String(), Secret: false, Database: false,
+			StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
+			Doc: "The longest time that a write keeps a namespace in the PostgreSQL store, from the moment that the " +
+				"write holds the namespace.",
+			Limit: 0,
+		},
+		{
 			Key: SettingClientConnectionCheckInterval, Level: setting.LevelInstallation, Kind: setting.KindString,
 			Default: clientCheckInterval.String(), Secret: false, Database: false,
 			StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
@@ -67,6 +85,12 @@ func SettingDeclarations() []setting.Declaration {
 				"is still there.",
 			Limit: 0,
 		},
+	}
+}
+
+// longWorkDeclarations returns the bounds of the work that runs for longer.
+func longWorkDeclarations() []setting.Declaration {
+	return []setting.Declaration{
 		{
 			Key: SettingBackupStatementTimeout, Level: setting.LevelInstallation, Kind: setting.KindString,
 			Default: backupStatementTimeout.String(), Secret: false, Database: false,

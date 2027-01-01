@@ -74,7 +74,7 @@ func TestFollowsDeliveryRefusalNeedsANamespace(t *testing.T) {
 	fixture := terminalFixture(t, s, refuseCorruptDelivery)
 	fixture.CheckNeedsLock(t, func(_, _ namespace.Fence, bad storetest.DueRow) error {
 		return s.inTx(t.Context(), func(q *db.Queries) error {
-			locked, err := auditlock.Namespace(t.Context(), q, "")
+			locked, err := auditlock.Namespace(t.Context(), auditlock.NewOpen(q), "")
 			if err != nil {
 				return err
 			}

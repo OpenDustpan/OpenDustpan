@@ -1404,7 +1404,9 @@ func (r *Runners) ClaimSweep(
 		found   bool
 	)
 
-	err := r.store.inMinimumTx(ctx, func(q *db.Queries) error {
+	err := openTx(ctx, r.store.inMinimumTx, func(open auditlock.Open) error {
+		q := open.Queries()
+
 		p, _, loadErr := loadPool(ctx, q, pool)
 		if loadErr != nil {
 			return loadErr
@@ -1414,7 +1416,7 @@ func (r *Runners) ClaimSweep(
 			return checkErr
 		}
 
-		if fenceErr := checkFenceForShare(ctx, q, fence); fenceErr != nil {
+		if fenceErr := checkFenceForShare(ctx, open, fence); fenceErr != nil {
 			return fenceErr
 		}
 
@@ -1435,17 +1437,14 @@ func (r *Runners) ClaimSweep(
 	return claimed, nil
 }
 
-// checkFenceForShare holds the namespace row of fence FOR SHARE and checks its
+// checkFenceForShare takes the write queue of the namespace of fence in the shared
+// form, holds its row FOR SHARE and checks its
 // failover version. It returns namespace.ErrNotFound for a missing namespace
 // and namespace.ErrFenced for a stale version.
-func checkFenceForShare(ctx context.Context, q *db.Queries, fence namespace.Fence) error {
-	version, err := q.GetFailoverVersionForShare(ctx, fence.Namespace.String())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return namespace.ErrNotFound
-	}
-
+func checkFenceForShare(ctx context.Context, open auditlock.Open, fence namespace.Fence) error {
+	version, err := auditlock.LockShared(ctx, open, fence.Namespace)
 	if err != nil {
-		return fmt.Errorf("read failover version: %w", err)
+		return err
 	}
 
 	if version != fence.FailoverVersion {
@@ -1953,12 +1952,14 @@ func (r *Runners) inRevokingRunnerTx(
 		return err
 	}
 
-	return r.store.inControlTx(ctx, func(q *db.Queries) error {
+	return openTx(ctx, r.store.inControlTx, func(open auditlock.Open) error {
+		q := open.Queries()
+
 		if err := journalRevocation(ctx, q, rev, e[0]); err != nil {
 			return err
 		}
 
-		locked, err := auditlock.Fence(ctx, q, fence)
+		locked, err := auditlock.Fence(ctx, open, fence)
 		if err != nil {
 			return err
 		}
