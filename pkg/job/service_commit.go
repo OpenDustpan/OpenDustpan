@@ -55,7 +55,7 @@ type codedStart struct {
 // startCoded fixes the commit of the start c and stores its job, or returns the
 // job of a retry.
 func (s *service) startCoded(ctx context.Context, a Actor, origin startOrigin, c *codedStart) (Job, bool, error) {
-	code, err := s.fixCommit(ctx, a, c)
+	code, err := s.fixCommit(ctx, a, c, origin.follows)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -95,7 +95,7 @@ func (s *service) startCoded(ctx context.Context, a Actor, origin startOrigin, c
 // commit that the request names, go through the connection. The caller authorized
 // the start and the policy allows it, so nobody else learns from the answer which
 // refs exist. fixCommit runs before the transaction of the job, and never in it.
-func (s *service) fixCommit(ctx context.Context, a Actor, c *codedStart) (startCode, error) {
+func (s *service) fixCommit(ctx context.Context, a Actor, c *codedStart, f *followsAdmission) (startCode, error) {
 	var none startCode
 
 	req, spec := c.req, &c.spec
@@ -120,6 +120,12 @@ func (s *service) fixCommit(ctx context.Context, a Actor, c *codedStart) (startC
 	first, found, err := s.replayOf(ctx, a, c)
 	if err != nil || found {
 		return startCode{replay: first, replayed: found, fetch: nil, giveBack: nil, changes: nil}, err
+	}
+
+	// Defense in depth: the claim can end during this second lookup.
+	// A miss must not let an old worker read the filter or ask the Git host.
+	if deliveryErr := s.checkDelivery(ctx, f); deliveryErr != nil {
+		return none, deliveryErr
 	}
 
 	out := none

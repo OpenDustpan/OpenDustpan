@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/source"
 )
 
 func (x *followsFixture) deliveryFailure(t *testing.T, want error) {
@@ -143,29 +144,40 @@ func TestFollowsDeliveryReplay(t *testing.T) {
 		{"during replay", true, "key", 1, 0},
 		{"during miss", false, "key", 1, 0},
 		{"before source lookup", false, "plan", 1, 1},
+		{"during second miss", false, "second", 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			x, p := newCodeFollows(t)
+			filters := 0
+			x, p := newCodeFollows(t, func(c *job.ServiceConfig, _ *rig) {
+				filter := c.SourceFilter
+				c.SourceFilter = func(ctx context.Context, ns namespace.Name) (source.Filter, error) {
+					filters++
+					return filter(ctx, ns)
+				}
+			})
 			if tc.replay {
 				if _, _, err := job.StartFollows(t.Context(), x.svc, x.admission); err != nil {
 					t.Fatal(err)
 				}
 			}
 			calls, asked, fetched := x.planner.calls, len(p.asked), len(p.fetched)
+			filters = 0
 			lookups := 0
 			x.loseDeliveryAt(p, tc.at, &lookups)
 			x.deliveryFailure(t, job.ErrDeliveryLost)
-			if lookups != tc.lookups || x.planner.calls-calls != tc.plans || len(p.asked) != asked ||
-				len(p.fetched) != fetched ||
-				len(x.denials.entries) != 0 {
-				t.Fatalf(
-					"got %d lookups and %d plans, want %d and %d with no fetch or denial",
+			if lookups != tc.lookups || x.planner.calls-calls != tc.plans {
+				t.Errorf(
+					"lookups = %d, want %d, plans = %d, want %d",
 					lookups,
-					x.planner.calls-calls,
 					tc.lookups,
+					x.planner.calls-calls,
 					tc.plans,
 				)
+			}
+			if filters != 0 || len(p.asked) != asked || len(p.fetched) != fetched || len(x.denials.entries) != 0 {
+				t.Fatalf("after claim loss: %d filter reads, %d Git requests, %d fetches, %d denials",
+					filters, len(p.asked)-asked, len(p.fetched)-fetched, len(x.denials.entries))
 			}
 		})
 	}
@@ -205,7 +217,10 @@ func (x *followsFixture) loseDeliveryAt(p *codePorts, at string, lookups *int) {
 		lost = lost || at == "plan"
 		return plan(u, r)
 	}
-	p.onKey = func() { (*lookups)++; lost = lost || at == "key" }
+	p.onKey = func() {
+		(*lookups)++
+		lost = lost || at == "key" || (at == "second" && *lookups == 2)
+	}
 	x.admission.CheckDelivery = func(context.Context, namespace.Fence, job.FollowsClaim) error {
 		if lost {
 			return job.ErrDeliveryLost
