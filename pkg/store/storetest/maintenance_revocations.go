@@ -1516,7 +1516,13 @@ func revStageAndApply(t *testing.T, s RevocationStore, export revExport) {
 func revStageAndApplyAs(t *testing.T, s RevocationStore, export revExport, kind RestoreKind) {
 	t.Helper()
 
-	if _, err := s.StagePortable(t.Context(), export.sink.read, backup.WantOf(export.sum), export.files, StageAs(t, s)); err != nil {
+	if _, err := s.StagePortable(
+		t.Context(),
+		export.sink.read,
+		backup.WantOf(export.sum),
+		export.files,
+		StageAs(t, s),
+	); err != nil {
 		t.Fatalf("stage the export: %v", err)
 	}
 

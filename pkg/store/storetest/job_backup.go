@@ -226,7 +226,13 @@ func RunJobInventoryRestore(t *testing.T, h jobtest.Harness, src, dst JobInvento
 		return func() {
 			t.Helper()
 			for _, target := range []JobInventoryStore{src, dst} {
-				_, err := target.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, target))
+				_, err := target.StagePortable(
+					t.Context(),
+					PortableOpener(files),
+					backup.WantOf(sum),
+					descs,
+					StageAs(t, target),
+				)
 				if err != nil {
 					t.Fatalf("stage the job backup: %v", err)
 				}

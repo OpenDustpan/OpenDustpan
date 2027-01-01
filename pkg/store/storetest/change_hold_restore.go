@@ -142,7 +142,13 @@ func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRe
 
 			files, sum, descs := PortableFiles(t, src.Store)
 
-			_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, dst.Store))
+			_, err := dst.Store.StagePortable(
+				t.Context(),
+				PortableOpener(files),
+				backup.WantOf(sum),
+				descs,
+				StageAs(t, dst.Store),
+			)
 			if !errors.Is(err, backup.ErrCorrupt) {
 				t.Fatalf("stage a damaged hold = %v, want backup.ErrCorrupt", err)
 			}
@@ -163,7 +169,13 @@ func testHoldOfDeletedWorkspace(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 	files, sum, descs := PortableFiles(t, src.Store)
 	dst.Exec(t, restoreHoldRow(id, "job-1", holdIsOpen))
 
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, dst.Store))
+	_, err := dst.Store.StagePortable(
+		t.Context(),
+		PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		StageAs(t, dst.Store),
+	)
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}
@@ -248,7 +260,13 @@ func testHoldOfRestoredStack(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 	files, sum, descs := PortableFiles(t, src.Store)
 	dst.Exec(t, restoreHoldRow(unit.UnitID(), "job-1", holdIsOpen))
 
-	_, err = dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, dst.Store))
+	_, err = dst.Store.StagePortable(
+		t.Context(),
+		PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		StageAs(t, dst.Store),
+	)
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}
@@ -316,7 +334,13 @@ func stageHoldMerge(t *testing.T, src, dst ChangeHoldRestoreWorld) string {
 		dst.Exec(t, restoreHoldRow(row.unit, row.job, row.end))
 	}
 
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, dst.Store))
+	_, err := dst.Store.StagePortable(
+		t.Context(),
+		PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		StageAs(t, dst.Store),
+	)
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}
@@ -379,7 +403,13 @@ func testHoldResultMerge(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 	dst.Exec(t, "UPDATE change_holds SET accepted_outcome = 'succeeded' WHERE job_id = 'job-newer'")
 
 	files, sum, descs := PortableFiles(t, src.Store)
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, dst.Store))
+	_, err := dst.Store.StagePortable(
+		t.Context(),
+		PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		StageAs(t, dst.Store),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

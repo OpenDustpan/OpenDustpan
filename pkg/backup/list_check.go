@@ -96,10 +96,14 @@ func newListCheck(ctx context.Context, lists checkedLists) (*listCheck, error) {
 
 	c := &listCheck{
 		files: files, named: named, unverified: unverified,
-		file: registryLine{}, fileKey: "", more: false,
+		file: registryLine{Namespace: "", SHA256: "", Release: "", Version: "", Size: 0}, fileKey: "", more: false,
 	}
 
-	return c, c.nextFile(ctx)
+	if nextErr := c.nextFile(ctx); nextErr != nil {
+		return nil, nextErr
+	}
+
+	return c, nil
 }
 
 // run reads the blobs and the damaged blobs in the order of their keys, with
@@ -216,7 +220,12 @@ func newNamedReader(ctx context.Context, lists checkedLists) (*namedReader, erro
 	}
 
 	r := &namedReader{
-		blobs: blobs, damaged: damaged, blob: blobLine{}, bad: DamagedBlob{}, moreBlobs: false, moreDamaged: false,
+		blobs:       blobs,
+		damaged:     damaged,
+		blob:        blobLine{Key: "", MD5: "", SHA256: "", Size: 0, Sealed: false},
+		bad:         DamagedBlob{Key: "", State: "", Reason: "", MD5: "", Size: 0, Sealed: false},
+		moreBlobs:   false,
+		moreDamaged: false,
 	}
 
 	if r.blob, r.moreBlobs, err = blobs.next(ctx); err != nil {
@@ -233,11 +242,14 @@ func newNamedReader(ctx context.Context, lists checkedLists) (*namedReader, erro
 // next returns the entry with the lowest key, and false after the last one. A
 // key that is in the two lists is ErrCorrupt.
 func (r *namedReader) next(ctx context.Context) (namedBlob, bool, error) {
-	var err error
+	var (
+		err  error
+		none namedBlob
+	)
 
 	switch {
 	case r.moreBlobs && r.moreDamaged && r.blob.Key == r.bad.Key:
-		return namedBlob{}, false, corruptList(listDamaged, "the key %q is also in the blobs", truncateKey(r.bad.Key))
+		return none, false, corruptList(listDamaged, "the key %q is also in the blobs", truncateKey(r.bad.Key))
 	case r.moreBlobs && (!r.moreDamaged || r.blob.Key < r.bad.Key):
 		out := namedBlob{
 			list: listBlobs, key: r.blob.Key, sha: r.blob.SHA256, size: r.blob.Size, sealed: r.blob.Sealed,
@@ -251,6 +263,6 @@ func (r *namedReader) next(ctx context.Context) (namedBlob, bool, error) {
 
 		return out, err == nil, err
 	default:
-		return namedBlob{}, false, nil
+		return none, false, nil
 	}
 }

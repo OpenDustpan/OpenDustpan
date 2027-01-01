@@ -72,7 +72,15 @@ func (r *countReader) Read(p []byte) (int, error) {
 	n, err := r.inner.Read(p)
 	r.store.bytes += int64(n)
 
-	return n, err
+	if errors.Is(err, io.EOF) {
+		return n, io.EOF
+	}
+
+	if err != nil {
+		return n, fmt.Errorf("read counted part: %w", err)
+	}
+
+	return n, nil
 }
 
 // zeroReader gives bytes with no end.
@@ -166,7 +174,7 @@ func storeList[E partEntry](t *testing.T, r *partsRig, list listName, entries ..
 		r.put(t, list, len(out.Parts), object.data)
 
 		for _, entry := range page {
-			out.Bytes += entry.bytes()
+			out.Bytes += entry.entryBytes()
 		}
 
 		if prev, err = page[len(page)-1].orderKey(); err != nil {
@@ -240,7 +248,7 @@ func (r *partsRig) check(ctx context.Context, lists backupLists) error {
 func readAll[E partEntry](t *testing.T, reader *listReader[E], err error) []E {
 	t.Helper()
 
-	if err != nil {
+	if err != nil || reader == nil {
 		t.Fatalf("make the reader: %v", err)
 	}
 
@@ -273,7 +281,13 @@ func TestCheckListsAcceptsTheLists(t *testing.T) {
 		t.Fatalf("checkLists = %v, want nil", err)
 	}
 
-	if parts := len(lists.blobs.Parts) + len(lists.damaged.Parts) + len(lists.registryFiles.Parts); r.store.reads != parts {
+	if parts := len(
+		lists.blobs.Parts,
+	) + len(
+		lists.damaged.Parts,
+	) + len(
+		lists.registryFiles.Parts,
+	); r.store.reads != parts {
 		t.Fatalf("checkLists reads %d objects, want each of the %d parts one time", r.store.reads, parts)
 	}
 
@@ -293,9 +307,10 @@ func TestCheckListsAcceptsTheLists(t *testing.T) {
 	}
 
 	empty := listParts{Parts: []partRef{}, Count: 0, Bytes: 0}
-	if err := r.check(t.Context(), backupLists{
+	noBlobs := backupLists{
 		unverified: nil, blobs: empty, damaged: empty, registryFiles: empty,
-	}); err != nil {
+	}
+	if err := r.check(t.Context(), noBlobs); err != nil {
 		t.Errorf("checkLists of a backup with no blob = %v, want nil", err)
 	}
 }
@@ -368,9 +383,38 @@ func newReaderOf(r *partsRig, list listName, parts listParts) error {
 		_, err = newListReader[DamagedBlob](r.store, r.prefix, list, parts, smallLimits())
 	case listRegistryFiles:
 		_, err = newListReader[registryLine](r.store, r.prefix, list, parts, smallLimits())
+	default:
+		return corruptList(list, "unknown list")
 	}
 
 	return err
+}
+
+func testBlobPartKey(t *testing.T, r *partsRig, number int) blob.Key {
+	t.Helper()
+
+	k, err := partKey(r.prefix, listBlobs, number)
+	if err != nil {
+		t.Fatalf("part key: %v", err)
+	}
+
+	return k
+}
+
+func readBlobPart(t *testing.T, r *partsRig, number int) []byte {
+	t.Helper()
+
+	reader, err := r.store.mapStore.Get(t.Context(), testBlobPartKey(t, r, number))
+	if err != nil {
+		t.Fatalf("get part: %v", err)
+	}
+
+	data, readErr := io.ReadAll(reader)
+	if closeErr := errors.Join(readErr, reader.Close()); closeErr != nil {
+		t.Fatalf("read part: %v", closeErr)
+	}
+
+	return data
 }
 
 // TestPartObjectsAreCompared proves that a part whose object does not match
@@ -381,65 +425,38 @@ func newReaderOf(r *partsRig, list listName, parts listParts) error {
 func TestPartObjectsAreCompared(t *testing.T) {
 	t.Parallel()
 
-	key := func(t *testing.T, r *partsRig, number int) blob.Key {
-		t.Helper()
-
-		k, err := partKey(r.prefix, listBlobs, number)
-		if err != nil {
-			t.Fatalf("part key: %v", err)
-		}
-
-		return k
-	}
-
-	read := func(t *testing.T, r *partsRig, number int) []byte {
-		t.Helper()
-
-		reader, err := r.store.mapStore.Get(t.Context(), key(t, r, number))
-		if err != nil {
-			t.Fatalf("get part: %v", err)
-		}
-
-		data, err := io.ReadAll(reader)
-		if err != nil {
-			t.Fatalf("read part: %v", err)
-		}
-
-		return data
-	}
-
 	for name, change := range map[string]func(t *testing.T, r *partsRig){
 		"a missing part": func(t *testing.T, r *partsRig) {
 			t.Helper()
 
-			if err := r.store.Delete(t.Context(), key(t, r, 2)); err != nil {
+			if err := r.store.Delete(t.Context(), testBlobPartKey(t, r, 2)); err != nil {
 				t.Fatalf("delete part: %v", err)
 			}
 		},
 		"a cut part": func(t *testing.T, r *partsRig) {
 			t.Helper()
 
-			data := read(t, r, 2)
+			data := readBlobPart(t, r, 2)
 			r.put(t, listBlobs, 2, data[:len(data)-1])
 		},
 		"one more byte": func(t *testing.T, r *partsRig) {
 			t.Helper()
-			r.put(t, listBlobs, 2, append(read(t, r, 2), '\n'))
+			r.put(t, listBlobs, 2, append(readBlobPart(t, r, 2), '\n'))
 		},
 		"a changed byte": func(t *testing.T, r *partsRig) {
 			t.Helper()
-			r.put(t, listBlobs, 2, bytes.Replace(read(t, r, 2), []byte(`"size":3`), []byte(`"size":4`), 1))
+			r.put(t, listBlobs, 2, bytes.Replace(readBlobPart(t, r, 2), []byte(`"size":3`), []byte(`"size":4`), 1))
 		},
 		"two parts in each other's place": func(t *testing.T, r *partsRig) {
 			t.Helper()
 
-			first, second := read(t, r, 1), read(t, r, 2)
+			first, second := readBlobPart(t, r, 1), readBlobPart(t, r, 2)
 			r.put(t, listBlobs, 1, second)
 			r.put(t, listBlobs, 2, first)
 		},
 		"bytes with no end": func(t *testing.T, r *partsRig) {
 			t.Helper()
-			r.store.endless = key(t, r, 1)
+			r.store.endless = testBlobPartKey(t, r, 1)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -531,14 +548,24 @@ func TestPartEntriesAreChecked(t *testing.T) {
 		{"a key two times in two parts", listBlobs, []string{lines(t, a, b), lines(t, b)}, 5},
 		{"keys that are not in order in a part", listBlobs, []string{lines(t, b, a)}, 3},
 		{"keys that are not in order in two parts", listBlobs, []string{lines(t, b, c), lines(t, a)}, 6},
-		{"a key outside the namespaces", listBlobs, []string{line(func(l *blobLine) { l.Key = "backups/x/live.json" })}, 1},
+		{
+			"a key outside the namespaces",
+			listBlobs,
+			[]string{line(func(l *blobLine) { l.Key = "backups/x/live.json" })},
+			1,
+		},
 		{"a key with dots", listBlobs, []string{line(func(l *blobLine) { l.Key = root + "/../x" })}, 1},
 		{"no key", listBlobs, []string{line(func(l *blobLine) { l.Key = "" })}, 1},
 		{"a negative size", listBlobs, []string{line(func(l *blobLine) { l.Size = -1 })}, -1},
 		{"a short MD5", listBlobs, []string{line(func(l *blobLine) { l.MD5 = "00" })}, 1},
 		{"an upper case MD5", listBlobs, []string{line(func(l *blobLine) { l.MD5 = strings.Repeat("A", 32) })}, 1},
 		{"no SHA-256", listBlobs, []string{line(func(l *blobLine) { l.SHA256 = "" })}, 1},
-		{"an upper case SHA-256", listBlobs, []string{line(func(l *blobLine) { l.SHA256 = strings.Repeat("A", 64) })}, 1},
+		{
+			"an upper case SHA-256",
+			listBlobs,
+			[]string{line(func(l *blobLine) { l.SHA256 = strings.Repeat("A", 64) })},
+			1,
+		},
 		{"an unknown member", listBlobs, []string{strings.Replace(good, "}", `,"x":1}`, 1)}, 1},
 		{"a member two times", listBlobs, []string{strings.Replace(good, "}", `,"size":1}`, 1)}, 1},
 		{"a member in other case", listBlobs, []string{strings.Replace(good, `"size"`, `"SIZE"`, 1)}, 1},
@@ -556,7 +583,12 @@ func TestPartEntriesAreChecked(t *testing.T) {
 		{"a damaged key two times", listDamaged, []string{lines(t, d1, d1)}, 2},
 		{"damaged keys in two parts not in order", listDamaged, []string{lines(t, d1, d2), lines(t, d1)}, 4},
 		{"an unknown state", listDamaged, []string{damagedLine(func(l *DamagedBlob) { l.State = "x" })}, 1},
-		{"a reason that does not fit", listDamaged, []string{damagedLine(func(l *DamagedBlob) { l.Reason = ReasonSize })}, 1},
+		{
+			"a reason that does not fit",
+			listDamaged,
+			[]string{damagedLine(func(l *DamagedBlob) { l.Reason = ReasonSize })},
+			1,
+		},
 		{"a damaged key outside the namespaces", listDamaged, []string{
 			damagedLine(func(l *DamagedBlob) { l.Key = "restore-tmp/x" }),
 		}, 1},
@@ -593,7 +625,7 @@ func drain(ctx context.Context, r *partsRig, list listName, parts listParts) err
 		return drainOf[registryLine](ctx, r, list, parts)
 	}
 
-	return fmt.Errorf("unknown list %q", list)
+	return corruptList(list, "unknown list")
 }
 
 func drainOf[E partEntry](ctx context.Context, r *partsRig, list listName, parts listParts) error {
@@ -768,7 +800,7 @@ func TestListTooLong(t *testing.T) {
 	}
 
 	err := limits.checkCount(listBlobs, 10_000_001)
-	if !errors.Is(err, ErrListTooLong) {
+	if err == nil || !errors.Is(err, ErrListTooLong) {
 		t.Fatalf("checkCount above the limit = %v, want ErrListTooLong", err)
 	}
 

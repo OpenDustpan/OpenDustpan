@@ -83,12 +83,20 @@ func TestCompareBlobs(t *testing.T) {
 				t.Parallel()
 
 				staged := change(slices.Clone(want), i)
-				if err := backup.CompareBlobs(t.Context(), staged, pagesOfOne(want...)); !errors.Is(err, backup.ErrCorrupt) {
+				if err := backup.CompareBlobs(
+					t.Context(),
+					staged,
+					pagesOfOne(want...),
+				); !errors.Is(
+					err,
+					backup.ErrCorrupt,
+				) {
 					t.Fatalf("CompareBlobs = %v, want ErrCorrupt", err)
 				}
 
 				other := change(slices.Clone(want), i)
-				sum := backup.Summary{Blobs: other}
+				var sum backup.Summary
+				sum.Blobs = other
 
 				if err := backup.CompareBlobs(t.Context(), slices.Clone(want), backup.WantOf(sum).Blobs); !errors.Is(
 					err, backup.ErrCorrupt,
@@ -111,13 +119,15 @@ func TestCompareBlobsAccepts(t *testing.T) {
 	}
 	staged := []backup.BlobRef{want[2], {MD5: [16]byte{9}, Key: "namespaces/b", Size: 9, Sealed: true}, want[0]}
 
+	var summary backup.Summary
+	summary.Blobs = slices.Clone(staged[:1:1])
 	for name, pages := range map[string]backup.BlobPages{
 		"pages of one": pagesOfOne(want...),
 		"one page":     testPages{err: nil, pages: [][]backup.BlobRef{want}, count: 3},
 		"an empty page": testPages{
 			err: nil, pages: [][]backup.BlobRef{want[:2], {}, want[2:]}, count: 3,
 		},
-		"the list of a summary": backup.WantOf(backup.Summary{Blobs: slices.Clone(staged[:1:1])}).Blobs,
+		"the list of a summary": backup.WantOf(summary).Blobs,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -133,7 +143,8 @@ func TestCompareBlobsAccepts(t *testing.T) {
 		})
 	}
 
-	if err := backup.CompareBlobs(t.Context(), nil, backup.WantOf(backup.Summary{}).Blobs); err != nil {
+	var empty backup.Summary
+	if err := backup.CompareBlobs(t.Context(), nil, backup.WantOf(empty).Blobs); err != nil {
 		t.Fatalf("CompareBlobs of no reference = %v, want nil", err)
 	}
 }
@@ -146,14 +157,13 @@ func TestCompareBlobsFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	refs := []backup.BlobRef{pageRef("namespaces/a", 1, false)}
-	errRead := errors.New("the target does not answer")
 
 	if err := backup.CompareBlobs(t.Context(), nil, nil); !errors.Is(err, backup.ErrMissingDependency) {
 		t.Errorf("CompareBlobs with no pages = %v, want ErrMissingDependency", err)
 	}
 
-	broken := testPages{err: errRead, pages: [][]backup.BlobRef{refs}, count: 1}
-	if err := backup.CompareBlobs(t.Context(), slices.Clone(refs), broken); !errors.Is(err, errRead) {
+	broken := testPages{err: errPageRead, pages: [][]backup.BlobRef{refs}, count: 1}
+	if err := backup.CompareBlobs(t.Context(), slices.Clone(refs), broken); !errors.Is(err, errPageRead) {
 		t.Errorf("CompareBlobs with a failed read = %v, want the error of the read", err)
 	}
 
@@ -171,7 +181,8 @@ func TestWantOfGivesPages(t *testing.T) {
 
 	const total = 10_001
 
-	sum := backup.Summary{SchemaVersion: 7}
+	var sum backup.Summary
+	sum.SchemaVersion = 7
 	for i := range total {
 		sum.Blobs = append(sum.Blobs, pageRef("namespaces/"+strconv.Itoa(2*total-i), 1, false))
 	}
@@ -179,8 +190,9 @@ func TestWantOfGivesPages(t *testing.T) {
 	first := sum.Blobs[0]
 	want := backup.WantOf(sum)
 
-	if sum.Blobs[0] != first || want.Summary.Blobs != nil || want.Summary.SchemaVersion != 7 || want.Blobs.Count() != total {
-		t.Fatalf("WantOf changed the summary, or lost a part of it")
+	if sum.Blobs[0] != first || want.Summary.Blobs != nil || want.Summary.SchemaVersion != 7 ||
+		want.Blobs.Count() != total {
+		t.Fatal("WantOf changed the summary, or lost a part of it")
 	}
 
 	var (
@@ -197,7 +209,12 @@ func TestWantOfGivesPages(t *testing.T) {
 		return nil
 	})
 	if err != nil || !slices.Equal(sizes, []int{10_000, 1}) || !slices.IsSorted(keys) {
-		t.Fatalf("Visit = %v with pages of %v, sorted %v, want pages of 10000 and 1 in order", err, sizes, slices.IsSorted(keys))
+		t.Fatalf(
+			"Visit = %v with pages of %v, sorted %v, want pages of 10000 and 1 in order",
+			err,
+			sizes,
+			slices.IsSorted(keys),
+		)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())

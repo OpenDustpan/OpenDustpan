@@ -251,7 +251,13 @@ func restoreWithJobs(t *testing.T, run restoreRun) {
 	}
 
 	stage := func() {
-		_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, dst.Store))
+		_, err := dst.Store.StagePortable(
+			t.Context(),
+			PortableOpener(files),
+			backup.WantOf(sum),
+			descs,
+			StageAs(t, dst.Store),
+		)
 		if err != nil {
 			t.Fatalf("stage the portable backup: %v", err)
 		}

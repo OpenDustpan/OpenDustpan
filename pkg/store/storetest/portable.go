@@ -742,7 +742,13 @@ func testPortableStageRefusesForeignKeys(t *testing.T, newStore PortableFactory)
 
 	dst := newStore(t)
 
-	_, err := dst.StagePortable(t.Context(), PortableOpener(tampered), backup.WantOf(want), tamperedFiles, StageAs(t, dst))
+	_, err := dst.StagePortable(
+		t.Context(),
+		PortableOpener(tampered),
+		backup.WantOf(want),
+		tamperedFiles,
+		StageAs(t, dst),
+	)
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("stage stacks without their namespace: err = %v, want ErrCorrupt", err)
 	}
@@ -845,7 +851,10 @@ func testPortableStageRefusesBlobs(t *testing.T, newStore PortableFactory) {
 		},
 	} {
 		dst := newStore(t)
-		want := backup.StageWant{Blobs: change(slices.Clone(onePerPage(sum.Blobs))), Summary: backup.WantOf(sum).Summary}
+		want := backup.StageWant{
+			Blobs:   change(slices.Clone(onePerPage(sum.Blobs))),
+			Summary: backup.WantOf(sum).Summary,
+		}
 
 		_, err := dst.StagePortable(t.Context(), sink.read, want, files, StageAs(t, dst))
 		if !errors.Is(err, backup.ErrCorrupt) {

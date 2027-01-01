@@ -68,7 +68,12 @@ type backupLimits struct {
 // A blob key has at most 512 bytes, so 10,000 blob entries have about 6.9 MB
 // at most, which is below the limit of a part.
 func maxBackupLimits() backupLimits {
-	return backupLimits{partEntries: 10_000, partBytes: 8 << 20, listEntries: 10_000_000}
+	const (
+		entries = 10_000
+		size    = 8 << 20
+		total   = 10_000_000
+	)
+	return backupLimits{partEntries: entries, partBytes: size, listEntries: total}
 }
 
 // checkCount returns a *ListTooLongError when list has more entries than the

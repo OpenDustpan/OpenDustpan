@@ -118,7 +118,13 @@ func TestBackupConformance_NoPlainSecret(t *testing.T) {
 
 	opener := storetest.PortableOpener(files)
 
-	if _, stageErr := dst.StagePortable(ctx, opener, backup.WantOf(sum), descs, storetest.StageAs(t, dst)); stageErr != nil {
+	if _, stageErr := dst.StagePortable(
+		ctx,
+		opener,
+		backup.WantOf(sum),
+		descs,
+		storetest.StageAs(t, dst),
+	); stageErr != nil {
 		t.Fatalf("stage portable backup: %v", stageErr)
 	}
 

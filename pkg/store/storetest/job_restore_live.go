@@ -193,7 +193,13 @@ func restoreLiveChange(t *testing.T, b JobBackup, kind RestoreKind) {
 	}
 
 	restore := func(want backup.JobChanges) {
-		_, err := b.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, b.Store))
+		_, err := b.Store.StagePortable(
+			t.Context(),
+			PortableOpener(files),
+			backup.WantOf(sum),
+			descs,
+			StageAs(t, b.Store),
+		)
 		mustDo(t, "stage the portable backup", err)
 		checkJobCounts(t, b, kind, want)
 	}

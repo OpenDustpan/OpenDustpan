@@ -41,13 +41,11 @@ type checkedObject struct {
 // partEntry is one line of a part.
 type partEntry interface {
 	comparable
-	// orderKey returns the blob key of the entry. The keys of a list go up
+	// orderKey validates the entry and returns the blob key of the entry. The keys of a list go up
 	// from one entry to the next, also from one part to the next.
 	orderKey() (string, error)
-	// bytes returns the size that the entry names.
-	bytes() int64
-	// check refuses an entry that is not valid.
-	check() error
+	// entryBytes returns the size that the entry names.
+	entryBytes() int64
 }
 
 // blobLine is a line of the list of the blobs. SHA256 is the SHA-256 of the
@@ -60,9 +58,9 @@ type blobLine struct {
 	Sealed bool   `json:"sealed,omitempty"`
 }
 
-func (b blobLine) orderKey() (string, error) { return b.Key, nil }
+func (b blobLine) orderKey() (string, error) { return b.Key, b.check() }
 
-func (b blobLine) bytes() int64 { return b.Size }
+func (b blobLine) entryBytes() int64 { return b.Size }
 
 func (b blobLine) check() error {
 	if err := checkRestoreKey(b.Key); err != nil {
@@ -76,11 +74,9 @@ func (b blobLine) check() error {
 	return nil
 }
 
-func (d DamagedBlob) orderKey() (string, error) { return d.Key, nil }
+func (d DamagedBlob) orderKey() (string, error) { return d.Key, validDamagedEntry(d) }
 
-func (d DamagedBlob) bytes() int64 { return d.Size }
-
-func (d DamagedBlob) check() error { return validDamagedEntry(d) }
+func (d DamagedBlob) entryBytes() int64 { return d.Size }
 
 // registryLine is a line of the list of the registry files. The files are in
 // the order of the namespace ID and the SHA-256, which is the order of their
@@ -93,21 +89,15 @@ type registryLine struct {
 	Size      int64  `json:"size"`
 }
 
-func (r registryLine) orderKey() (string, error) { return RegistryFileBlobKey(r.Namespace, r.SHA256) }
-
-func (r registryLine) bytes() int64 { return r.Size }
-
-func (r registryLine) check() error {
-	if _, err := RegistryFileBlobKey(r.Namespace, r.SHA256); err != nil {
-		return err
-	}
-
+func (r registryLine) orderKey() (string, error) {
 	if r.Size < 0 {
-		return fmt.Errorf("an entry has a negative size: %w", ErrCorrupt)
+		return "", fmt.Errorf("an entry has a negative size: %w", ErrCorrupt)
 	}
 
-	return nil
+	return RegistryFileBlobKey(r.Namespace, r.SHA256)
 }
+
+func (r registryLine) entryBytes() int64 { return r.Size }
 
 // lowerHex reports whether text is size bytes in lowercase hex.
 func lowerHex(text string, size int) bool {
@@ -137,15 +127,8 @@ func (p listParts) check(list listName, limits backupLimits) error {
 	var count int64
 
 	for i, part := range p.Parts {
-		last := i == len(p.Parts)-1
-
-		switch {
-		case part.Entries < 1 || part.Entries > limits.partEntries || !last && part.Entries != limits.partEntries:
-			return corruptList(list, "part %d has %d entries", i+1, part.Entries)
-		case part.Size < 1 || part.Size > limits.partBytes:
-			return corruptList(list, "part %d has a size of %d bytes, the limit is %d", i+1, part.Size, limits.partBytes)
-		case !lowerHex(part.SHA256, sha256.Size):
-			return corruptList(list, "part %d has no lowercase SHA-256", i+1)
+		if err := part.check(list, i+1, i == len(p.Parts)-1, limits); err != nil {
+			return err
 		}
 
 		count += int64(part.Entries)
@@ -153,6 +136,19 @@ func (p listParts) check(list listName, limits backupLimits) error {
 
 	if count != p.Count || count > limits.listEntries {
 		return corruptList(list, "%d entries, its parts hold %d, the limit is %d", p.Count, count, limits.listEntries)
+	}
+
+	return nil
+}
+
+func (part partRef) check(list listName, number int, last bool, limits backupLimits) error {
+	switch {
+	case part.Entries < 1 || part.Entries > limits.partEntries || !last && part.Entries != limits.partEntries:
+		return corruptList(list, "part %d has %d entries", number, part.Entries)
+	case part.Size < 1 || part.Size > limits.partBytes:
+		return corruptList(list, "part %d has a size of %d bytes, the limit is %d", number, part.Size, limits.partBytes)
+	case !lowerHex(part.SHA256, sha256.Size):
+		return corruptList(list, "part %d has no lowercase SHA-256", number)
 	}
 
 	return nil
@@ -183,7 +179,12 @@ func encodePart[E partEntry](list listName, limits backupLimits, prev string, en
 	ref := partRef{SHA256: hex.EncodeToString(sum[:]), Size: int64(buf.Len()), Entries: len(entries)}
 
 	if len(entries) < 1 || len(entries) > limits.partEntries || ref.Size > limits.partBytes {
-		return none, partRef{}, corruptList(list, "a part of %d entries and %d bytes is not valid", len(entries), ref.Size)
+		return none, partRef{}, corruptList(
+			list,
+			"a part of %d entries and %d bytes is not valid",
+			len(entries),
+			ref.Size,
+		)
 	}
 
 	read, err := decodePart[E](list, ref, prev, buf.Bytes())
@@ -262,10 +263,6 @@ func decodeLine[E partEntry](list listName, line []byte) (E, string, error) {
 	form, err := encodeLine(entry)
 	if err != nil || !bytes.Equal(form, line) {
 		return none, "", corruptList(list, "a line does not have the form of the writer")
-	}
-
-	if err := entry.check(); err != nil {
-		return none, "", fmt.Errorf("list %q of the backup: %w: %w", string(list), err, ErrCorrupt)
 	}
 
 	key, err := entry.orderKey()
@@ -350,11 +347,11 @@ func (r *listReader[E]) nextPage(ctx context.Context) ([]E, error) {
 	}
 
 	for _, entry := range entries {
-		if entry.bytes() > math.MaxInt64-r.sum {
+		if entry.entryBytes() > math.MaxInt64-r.sum {
 			return nil, corruptList(r.list, "the sum of the sizes is too large")
 		}
 
-		r.sum += entry.bytes()
+		r.sum += entry.entryBytes()
 	}
 
 	r.prev, err = entries[len(entries)-1].orderKey()

@@ -72,7 +72,11 @@ func (*checkLiveStore) VisitPortableItemKeys(
 }
 
 func (s *checkLiveStore) StagePortable(
-	_ context.Context, open backup.PortableOpener, _ backup.StageWant, files []backup.PortableFile, _ backup.StageOptions,
+	_ context.Context,
+	open backup.PortableOpener,
+	_ backup.StageWant,
+	files []backup.PortableFile,
+	_ backup.StageOptions,
 ) (backup.Summary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

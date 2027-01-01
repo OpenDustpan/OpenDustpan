@@ -222,7 +222,13 @@ func TestRestoreSwapWaitsForARevocationInFlight(t *testing.T) {
 		t.Fatalf("export portable: %v", err)
 	}
 
-	if _, stageErr := s.StagePortable(ctx, sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s)); stageErr != nil {
+	if _, stageErr := s.StagePortable(
+		ctx,
+		sink.read,
+		backup.WantOf(sum),
+		files,
+		storetest.StageAs(t, s),
+	); stageErr != nil {
 		t.Fatalf("stage portable: %v", stageErr)
 	}
 
@@ -308,7 +314,13 @@ func TestFailedReplayRollsBackTheSwap(t *testing.T) {
 		t.Fatalf("export portable: %v", err)
 	}
 
-	if _, stageErr := s.StagePortable(ctx, sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s)); stageErr != nil {
+	if _, stageErr := s.StagePortable(
+		ctx,
+		sink.read,
+		backup.WantOf(sum),
+		files,
+		storetest.StageAs(t, s),
+	); stageErr != nil {
 		t.Fatalf("stage portable: %v", stageErr)
 	}
 
