@@ -150,6 +150,7 @@ func gateServiceParts(
 			cfg.jobStore, principalSubjects{principals: principals},
 		).withClock(cfg.now),
 		Fences:     namespaceFences{namespaces: namespaces},
+		Namespaces: namespaceFences{namespaces: namespaces}.NamespaceNames,
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: log,
 		BreakGlass: passes,
 		Authorizer: authz,
@@ -720,9 +721,25 @@ func authAt(ctx context.Context, credential gate.CredentialKind) time.Time {
 	return signIn.At
 }
 
-// namespaceFences gives the fence of a namespace from the namespace service.
+// namespaceFences gives the fence of a namespace, and the names of the namespaces,
+// from the namespace service.
 type namespaceFences struct {
 	namespaces *namespace.Service
+}
+
+// NamespaceNames returns the name of each namespace.
+func (f namespaceFences) NamespaceNames(ctx context.Context) ([]namespace.Name, error) {
+	all, err := f.namespaces.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the namespaces: %w", err)
+	}
+
+	names := make([]namespace.Name, 0, len(all))
+	for i := range all {
+		names = append(names, all[i].Name)
+	}
+
+	return names, nil
 }
 
 // Fence implements gate.FenceSource.

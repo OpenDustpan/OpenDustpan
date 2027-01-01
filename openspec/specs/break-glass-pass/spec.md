@@ -49,12 +49,12 @@ When a person asks for a pass with `POST /api/dustpan/v1/namespaces/{namespace}/
 - **WHEN** the engine did not answer, and no deny, approval or missing state fact stopped the write
 - **THEN** the server answers 201 with a pass whose `unansweredGates` is `true`
 
-### Requirement: No built-in role breaks a gate in error
+### Requirement: An administrator has no pass without a grant of it
 
-The server SHALL hold `namespace:break-gate-error` and `installation:break-gate-error` in no built-in role. A caller without `namespace:break-gate-error` on the namespace SHALL get 403.
+Of the built-in roles, only `gate-breaker` SHALL hold `namespace:break-gate-error`, and only `installation-gate-breaker` SHALL hold `installation:break-gate-error`. A caller without `namespace:break-gate-error` on the namespace SHALL get 403.
 
-#### Scenario: Site administrator with no custom role
-- **WHEN** a site administrator with no custom role asks for a pass
+#### Scenario: Site administrator with no other role
+- **WHEN** a site administrator with no other role asks for a pass
 - **THEN** the server answers 403 and names the missing action
 
 ### Requirement: A final gate of the installation needs its own action
@@ -88,3 +88,31 @@ When a state write uses a pass, the server SHALL check that the caller holds `na
 #### Scenario: Grant removed after the issue
 - **WHEN** an administrator removes the role of the person and the person then writes with the open pass
 - **THEN** the server refuses the write, the pass stays unused, and the audit entry says that the pass was refused
+
+### Requirement: One pass for each refused write
+
+The server SHALL issue one pass at most for each decision record. The store SHALL decide it in the transaction that makes the pass. A backup holds no passes, so a restore MAY let a record of the last 24 hours give one more pass.
+
+#### Scenario: Second request for one record
+- **WHEN** a person asks for a pass with a decision record that already gave a pass, also a used or an expired one
+- **THEN** the server answers 409 with `gate.pass-issued`, issues no pass and writes a denied audit entry
+
+#### Scenario: Requests at the same time
+- **WHEN** two requests for one decision record arrive at the same time
+- **THEN** one of them gets a pass and the other gets 409 with `gate.pass-issued`
+
+#### Scenario: The write is refused again
+- **WHEN** the person tries the write again and a gate in error refuses it
+- **THEN** the new decision record gives a new pass
+
+### Requirement: An old refusal gives no pass
+
+If the refusal of a decision record is more than 24 hours before the request, or more than 5 minutes after it, then the server SHALL issue no pass. The service and the store SHALL each check it.
+
+#### Scenario: Old record
+- **WHEN** a person asks for a pass with the decision record of a refusal of more than 24 hours ago
+- **THEN** the server answers 409 with `gate.record-too-old`, issues no pass and writes a denied audit entry
+
+#### Scenario: Record of the future
+- **WHEN** the time of the decision record is more than 5 minutes after the time of the server that gets the request
+- **THEN** the server answers 409 with `gate.record-too-old` and issues no pass

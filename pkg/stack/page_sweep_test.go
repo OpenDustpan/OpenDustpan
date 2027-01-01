@@ -176,6 +176,7 @@ func (m *memUpdates) nameBlob(ref stack.Ref, id stack.UpdateID, key blob.Key) {
 	defer m.mu.Unlock()
 
 	m.checkpoints[id] = stack.Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt:       time.Time{},
 		Features:      nil,
@@ -188,8 +189,8 @@ func (m *memUpdates) nameBlob(ref stack.Ref, id stack.UpdateID, key blob.Key) {
 		Digest:        [32]byte{},
 		Invalid:       false,
 		BlobKey:       key,
-		BlobSize:      0,
-		BlobMD5:       [16]byte{},
+		BlobSize:      0, Size: 0,
+		BlobMD5: [16]byte{},
 
 		AttemptStartedAt: time.Time{}, Origin: identity.StateOrigin{Job: "", Commit: ""},
 	}

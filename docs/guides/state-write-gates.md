@@ -406,9 +406,9 @@ with the `context.` prefix:
 | `context.operation.kind` | The operation kind in the table above. |
 | `context.document.truncated` | The fact paths that the server emptied to fit the facts into 256 KiB. At `state.write` the only path is `unit.labels`. An empty list means that the server emptied nothing. |
 | `context.plan.available` | Always `false`: the CLI sends no plan. |
-| `context.state.available` | `true` when the server read the current state and the new state for this write. Only the restore of a state version fills it. For each other write it is `false` (see the table below). |
-| `context.state.resources` | The count of resource instances in the new state. A resource with `count` or `for_each` counts once for each index key. `0` when `context.state.available` is `false`. |
-| `context.state.removed` | The instance addresses in the current state and not in the new state, sorted. An address has the index key of its instance, for example `aws_instance.web[1]` or `aws_instance.web["a"]`, so the removal of `web[1]` to `web[9]` shows when `web[0]` stays. An empty list when `context.state.available` is `false`. A resource block with no instance (`count = 0`) has no address. |
+| `context.state.available` | `true` when the server read the current state and the new state for this write. The table below shows which writes fill it. For each other write it is `false`. |
+| `context.state.resources` | The count of resource instances in the new state. A resource with `count` or `for_each` counts once for each index key. For a Pulumi stack, each entry in the resources of the state counts once. `0` when `context.state.available` is `false`. |
+| `context.state.removed` | The instance addresses in the current state and not in the new state, sorted. An address has the index key of its instance, for example `aws_instance.web[1]` or `aws_instance.web["a"]`, so the removal of `web[1]` to `web[9]` shows when `web[0]` stays. An empty list when `context.state.available` is `false`. A resource block with no instance (`count = 0`) has no address. For a Pulumi stack, the entries are URNs. |
 
 A gate that reads `context.state.resources` or `context.state.removed` must
 also read `context.state.available` on the branch that evaluates the read. When
@@ -442,7 +442,8 @@ rule holds for each fact group and for each gate, including `state.write`.
 | A state version with no lock when the client encrypted the current state or the state in the body | `false` | Zero value. The decision record warns: `state.* facts are not available: state is client-encrypted`. The write goes on under the gates that apply |
 | A state version with no lock through the TFE-compatible API (`unlocked-write`) | `false` | Zero value: this version does not read the state of this write for the gates |
 | The create of a Pulumi update (`apply`), refresh (`refresh`) or destroy (`destroy`) | `false` | Zero value: the new state does not exist yet |
-| A Pulumi stack import (`state-import`) or a restore of a Pulumi checkpoint (`rollback`) | `false` | Zero value: the server does not read the resources of a Pulumi state for the gates |
+| A Pulumi stack import (`state-import`). `pulumi state delete` and the other `pulumi state` commands of the table above are imports too | `true` | Filled from the current state and from the state in the body. For the first state of a stack, `state.removed` is empty |
+| A restore of a Pulumi checkpoint (`rollback`) | `true` | Filled from the current state and from the version that the restore brings back |
 | A Pulumi stack rename (`rename`), a `pulumi stack rm` (`delete`) or a `pulumi cancel` (`unlock`) | `false` | Zero value: the write holds no new state |
 
 The facts `context.plan.available` and `context.cost.available` are always
@@ -474,6 +475,65 @@ memory limit of the bodies in flight (`--max-body-bytes-in-flight`), as the
 body of any other write does. When that limit is full, the server answers
 `503` with a `Retry-After` time, and the push can be tried again. When one write
 needs more than the whole limit, the server answers `413`.
+
+A Pulumi stack import and a Pulumi restore work the same way:
+
+- **What the list holds.** `state.removed` holds each URN of which the new
+  state has fewer resources than the current state. A resource with the mark
+  `delete` or `pendingReplacement` is not a live resource. So a URN that keeps
+  only such a resource is in the list too.
+- **Bounds.** The size of one checkpoint, a depth of 100 and 100000 resources.
+  The body of an import follows the body budget below. `state.removed` can hold 10000 URNs,
+  with a total size of 131072 bytes and at most 1024 bytes for one URN. With URNs
+  of 100 bytes, that is about 1300 resources. The settings that start with
+  `gates.stateFacts.` show the bounds. They hold also when no gate reads the
+  facts.
+- **Refusals.** A body over the size bound gets `413`. A state over the bound of
+  depth or resources gets `403` with the code `gate.limit`. A body that arrives
+  too slowly follows the body budget below: `503` with `Retry-After` and no audit
+  entry. A state whose resources the server cannot count gets `403` with the code
+  `gate.unavailable`. One example is a state with the member `resources` two
+  times. The text names the state and the reason.
+- **A current state that the server cannot read.** The server refuses each import
+  and each restore, also when no gate reads the facts. What to do depends on the
+  reason in the text:
+  - *The server cannot get its content.* Try again first, because the store can be
+    down for a short time. If the error stays, the stored file is lost or damaged.
+    The server log has the entry `stored state not readable` with the field
+    `blob_key`. Copy that one file from `blobs/<key>` in a backup to `<key>` in the
+    blob store. [This section](backup-restore-upgrade.md#fix-live-files-with-wrong-bytes)
+    has the steps. If the copy has the same bytes, the file is good: check that
+    `--max-checkpoint-bytes` is not below the size of the state. Do not run
+    `opendustpan restore` for one stack: it takes every stack and workspace back to
+    the time of the backup. Without a copy of the file, the server cannot bring this
+    state back.
+  - *Any other reason.* The stored file is complete, but the state is over a bound
+    or the server cannot count its resources. A backup holds the same state, so it
+    does not help. An import or a restore cannot replace this state. A `pulumi up`
+    can, when its result is under the bound. Example: an output has more than 100
+    levels. Make the output flat, run `pulumi up`, and import again.
+  - Do not import the state into a stack with another name with `--force`. The next
+    `pulumi up` can then delete the resources of the first stack.
+- **A URN with a hidden character.** The server refuses a write that takes such a
+  URN out of the state, because no gate can compare it.
+- **A state that changed.** The server writes only over the state that the gates
+  read. When another update saved a state in between, the server refuses the
+  write with `409` and adds an audit entry. The text says to run the command again.
+- **Memory.** The stored states that the server reads count against
+  `--max-body-bytes-in-flight` too, until the write ends. When that limit is full,
+  the server answers `503`, and you can try again. A write that needs more than the
+  whole limit gets `413`. A restore reads two states, and each can need three times
+  its size. So a restore of very large states can need six times
+  `--max-checkpoint-bytes`.
+
+This condition stops an import or a restore whose new state lacks one resource:
+
+```text
+context.state.available && context.state.removed.contains("urn:pulumi:prod::shop::aws:rds/instance:Instance::orders")
+```
+
+The condition compares URNs only. It does not see a new state that keeps the URN
+and has another cloud resource behind it, for example another `id`.
 
 A state that the client encrypted is a known condition, not an error: the
 restore goes on, `context.state.available` is `false`, and the warning above is
@@ -568,9 +628,34 @@ exists. A unit that the inventory does not know yet, for example a unit that the
 request makes, has no collection. Only the limits of the installation and of the
 namespace cover it.
 
-A list can show an object that a limit forbids to read. A list of one namespace
-checks the limits for that namespace, and not for each object in it. A list across
-namespaces does not check the limits for each namespace.
+A list of namespaces leaves out each namespace whose read a limit forbids, and its
+total does not count it. This holds for `GET /api/server/namespaces` and for
+`GET /api/dustpan/v1/me/access/objects`. The second list also leaves out each
+collection and unit that it would name and whose read, or whose action in the
+request, a limit forbids. A limit on the read of a namespace does not hide its
+collections and units there, as it does not refuse their read. But the second list
+leaves out the namespace itself, also when you ask for units and your grant is on the
+namespace.
+
+When the second answer has `"all": true`, it shows what the grants give, and a limit
+can still refuse an object. `excluded.namespaces` can name a namespace in which a limit
+forbids the action of the request. It never names a namespace whose read a limit forbids.
+
+A namespace has no collection and no labels. So a limit on units with no collection
+also matches a namespace in the second list, and the list then leaves it out.
+
+The lists of the stacks and workspaces, of the deleted ones, of the collections and of
+the dependents of a unit leave out each object whose read a limit forbids. The answer
+for dependents still counts such a unit in `hidden`, as it does for a unit that you have
+no grant on. The list of the change orders leaves out each order with a stack or a
+workspace on which a limit forbids `changeorder:read`, and counts it in `leftOut`.
+
+The lists of the profiles, of the deleted profiles and of the label keys of the profiles
+leave out each profile on which a limit forbids `profile:read`.
+
+An access review shows each grant, also a grant on an object that a limit hides from the
+caller. The audit log shows each entry of its namespace, also an entry about such an
+object.
 
 The access-limit context also carries the token claims of the run when the
 request uses a job token: `context.ref`, `context.refProtected` and

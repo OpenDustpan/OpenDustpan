@@ -49,9 +49,19 @@ func TestStateWriteFactsChecksTheChangeAgain(t *testing.T) {
 			change("sv-1", nil), ErrInvalid,
 		},
 		{
-			"a state import with a state change", OperationStateImport,
+			"a delete with a state change", OperationDelete,
 			[]identity.Object{unit},
 			change("sv-1", nil), ErrInvalid,
+		},
+		{
+			"an import with a control character in the current version", OperationStateImport,
+			[]identity.Object{unit},
+			change("sv-1\x1b", nil), ErrInvalid,
+		},
+		{
+			"an import of two units", OperationStateImport,
+			[]identity.Object{unit, other},
+			change("", nil), ErrInvalid,
 		},
 		{
 			"an unlocked write with a control character in the current version", OperationUnlockedWrite,
@@ -138,10 +148,10 @@ func TestStateWriteFactsChecksTheChangeAgain(t *testing.T) {
 	}
 }
 
-// TestStateWriteFactsOfAnUnlockedWrite proves that an unlocked write fills
-// the state facts from its change, also as the first state of its unit, with
-// no current version.
-func TestStateWriteFactsOfAnUnlockedWrite(t *testing.T) {
+// TestStateWriteFactsOfAFirstState proves that an unlocked write and an import
+// fill the state facts from their change, also as the first state of their unit,
+// with no current version.
+func TestStateWriteFactsOfAFirstState(t *testing.T) {
 	t.Parallel()
 
 	unit, err := identity.UnitObject("opentofu", "acme", "web")
@@ -149,7 +159,15 @@ func TestStateWriteFactsOfAnUnlockedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, current := range []string{"", "sv-1"} {
+	for _, tc := range []struct {
+		op      OperationKind
+		current string
+	}{
+		{OperationUnlockedWrite, ""},
+		{OperationUnlockedWrite, "sv-1"},
+		{OperationStateImport, ""},
+		{OperationStateImport, "sv-1"},
+	} {
 		c := Change{
 			Point:     PointStateWrite,
 			Namespace: "acme",
@@ -160,7 +178,7 @@ func TestStateWriteFactsOfAnUnlockedWrite(t *testing.T) {
 			},
 			Source:     SourceFacts{Kind: SourceCLI, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
 			Author:     "alice",
-			Operation:  OperationUnlockedWrite,
+			Operation:  tc.op,
 			Units:      []identity.Object{unit},
 			Holders:    nil,
 			PlanLock:   false,
@@ -168,7 +186,7 @@ func TestStateWriteFactsOfAnUnlockedWrite(t *testing.T) {
 			Caller:     nil,
 			Fence:      namespace.Fence{Namespace: "acme", FailoverVersion: 1},
 			State: &StateChange{
-				Current: current, Resources: 2, Removed: []string{"t.b", "t.a", "t.b"}, Unavailable: "",
+				Current: tc.current, Resources: 2, Removed: []string{"t.b", "t.a", "t.b"}, Unavailable: "",
 				encryptedVersion: "",
 			},
 			PathSets: nil,
@@ -176,7 +194,7 @@ func TestStateWriteFactsOfAnUnlockedWrite(t *testing.T) {
 
 		f, _, err := stateWriteFacts(c, unit, "", nil)
 		if err != nil {
-			t.Fatalf("stateWriteFacts(current %q) = %v", current, err)
+			t.Fatalf("stateWriteFacts(%s, current %q) = %v", tc.op, tc.current, err)
 		}
 
 		if !f.State.Available || f.State.Resources != 2 || strings.Join(f.State.Removed, ",") != "t.a,t.b" {

@@ -164,6 +164,21 @@ func (f swFences) Fence(ctx context.Context, ns namespace.Name) (namespace.Fence
 	return n.Fence(), nil
 }
 
+// NamespaceNames returns the name of each namespace.
+func (f swFences) NamespaceNames(ctx context.Context) ([]namespace.Name, error) {
+	all, err := f.nss.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	names := make([]namespace.Name, 0, len(all))
+	for i := range all {
+		names = append(names, all[i].Name)
+	}
+
+	return names, nil
+}
+
 // errEngineDown is an engine error that is not ErrUnavailable, so it does not
 // say that the engine gives no answer.
 var errEngineDown = errors.New("engine down")
@@ -347,6 +362,7 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 		Units:      units,
 		Subjects:   swSubjects{},
 		Fences:     swFences{nss: nss},
+		Namespaces: swFences{nss: nss}.NamespaceNames,
 		KindReader: kinds,
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: passes,

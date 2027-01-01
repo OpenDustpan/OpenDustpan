@@ -43,10 +43,10 @@ var recordIDPattern = regexp.MustCompile(`gdr-[a-z0-9]{20}`)
 
 // runTofuHTTPBreakGlass proves, with the real OpenTofu CLI, the break-glass for
 // a gate in error at state.write. A gate in error stops an apply. A person with
-// a custom role gets a pass for the refused write in a console session with a
+// the role gate-breaker gets a pass for the refused write in a console session with a
 // fresh sign-in, and the next apply with the header of the pass goes on. The
-// same pass does not work again, and a site administrator with no custom role
-// gets no pass.
+// same pass does not work again, and a site administrator with no grant of the
+// role gets no pass.
 func runTofuHTTPBreakGlass(t *testing.T, env *e2e.Env, address string) {
 	t.Helper()
 
@@ -101,6 +101,12 @@ func runTofuHTTPBreakGlass(t *testing.T, env *e2e.Env, address string) {
 		t.Fatalf("pass = %+v (%v), want an ID and the operation kind lock: %s", pass, err, body)
 	}
 
+	// One refusal gives one pass.
+	if status, body = env.FreshSession(ctx, t, person)(ask); status != http.StatusConflict ||
+		!strings.Contains(body, "gate.pass-issued") {
+		t.Fatalf("second pass for one refused write = %d, want 409 gate.pass-issued: %s", status, body)
+	}
+
 	writeBreakGlassConfig(t, env, address, pass.ID)
 	env.Step(ctx, t, e2e.StepSpec{
 		Check: nil, Name: "break-glass: init with the header of the pass",
@@ -125,7 +131,7 @@ func runTofuHTTPBreakGlass(t *testing.T, env *e2e.Env, address string) {
 }
 
 // breakGlassPerson makes a person that can write in the namespace and that
-// holds a custom role with the break-glass action, and returns its ID.
+// holds the role with the break-glass action, and returns its ID.
 func breakGlassPerson(t *testing.T, env *e2e.Env) string {
 	t.Helper()
 
@@ -139,19 +145,16 @@ func breakGlassPerson(t *testing.T, env *e2e.Env) string {
 		`{"subject":"` + e2e.SignInSubject("glass@example.com") + `","kind":"person"}`, http.StatusCreated,
 	}, &person)
 
-	// No built-in role holds the action, and a person can give only what the
-	// person holds. So the bootstrap administrator makes the first role with it.
-	var role e2eRole
+	bootstrapCall(t, env, http.MethodPost, "/api/server/namespaces/"+e2e.Namespace+"/grants",
+		`{"subject":"principal:`+person.ID+`","role":"admin"}`)
 
-	made := bootstrapCall(t, env, http.MethodPost, "/api/server/roles",
-		`{"name":"gate-breaker","actions":["namespace:break-gate-error"]}`)
-	if err := json.Unmarshal([]byte(made), &role); err != nil || role.ID == "" {
-		t.Fatalf("the role with the break-glass action = %s (%v)", made, err)
-	}
-
-	for _, id := range []string{"admin", role.ID} {
-		bootstrapCall(t, env, http.MethodPost, "/api/server/namespaces/"+e2e.Namespace+"/grants",
-			`{"subject":"principal:`+person.ID+`","role":"`+id+`"}`)
+	// A site administrator, who does not hold the break-glass, gives it.
+	status, body := env.FreshAdminAPIStatus(ctx, t, e2e.SessionRequest{
+		Method: http.MethodPost, Path: "/api/server/namespaces/" + e2e.Namespace + "/grants",
+		Body: `{"subject":"principal:` + person.ID + `","role":"gate-breaker"}`,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("grant of gate-breaker by a site administrator = %d, want 201: %s", status, body)
 	}
 
 	return person.ID

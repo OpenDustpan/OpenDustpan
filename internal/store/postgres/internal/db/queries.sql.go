@@ -12412,6 +12412,30 @@ func (q *Queries) GetLatestDurableHeartbeat(ctx context.Context) (DurableHeartbe
 	return i, err
 }
 
+const getLatestOtherCheckpointDigest = `-- name: GetLatestOtherCheckpointDigest :one
+SELECT c.digest
+FROM checkpoints AS c
+JOIN updates AS u ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE c.stack_id = $1 AND c.update_id <> $2
+ORDER BY u.version DESC
+LIMIT 1
+`
+
+type GetLatestOtherCheckpointDigestParams struct {
+	StackID  string
+	UpdateID string
+}
+
+// The digest of the last saved checkpoint of a stack, without the row of the
+// update that writes now. A write that expects a current state reads it in its
+// own transaction.
+func (q *Queries) GetLatestOtherCheckpointDigest(ctx context.Context, arg GetLatestOtherCheckpointDigestParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getLatestOtherCheckpointDigest, arg.StackID, arg.UpdateID)
+	var digest []byte
+	err := row.Scan(&digest)
+	return digest, err
+}
+
 const getLatestOutputCheckpoint = `-- name: GetLatestOutputCheckpoint :one
 SELECT st.id AS stack_id, u.version,
     EXISTS (SELECT 1 FROM updates AS active WHERE active.stack_id = st.id
@@ -18727,12 +18751,13 @@ func (q *Queries) InsertForgeLinkRequest(ctx context.Context, arg InsertForgeLin
 	return err
 }
 
-const insertGateBreakGlassPass = `-- name: InsertGateBreakGlassPass :exec
+const insertGateBreakGlassPass = `-- name: InsertGateBreakGlassPass :execrows
 INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
                                      issued_at_ms, expires_at_ms, final_gates, unanswered_gates)
 VALUES ($1, $2, $3, $4, $5,
         $6, $7, $8, $9,
         $10, $11)
+ON CONFLICT (namespace_id, record_id) DO NOTHING
 `
 
 type InsertGateBreakGlassPassParams struct {
@@ -18749,9 +18774,11 @@ type InsertGateBreakGlassPassParams struct {
 	UnansweredGates bool
 }
 
-// The issue of a break-glass pass. A pass ends 15 minutes after its issue.
-func (q *Queries) InsertGateBreakGlassPass(ctx context.Context, arg InsertGateBreakGlassPassParams) error {
-	_, err := q.db.Exec(ctx, insertGateBreakGlassPass,
+// The issue of a break-glass pass. A pass ends 15 minutes after its issue. The
+// insert stores no row when a pass of the namespace names the same record. The
+// unique index decides it, so two inserts at once give one pass.
+func (q *Queries) InsertGateBreakGlassPass(ctx context.Context, arg InsertGateBreakGlassPassParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertGateBreakGlassPass,
 		arg.ID,
 		arg.NamespaceID,
 		arg.Holder,
@@ -18764,7 +18791,10 @@ func (q *Queries) InsertGateBreakGlassPass(ctx context.Context, arg InsertGateBr
 		arg.FinalGates,
 		arg.UnansweredGates,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertGateObject = `-- name: InsertGateObject :exec

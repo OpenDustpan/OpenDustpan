@@ -161,6 +161,7 @@ func TestProtectedReadsTheObjectOfEachAction(t *testing.T) {
 						object:  tc.obj,
 						actions: map[identity.Action]bool{tc.act: true},
 						causes:  map[identity.Action]reachCause{},
+						own:     map[identity.Action]string{}, asPrincipal: map[identity.Action]string{},
 					},
 				},
 				collections: nil,

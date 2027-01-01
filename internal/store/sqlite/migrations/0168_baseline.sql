@@ -2705,6 +2705,8 @@ CREATE INDEX audit_entries_ns_time ON audit_entries (namespace, at_ms DESC, sequ
 
 CREATE INDEX inventory_deleted_namespace ON inventory_deleted (namespace, tool, name);
 
+CREATE INDEX inventory_deleted_namespace_unit_id ON inventory_deleted (namespace, unit_id);
+
 CREATE UNIQUE INDEX access_tokens_digest ON access_tokens (digest);
 
 CREATE INDEX access_tokens_created ON access_tokens (created_at_ms DESC, id DESC);
@@ -2765,6 +2767,8 @@ CREATE INDEX inventory_changes_unit ON inventory_changes (namespace_id, tool, un
 CREATE UNIQUE INDEX break_glass_reviews_use ON break_glass_reviews (use_kind, use_ref);
 
 CREATE INDEX break_glass_reviews_due ON break_glass_reviews (state, next_notice_at_ms);
+
+CREATE UNIQUE INDEX gate_break_glass_passes_record ON gate_break_glass_passes (namespace_id, record_id);
 
 CREATE INDEX gate_records_change ON gate_records (namespace_id, change_kind, change_id, at_ms, id);
 

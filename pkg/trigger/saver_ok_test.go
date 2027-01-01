@@ -19,10 +19,12 @@ func TestSaverOKFollowsTheSourceRead(t *testing.T) {
 		name   string
 		revoke string
 		wantOK bool
+		// refusals is how many a start leaves.
+		refusals int
 	}{
-		{name: "every grant kept", revoke: "", wantOK: true},
-		{name: "no read on the source", revoke: ada + " " + string(identity.ActionUnitRead) + " a", wantOK: false},
-		{name: "no start action on the unit", revoke: ada + " " + string(trigger.StartAction) + " b", wantOK: false},
+		{name: "every grant kept", revoke: "", wantOK: true, refusals: 0},
+		{name: "no read on the source", revoke: ada + " " + string(identity.ActionUnitRead) + " a", wantOK: false, refusals: 1},
+		{name: "no start action on the unit", revoke: ada + " " + string(trigger.StartAction) + " b", wantOK: false, refusals: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -64,6 +66,23 @@ func TestSaverOKFollowsTheSourceRead(t *testing.T) {
 			if got := m.SaverOK(t.Context(), &saved); got != tc.wantOK {
 				t.Errorf("SaverOK = %t, want %t", got, tc.wantOK)
 			}
+
+			wantOnlyTheStartRefused(t, a, savers, saved, tc.refusals)
 		})
+	}
+}
+
+// wantOnlyTheStartRefused checks that SaverOK, which ran before, left no refusal of
+// the saver, and that a start of a trigger that needs a new save leaves one.
+func wantOnlyTheStartRefused(t *testing.T, a *fakeAuthz, c trigger.SaverCheck, saved trigger.Trigger, refusals int) {
+	t.Helper()
+
+	if len(a.refused) != 0 {
+		t.Errorf("refusals after SaverOK = %q, want none", a.refused)
+	}
+
+	err := c.CheckStart(t.Context(), saved)
+	if (err == nil) != (refusals == 0) || len(a.refused) != refusals {
+		t.Errorf("CheckStart = %v with the refusals %q, want %d", err, a.refused, refusals)
 	}
 }

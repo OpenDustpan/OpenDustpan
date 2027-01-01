@@ -20,4 +20,4 @@
 ## 5. Definition of done
 
 - [x] 5.1 Run `make test-changed`. Check: exit 0.
-- [ ] 5.2 Run `make check` with zero findings. Left open: CI runs it on the pull request.
+- [x] 5.2 Run `make check` with zero findings. CI ran it on the merged pull request.

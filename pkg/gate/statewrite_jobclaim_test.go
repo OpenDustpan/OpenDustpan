@@ -285,6 +285,7 @@ func TestStateWriteTypedNilRefusal(t *testing.T) {
 		Units:      swUnits{collections: nil, labels: nil},
 		Subjects:   swSubjects{},
 		Fences:     nilRefusalFences{},
+		Namespaces: noNamespaces,
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,

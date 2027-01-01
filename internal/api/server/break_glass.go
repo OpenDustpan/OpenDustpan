@@ -587,7 +587,7 @@ func (h *Handler) rotatePasskeyOf(
 		case errors.Is(err, mfa.ErrNotFound):
 			err = errBreakGlassNotFound
 		case errors.Is(err, mfa.ErrOutsideReach):
-			err = errBreakGlassOutsideReach
+			err = codedWithHint(errBreakGlassOutsideReach, err)
 		default:
 			err = passkeyError(err)
 		}

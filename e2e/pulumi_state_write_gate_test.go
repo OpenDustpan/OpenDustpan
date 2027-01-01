@@ -60,9 +60,18 @@ func (g *pulumiGateRun) put(name, op string, outcome gate.Outcome) gate.ID {
 
 // putMode saves the gate of put in the given mode.
 func (g *pulumiGateRun) putMode(name, op string, outcome gate.Outcome, mode gate.Mode) gate.ID {
+	return g.putGate(name, op, outcome, mode, `context.operation.kind == "`+op+`"`)
+}
+
+// putWith is put with the condition of the gate.
+func (g *pulumiGateRun) putWith(name, op string, outcome gate.Outcome, condition string) gate.ID {
+	return g.putGate(name, op, outcome, gate.ModeEnforce, condition)
+}
+
+func (g *pulumiGateRun) putGate(name, op string, outcome gate.Outcome, mode gate.Mode, condition string) gate.ID {
 	g.t.Helper()
 
-	saved := g.gateOf(name, op, outcome, mode)
+	saved := g.gateWith(name, op, outcome, mode, condition)
 	// The gate on a cancel is saved while an update holds the lock of the
 	// stack, so each save of this run accepts the held locks. A save with no
 	// held lock ignores the flag.
@@ -75,10 +84,19 @@ func (g *pulumiGateRun) putMode(name, op string, outcome gate.Outcome, mode gate
 func (g *pulumiGateRun) gateOf(name, op string, outcome gate.Outcome, mode gate.Mode) gate.Gate {
 	g.t.Helper()
 
+	return g.gateWith(name, op, outcome, mode, `context.operation.kind == "`+op+`"`)
+}
+
+// gateWith returns the gate with the condition of the gate.
+func (g *pulumiGateRun) gateWith(
+	name, op string, outcome gate.Outcome, mode gate.Mode, condition string,
+) gate.Gate {
+	g.t.Helper()
+
 	return gate.Gate{
 		Scope: g.scope(name), ID: gate.ID("pulumi-" + op + "-" + string(outcome) + "-e2e"), Version: 0,
 		DecisionPoint: gate.PointStateWrite,
-		Condition:     `context.operation.kind == "` + op + `"`, Unless: "", Outcome: outcome,
+		Condition:     condition, Unless: "", Outcome: outcome,
 		Message: freezeMessage, Mode: mode, OnError: gate.OnErrorFail, Final: false,
 		CheckedWith: gate.CheckedWith{Engine: "", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0}},
 		State:       "", Reads: nil,
@@ -151,6 +169,7 @@ func pulumiStateWriteGateScenario(t *testing.T, env *e2e.Env, org string) {
 	g.startGate()
 	g.importGate()
 	g.restoreGate()
+	g.removedResourceGate()
 	g.cancelGate()
 	g.renameAndRemoveGate()
 }
@@ -382,6 +401,90 @@ func (g *pulumiGateRun) restoreGate() {
 	}, restoreAuditWant{org: g.org, from: "1", version: strconv.Itoa(latest + 1), gatePrefix: "gdr-"})
 	g.step(step("gate: stack history shows the restore", historyShowsKinds("restore"),
 		"stack", "history", "--json", "--stack", renamed))
+}
+
+// removedResourceGate proves that a gate reads what an import and a restore
+// remove from the state: a gate that forbids the removal of one resource stops
+// the write that removes it, and lets a write that keeps it pass.
+func (g *pulumiGateRun) removedResourceGate() {
+	g.t.Helper()
+
+	renamed := g.qualified("renamed")
+	exported := g.step(step("gate: stack export with each resource", nil, "stack", "export", "--stack", renamed))
+	cut := withoutLastResource(g.t, exported.Stdout)
+	whole, less := writeImportFile(g.t, exported.Stdout), writeImportFile(g.t, cut.deployment)
+	keeps := fmt.Sprintf("context.state.available && context.state.removed.contains(%q)", cut.urn)
+
+	id := g.putWith("renamed", "state-import", gate.OutcomeDeny, keeps)
+	g.step(failStep("gate: stack import that removes a kept resource stops", cliRefused(),
+		"stack", "import", "--file", less, "--stack", renamed))
+	g.step(step("gate: stack import that removes nothing goes on", nil,
+		"stack", "import", "--file", whole, "--stack", renamed))
+	g.remove("renamed", id)
+
+	g.step(step("gate: stack import with no gate removes the resource", nil,
+		"stack", "import", "--file", less, "--stack", renamed))
+	without := latestHistoryVersion(g.t, g.env, g.org)
+	g.step(step("gate: stack import puts the resource back", nil,
+		"stack", "import", "--file", whole, "--stack", renamed))
+
+	id = g.putWith("renamed", "rollback", gate.OutcomeDeny, keeps)
+	restoreStackVersion(g.t, g.env, g.org, without, http.StatusForbidden)
+	restoreStackVersion(g.t, g.env, g.org, without+1, http.StatusOK)
+	g.remove("renamed", id)
+}
+
+// cutState is a deployment without its last resource, and the URN of that
+// resource.
+type cutState struct {
+	deployment string
+	urn        string
+}
+
+// withoutLastResource returns the deployment of export without its last
+// resource, and the URN of that resource. No resource depends on the last one.
+func withoutLastResource(t *testing.T, export string) cutState {
+	t.Helper()
+
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(export), &doc); err != nil {
+		t.Fatalf("decode the export: %v", err)
+	}
+
+	var deployment map[string]json.RawMessage
+	if err := json.Unmarshal(doc["deployment"], &deployment); err != nil {
+		t.Fatalf("decode the deployment: %v", err)
+	}
+
+	var resources []json.RawMessage
+	if err := json.Unmarshal(deployment["resources"], &resources); err != nil || len(resources) == 0 {
+		t.Fatalf("the export has %d resources (%v), want one or more", len(resources), err)
+	}
+
+	var last struct {
+		URN string `json:"urn"`
+	}
+
+	if err := json.Unmarshal(resources[len(resources)-1], &last); err != nil || last.URN == "" {
+		t.Fatalf("the last resource has the URN %q: %v", last.URN, err)
+	}
+
+	deployment["resources"] = mustJSON(t, resources[:len(resources)-1])
+	doc["deployment"] = mustJSON(t, deployment)
+
+	return cutState{deployment: string(mustJSON(t, doc)), urn: last.URN}
+}
+
+// mustJSON encodes v.
+func mustJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+
+	return b
 }
 
 // cancelGate proves the gates at `pulumi cancel`.

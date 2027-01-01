@@ -15,4 +15,6 @@ gate.limit-principal
 gate.not-found
 gate.object-exists
 gate.not-in-error
+gate.pass-issued
+gate.record-too-old
 gate.version-conflict

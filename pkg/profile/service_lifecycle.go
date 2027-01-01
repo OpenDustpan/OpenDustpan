@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -253,10 +254,20 @@ func (s *Service) checkRestoredBlock(
 }
 
 // ListDeleted reads one page of the deleted profiles of the namespace in q
-// that are in their recovery window or wait for the purge.
+// that are in their recovery window or wait for the purge. It leaves out each profile
+// whose read an access limit refuses the caller.
 func (s *Service) ListDeleted(ctx context.Context, a *Actor, q DeletedFilter) (DeletedPage, error) {
 	if err := s.require(ctx, a, q.Namespace, identity.ActionProfileRead); err != nil {
 		return DeletedPage{}, err
+	}
+
+	if gate.LimitsExist(ctx, s.authz) {
+		page, err := s.unlimitedDeleted(ctx, a, q)
+		if err != nil {
+			return DeletedPage{}, fmt.Errorf("list deleted profiles: %w", err)
+		}
+
+		return page, nil
 	}
 
 	page, err := s.store.ListDeleted(ctx, q)

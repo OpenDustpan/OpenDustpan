@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/pulumi"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/token"
@@ -97,7 +98,9 @@ type memUpdateStore struct {
 	// failNextEntry refuses the next atomic save with its audit entry.
 	failNextEntry atomic.Bool
 	// jobEnded ends the job of every update.
-	jobEnded     atomic.Bool
+	jobEnded atomic.Bool
+	// onPut, when set, runs in each write of a checkpoint.
+	onPut        func()
 	startFailure error
 	cancelHold   *changehold.HeldError
 }
@@ -135,6 +138,7 @@ func newMemUpdateStore() *memUpdateStore {
 		failNextGet:   atomic.Bool{},
 		failNextEntry: atomic.Bool{},
 		jobEnded:      atomic.Bool{},
+		onPut:         nil,
 		startFailure:  nil,
 		cancelHold:    nil,
 	}
@@ -363,6 +367,15 @@ func (m *memUpdateStore) PutCheckpoint(_ context.Context, cp stack.Checkpoint, _
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if cp.Expect != nil && m.latestOther(cp.Update) != *cp.Expect {
+		return false, stack.ErrStateChanged
+	}
+
+	if m.onPut != nil {
+		m.onPut()
+	}
+
+	cp.Size = int64(len(cp.Deployment))
 	m.checkpoints[cp.Update] = cp
 
 	return false, nil
@@ -607,6 +620,23 @@ func (m *memUpdateStore) ListEvents(
 	return out, nil
 }
 
+// latestOther returns the digest of the last checkpoint that an update other
+// than id saved. The caller holds the lock.
+func (m *memUpdateStore) latestOther(id stack.UpdateID) stack.StateDigest {
+	var (
+		digest  stack.StateDigest
+		version int64
+	)
+
+	for other := range m.checkpoints {
+		if v := m.updates[other].Version; other != id && v > version {
+			digest, version = stack.StateDigestOf(m.checkpoints[other].Digest), v
+		}
+	}
+
+	return digest
+}
+
 // refusePlacement is the check of the real stores: a write to a stack in no
 // collection fails with collection.ErrNoCollection.
 func (m *memUpdateStore) refusePlacement(ref stack.Ref) error {
@@ -758,6 +788,7 @@ func newUpdateFixtureWithCutoff(
 		authz,
 		tokenAuthenticator{},
 		fixtureOptions{
+			gate:   nil,
 			manual: nil, jobs: nil,
 			checker:   nil,
 			limit:     limit,
@@ -785,6 +816,8 @@ type fixtureOptions struct {
 	// guard is the state guard of the handler. Nil gives the guard of
 	// stategate.Off.
 	guard stategate.Guard
+	// gate is the memory budget of the bodies. Nil gives the default budget.
+	gate *bodygate.Gate
 	// placer is the Placer of the handler. Nil gives a Placer whose
 	// collections hold every unit.
 	placer *pulumi.Placer
@@ -898,7 +931,7 @@ func newUpdateFixtureWithAuthenticator(
 		Logger:                  slog.New(slog.NewTextHandler(&auditLog.logs, nil)),
 		BaseURL:                 baseurl.Resolver{},
 		MaxBodyBytesInFlight:    0,
-		Gate:                    nil,
+		Gate:                    opts.gate,
 		Audit:                   auditLog,
 		OnAuditFailure:          auditLog.lose,
 		CheckpointDeltaCutoff:   cutoff,
@@ -976,10 +1009,16 @@ func (f updateFixture) doUpdate(t *testing.T, req updateRequest) (int, string) {
 	}
 
 	rec := httptest.NewRecorder()
-	f.handler.ServeHTTP(rec, httpReq)
+	f.handler.ServeHTTP(deadlineWriter{ResponseRecorder: rec}, httpReq)
 
 	return rec.Code, rec.Body.String()
 }
+
+// deadlineWriter is a recorder that takes a read deadline, as the connection of
+// a server does.
+type deadlineWriter struct{ *httptest.ResponseRecorder }
+
+func (deadlineWriter) SetReadDeadline(time.Time) error { return nil }
 
 // mintStarted creates and starts a preview update and returns its ID and
 // lease token.

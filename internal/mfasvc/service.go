@@ -1112,13 +1112,13 @@ func (s *Service) coverReach(ctx context.Context, holder, target string) error {
 		return fmt.Errorf("%w: read the reach of the person: %w", mfa.ErrOutsideReach, err)
 	}
 
-	covers, err := callerReach.Covers(ctx, personReach)
+	missing, err := callerReach.Missing(ctx, personReach)
 	if err != nil {
 		return fmt.Errorf("%w: compare the reaches: %w", mfa.ErrOutsideReach, err)
 	}
 
-	if !covers {
-		return mfa.ErrOutsideReach
+	if len(missing) > 0 {
+		return access.WithBreakGlassHint(ctx, mfa.ErrOutsideReach, callerReach, personReach, missing)
 	}
 
 	return nil
