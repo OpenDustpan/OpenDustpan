@@ -32,7 +32,7 @@ const (
 	ReasonBodyUnit         = "the body holds a unit reference that this version does not know"
 	ReasonBodyTrigger      = "the body holds a trigger reference that is not valid"
 	ReasonBodyVerification = "the body holds a verification note that is not valid"
-	ReasonBodyCleanup      = "the body holds a delivery intent or a cleanup that is not valid"
+	ReasonBodyCleanup      = "the body holds a delivery intent, a record of no push or a cleanup that is not valid"
 	ReasonRowUnit          = "the body names another namespace or unit than its row"
 	ReasonBodyDecode       = "the body does not decode"
 	// ReasonLeftOutBefore is the reason of a job whose body an earlier backup

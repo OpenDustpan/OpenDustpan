@@ -819,6 +819,7 @@ func (m *memDB) failStalePhase(ctx context.Context, pc job.PhaseClaim, why error
 			Claim: pc.Claim, Kind: job.EndFail, Reported: false, LeaseLost: false, Refusal: "", Delay: 0, Avoid: nil,
 			Failure:       durable.Failure{Message: msg, Final: true, RetryAfter: 0},
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 	}
 

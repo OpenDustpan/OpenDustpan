@@ -272,7 +272,7 @@ const pkg/backup.OperationVersion untyped int = 1
 const pkg/backup.PortableFormat untyped string = "portable"
 const pkg/backup.PortableManifestFormat untyped int = 3
 const pkg/backup.ReasonAbsent pkg/backup.DamageReason = "absent"
-const pkg/backup.ReasonBodyCleanup untyped string = "the body holds a delivery intent or a cleanup that is not valid"
+const pkg/backup.ReasonBodyCleanup untyped string = "the body holds a delivery intent, a record of no push or a cleanup that is not valid"
 const pkg/backup.ReasonBodyDecode untyped string = "the body does not decode"
 const pkg/backup.ReasonBodyJSON untyped string = "the body is not JSON"
 const pkg/backup.ReasonBodyTrigger untyped string = "the body holds a trigger reference that is not valid"
@@ -1287,6 +1287,8 @@ const pkg/job.MaxTriggerIDBytes untyped int = 64
 const pkg/job.MaxTriggerSaverBytes untyped int = 255
 const pkg/job.MaxUnstoredStateBytes untyped int = 33554432
 const pkg/job.MinPhaseTimeout time.Duration = 60000000000
+const pkg/job.NoPushNotSent pkg/job.NoPushCause = "not-sent"
+const pkg/job.NoPushRefused pkg/job.NoPushCause = "refused"
 const pkg/job.OpenLimitNamespace untyped string = "namespace"
 const pkg/job.OpenLimitUnit untyped string = "unit"
 const pkg/job.OperationApply pkg/job.Operation = "apply"
@@ -1307,6 +1309,8 @@ const pkg/job.PlanIDPrefix untyped string = "pln-"
 const pkg/job.ProxyLogStep untyped string = ""
 const pkg/job.PurposeDriftCheck pkg/job.Purpose = "drift-check"
 const pkg/job.PurposeNone pkg/job.Purpose = ""
+const pkg/job.PushNotKnown pkg/job.PushResult = "not-known"
+const pkg/job.PushNotMade pkg/job.PushResult = "not-made"
 const pkg/job.ReasonApprovalDefault untyped string = "the approval default added a requirement"
 const pkg/job.ReasonCreateNotFinished untyped string = "the server cannot confirm the destroy: the state records a create that did not finish"
 const pkg/job.ReasonDamagedCancel untyped string = "the job was canceled, but the server cannot read its record, so it cannot tell if a change began: read the state of the unit before you start a new job"
@@ -3329,6 +3333,7 @@ func (*pkg/job.DeniedError).Unwrap() error
 func (*pkg/job.DurableClaimer).Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, fence pkg/namespace.Fence) error
 func (*pkg/job.DurableClaimer).BlockForCase(ctx context.Context, id pkg/job.ID, blockerClaimID string, strictCase string, fence pkg/namespace.Fence) error
 func (*pkg/job.DurableClaimer).Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error)
+func (*pkg/job.DurableClaimer).EndWithoutPush(ctx context.Context, pc pkg/job.PhaseClaim, cause pkg/job.NoPushCause, message string) error
 func (*pkg/job.DurableClaimer).Finish(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.Outcome) error
 func (*pkg/job.DurableClaimer).FlushGiveBackAudit(ctx context.Context)
 func (*pkg/job.DurableClaimer).Postpone(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration, why pkg/job.WaitReason) error
@@ -3383,8 +3388,10 @@ func (*pkg/job.Job).NeedsAbandon() bool
 func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.Job).Next(ev pkg/job.Event) (pkg/job.State, error)
 func (*pkg/job.Job).PassedApply() bool
+func (*pkg/job.Job).PushResult() (pkg/job.PushResult, string, bool)
 func (*pkg/job.Job).RestoreChangeStep() (string, bool)
 func (*pkg/job.Job).UnstoredStateSteps(token int64) []string
+func (*pkg/job.Job).ValidateNoPush() error
 func (*pkg/job.Job).WaitsForReview() bool
 func (*pkg/job.LimitError).Error() string
 func (*pkg/job.LimitError).Limit() string
@@ -3393,6 +3400,7 @@ func (*pkg/job.LimitError).Unwrap() error
 func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
+func (*pkg/job.NoPush).Validate() error
 func (*pkg/job.OperationEnd).Refuse(refusals []pkg/job.Refusal, now time.Time) []pkg/job.Refusal
 func (*pkg/job.OperationEnd).Validate() error
 func (*pkg/job.Phase).Attempt(reason string, now time.Time) pkg/job.PhaseAttempt
@@ -4500,6 +4508,7 @@ func (pkg/job.Gate).NamesMachine(id string) bool
 func (pkg/job.Gate).Status(approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) pkg/job.GateStatus
 func (pkg/job.Location).IsZero() bool
 func (pkg/job.Location).Validate() error
+func (pkg/job.NoPushCause).Valid() bool
 func (pkg/job.NoopClaimObserver).SkippedClaims(int)
 func (pkg/job.Operation).Valid() bool
 func (pkg/job.Operation).WritesState() bool
@@ -5687,6 +5696,7 @@ func pkg/job.ProfileOrigin(profileID string, revision int, digest string) pkg/jo
 func pkg/job.QueuedDefaults(j *pkg/job.Job, defaults []pkg/job.Gate) ([]pkg/job.Gate, bool, error)
 func pkg/job.QueuedPlanDecision(j *pkg/job.Job, d *pkg/job.PlanDecision) error
 func pkg/job.QueuedPlanStart(j *pkg/job.Job, record pkg/gate.RecordID) error
+func pkg/job.RecordNoPush(j *pkg/job.Job, c *pkg/job.Change, now time.Time) error
 func pkg/job.RefusedReason(last pkg/job.ReleaseReason) string
 func pkg/job.RequestRequirements(req *pkg/job.StartRequest, unit pkg/identity.Object) []pkg/job.Requirement
 func pkg/job.ReviewMerged(j *pkg/job.Job, at time.Time) pkg/job.Change
@@ -7726,7 +7736,7 @@ type pkg/job.GateType string
 type pkg/job.GroupNames interface{GroupIDOf(ctx context.Context, name string) (string, error)}
 type pkg/job.GroupReader interface{MemberOfAny(ctx context.Context, subject string, groupIDs []string) (bool, error)}
 type pkg/job.ID string
-type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; WaitsFor string; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; StartedByID string; StartedWith pkg/identity.Credential; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Intent *pkg/job.DeliveryIntent; Delivery *pkg/job.DeliveryResult; Restored *pkg/job.RestoreMark; Cleanup *pkg/job.Cleanup; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; VerificationNote *pkg/job.VerificationNote; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
+type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; WaitsFor string; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; StartedByID string; StartedWith pkg/identity.Credential; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Intent *pkg/job.DeliveryIntent; NoPush *pkg/job.NoPush; Delivery *pkg/job.DeliveryResult; Restored *pkg/job.RestoreMark; Cleanup *pkg/job.Cleanup; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; VerificationNote *pkg/job.VerificationNote; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
 type pkg/job.LimitError struct{}
 type pkg/job.Location struct{Connection string; Repository string; Ref string; Directory string; Revision string}
 type pkg/job.LocationSource string
@@ -7744,9 +7754,11 @@ type pkg/job.Lookup interface{Get(ctx context.Context, id pkg/job.ID) (pkg/job.J
 type pkg/job.NamespaceReader interface{GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
 type pkg/job.NewLog struct{Log pkg/job.LogRef; Key pkg/secret.PreparedItemKey}
 type pkg/job.NewPlan struct{Plan pkg/job.PlanRef; Key pkg/secret.PreparedItemKey}
+type pkg/job.NoPush struct{Cause pkg/job.NoPushCause; Token int64; At time.Time}
+type pkg/job.NoPushCause string
 type pkg/job.NoopClaimObserver struct{}
 type pkg/job.Operation string
-type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal pkg/job.ReleaseReason; Delay time.Duration; Avoid *pkg/durable.Avoidance; Reported bool; LeaseLost bool; UnstoredState *pkg/job.UnstoredState}
+type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal pkg/job.ReleaseReason; Delay time.Duration; Avoid *pkg/durable.Avoidance; NoPush pkg/job.NoPushCause; Reported bool; LeaseLost bool; UnstoredState *pkg/job.UnstoredState}
 type pkg/job.Origin struct{Source pkg/job.ExecutionSource; ProfileID string; Revision int; Digest string}
 type pkg/job.Orphan struct{Job pkg/job.Job; Missing bool}
 type pkg/job.Outcome struct{Succeeded bool; LeaseLost bool; Message string; ResourcesLeft *pkg/job.ResourceCount; UnstoredState *pkg/job.UnstoredState}
@@ -7777,6 +7789,7 @@ type pkg/job.ProxyLogMark struct{Batches int; Missing int64}
 type pkg/job.ProxyLogOpen struct{Session string; RulesDigest string}
 type pkg/job.ProxyRecorder interface{AppendProxyRecords(ctx context.Context, c pkg/job.PhaseClaim, a pkg/job.ProxyAppend) error; MarkProxyLog(ctx context.Context, c pkg/job.PhaseClaim, session string, m pkg/job.ProxyLogMark) error; OpenProxyLog(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error}
 type pkg/job.Purpose string
+type pkg/job.PushResult string
 type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Opened int; Replanned int; Waiting int; Skipped int; Failed int}
 type pkg/job.Reconciler struct{}
 type pkg/job.ReconcilerConfig struct{Recheck func(context.Context, *pkg/job.Job) (pkg/job.Decision, error); DecidePlan func(context.Context, *pkg/job.Job, pkg/namespace.Fence) (pkg/job.PlanDecision, error); Store pkg/job.Store; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Namespaces pkg/job.NamespaceReader; QueueTimeout time.Duration; DispatchTimeout time.Duration; StateTimeout time.Duration; MaxPlanAge time.Duration; Approvers pkg/gate.ApproverPolicy; FreshGuard pkg/freshstep.Guard; Reviews func(ctx context.Context, j *pkg/job.Job) (pkg/job.Change, bool, error); Batch int; Now func() time.Time; Log *log/slog.Logger}

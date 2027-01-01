@@ -291,7 +291,7 @@ func (w *jobTokenWorld) makeJob(
 	var location job.Location
 
 	j := job.Job{
-		Intent: nil, Cleanup: nil,
+		Intent: nil, NoPush: nil, Cleanup: nil,
 		ID:          job.ID(ident.NewID(job.IDPrefix)),
 		NamespaceID: "",
 		Spec: job.Spec{

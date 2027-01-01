@@ -54,6 +54,11 @@ type run struct {
 	// reopened is true after the Git host refused the credential and the run opened
 	// the connection again. The next refusal is final.
 	reopened bool
+	// sent is true after this run called the Git host for the commit.
+	sent bool
+	// unclear is true after such a call whose error is not a clear refusal, and after a search
+	// of a branch that the run could not read. The commit can exist then.
+	unclear bool
 }
 
 // deliver makes the delivery and records it.
@@ -336,7 +341,7 @@ func (r *run) tryCommit(ctx context.Context) (forge.Commit, error) {
 		return made, errCanceled
 	}
 
-	r.unrecorded = true
+	r.unrecorded, r.sent = true, true
 
 	err = r.bounded(ctx, func(ctx context.Context) error {
 		var commitErr error
@@ -350,6 +355,7 @@ func (r *run) tryCommit(ctx context.Context) (forge.Commit, error) {
 	}
 
 	r.late = r.late || errors.Is(err, forge.ErrUnavailable)
+	r.unclear = r.unclear || !refusedCommit(err)
 
 	// The Git host can have made the commit and lost the answer.
 	found, findErr := r.find(ctx)
@@ -357,11 +363,36 @@ func (r *run) tryCommit(ctx context.Context) (forge.Commit, error) {
 		return found, findErr
 	}
 
+	if confirmErr := r.confirmNoPush(ctx); lost(confirmErr) {
+		return forge.Commit{}, confirmErr
+	}
+
 	if r.canceled {
 		return forge.Commit{}, errCanceled
 	}
 
 	return forge.Commit{}, fmt.Errorf("%w: %w", errNoCommit, err)
+}
+
+// confirmNoPush reads the branch of a direct push after a search that found no commit. A Git host
+// gives the answer "not found" also for a branch that the connection can no longer see. So only a
+// branch that the run can still read makes the empty search count.
+func (r *run) confirmNoPush(ctx context.Context) error {
+	if r.unclear || r.job.Spec.Delivery != job.DeliveryDirectPush {
+		return nil
+	}
+
+	// A panic in the read leaves the result not known.
+	r.unclear = true
+
+	err := r.retry(ctx, func(ctx context.Context) error {
+		_, headErr := r.host.Head(ctx, r.change.edits.repo, r.change.request.Branch)
+
+		return headErr
+	})
+	r.unclear = err != nil
+
+	return err
 }
 
 // begin makes the last checks before the commit and records its start.
@@ -689,9 +720,8 @@ func (r *run) end(ctx context.Context, err error) error {
 		// Another holder has the phase, or nobody can write to it.
 		return fmt.Errorf("write-back of the job %s: %w", r.job.ID, err)
 	case errors.Is(err, errCanceled), r.canceled && !untrusted:
-		// The release ends the job as canceled. When a push can exist, the job
-		// says so.
-		return r.release(ctx)
+		// The job ends canceled, or failed when a push can exist.
+		return r.stop(ctx)
 	}
 
 	reason, final := r.reason(err)
@@ -707,10 +737,55 @@ func (r *run) end(ctx context.Context, err error) error {
 	r.s.cfg.Logger.InfoContext(ctx, "write-back failed",
 		slog.String("job", string(r.job.ID)), slog.String("reason", reason))
 
+	if cause, ok := r.noPush(); ok {
+		return r.endWithoutPush(ctx, cause, reason)
+	}
+
 	return r.finish(
 		ctx,
 		job.Outcome{LeaseLost: false, Succeeded: false, Message: reason, ResourcesLeft: nil, UnstoredState: nil},
 	)
+}
+
+// stop ends the claim after a cancel.
+func (r *run) stop(ctx context.Context) error {
+	if cause, ok := r.noPush(); ok {
+		return r.endWithoutPush(ctx, cause, errCanceled.Error())
+	}
+
+	return r.release(ctx)
+}
+
+// refusedCommit reports whether err is a clear refusal of a commit call: the Git host answered,
+// and it made no commit. It is an allowlist, so an error that is not known is not a refusal.
+func refusedCommit(err error) bool {
+	return !errors.Is(err, forge.ErrUnavailable) &&
+		slices.ContainsFunc([]error{
+			forge.ErrRefused, forge.ErrConflict, forge.ErrNotFound, forge.ErrInvalid, forge.ErrAuth,
+		}, func(known error) bool { return errors.Is(err, known) })
+}
+
+// noPush reports whether this run knows that its direct push made no commit, and why. It must
+// know the answer of each call for the commit. So an earlier claim that began the push, a call
+// with no clear answer, a search that did not end, and a branch that the run cannot read leave the
+// result not known.
+func (r *run) noPush() (job.NoPushCause, bool) {
+	switch {
+	case r.job.Spec.Delivery != job.DeliveryDirectPush, r.job.Intent != nil, !r.begun, r.unclear, r.unrecorded:
+		return "", false
+	case r.sent:
+		return job.NoPushRefused, true
+	default:
+		return job.NoPushNotSent, true
+	}
+}
+
+func (r *run) endWithoutPush(ctx context.Context, cause job.NoPushCause, message string) error {
+	if err := r.s.cfg.Claimer.EndWithoutPush(ctx, r.claim, cause, message); err != nil {
+		return fmt.Errorf("end the write-back of the job %s that made no commit: %w", r.job.ID, err)
+	}
+
+	return nil
 }
 
 // exhausted reports whether the phase had too many claims to try again after
