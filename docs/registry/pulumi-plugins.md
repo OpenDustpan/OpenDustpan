@@ -120,7 +120,8 @@ size in bytes:
 
 The field is `upload`. Keep the value of each file: the publish request below
 names it. A request with an upload token that the server does not know gets
-404 with the code `registry.not-staged`. Upload the file again.
+404 with the code `registry.not-staged`. Upload the file again. The server
+deletes an uploaded file after 24 hours when no publish used it.
 
 The example has two platforms. For a plugin with one platform, send only the
 first archive command, and remove the second archive entry from the publish

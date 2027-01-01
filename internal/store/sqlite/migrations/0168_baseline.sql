@@ -1572,6 +1572,14 @@ CREATE TABLE registry_releases (
     PRIMARY KEY (namespace_id, kind, name, system, version)
 ) STRICT;
 
+-- The place of the walk of the registry sweep: the key of the last blob that it
+-- read. One row exists at most.
+CREATE TABLE registry_sweep_cursor (
+    id            INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    after_key     TEXT    NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE registry_keys (
     namespace_id TEXT NOT NULL REFERENCES namespaces (id),
     fingerprint  TEXT NOT NULL,
@@ -2983,6 +2991,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-registry-sweep', 'housekeeping:registry-sweep', 'housekeeping:registry-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-source-sweep', 'housekeeping:source-sweep', 'housekeeping:source-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),

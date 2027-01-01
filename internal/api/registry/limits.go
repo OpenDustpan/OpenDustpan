@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
@@ -23,6 +24,9 @@ type limitsDocument struct {
 	File      limitDocument `json:"file"`
 	Expansion limitDocument `json:"expansion"`
 	Manifest  limitDocument `json:"manifest"`
+	// UnusedFileAge is the age at which the registry sweep deletes a file that
+	// no release uses.
+	UnusedFileAge limitDocument `json:"unusedFileAge"`
 }
 
 func (h *Handler) limitsRoute(actions []identity.Action) Route {
@@ -64,6 +68,7 @@ func (h *Handler) limits(w http.ResponseWriter, r *http.Request, _ identity.Prin
 		Request: limitDocument{l.RequestBytes(), byteUnit}, Unpacked: limitDocument{l.UnpackedBytes(), byteUnit},
 		Files: limitDocument{l.Files(), "files"}, File: limitDocument{l.FileBytes(), byteUnit},
 		Expansion: limitDocument{l.Expansion(), "ratio"}, Manifest: limitDocument{l.ManifestBytes(), byteUnit},
+		UnusedFileAge: limitDocument{int64(registry.UnusedFileAge / time.Second), "seconds"},
 	})
 }
 
