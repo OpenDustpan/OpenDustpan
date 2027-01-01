@@ -3216,6 +3216,10 @@ func (s *fakeBackupStore) CurrentStagingID() string {
 	return fmt.Sprintf("stage-%d", s.stageCurrent)
 }
 
+// PartialStore marks the fake as a store that lacks ports, such as the ones of
+// runners and notifications. The cases that need one skip it.
+func (s *fakeBackupStore) PartialStore() {}
+
 // StagingAlive implements storetest.StagingWitness: whether the staging copy
 // with id still exists. Only the current staging area is alive: a new stage
 // discards the previous one.

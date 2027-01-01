@@ -54,13 +54,21 @@ it. A key has one of four states:
 The server seals each private key with the data key of the namespace before it
 stores the key. Only the part of the server that signs opens a private key,
 and only in the memory of the instance, for at most one minute. No route
-answers a private key. The backup of the namespace holds the sealed keys. A
-restore keeps the keys of each namespace whose primary installation is the
-installation that restores, so the trust of each cloud stays. It restores no
-key of a namespace that belongs to another installation, also when the same
-backup holds namespaces of both: the namespace gets new keys, and its clouds
-must trust the new issuer URL. The restore records each such namespace in its
-events. This way two installations never sign with one key.
+answers a private key. The backup of the namespace holds the sealed keys.
+
+A restore does not take the keys from the backup, because a key can end after
+the backup. It keeps the keys that the namespace had before the restore, so the
+trust of each cloud stays. A namespace that the installation did not hold
+before the restore gets new keys, and its clouds must read the new key set. A
+restore into an empty installation is the exception. See [Check the keys of the
+OIDC issuer after a
+restore](backup-restore-upgrade.md#check-the-keys-of-the-oidc-issuer-after-a-restore).
+
+A restore brings back no key of a namespace that belongs to another
+installation, also when the same backup holds namespaces of both: the namespace
+gets new keys, and its clouds must trust the new issuer URL. The restore records
+each such namespace in its events. This way two installations never sign with
+one key.
 
 A namespace with no key gets an `active` key and a `next` key at its first
 token, or when you call `POST /issuer/keys`. A namespace that never opens a

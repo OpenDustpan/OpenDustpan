@@ -142,10 +142,6 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			test: testRestoreDropsRunnerCredentials,
 		},
 		{
-			name: "a restore keeps retired runners, ended join tokens and replaced runner keys ended",
-			test: testRestoreKeepsRunnersEnded,
-		},
-		{
 			name: "a restore keeps the live runner key also when its time is earlier",
 			test: testRestoreKeepsLiveRunnerKey,
 		},
@@ -153,13 +149,25 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			name: "a restore into an empty installation keeps the runners of the backup",
 			test: testRestoreRunnersIntoEmpty,
 		},
+		{name: "a restore counts the notifications that waited", test: testRestoreCountsWaitingNotifications},
+		{name: "a restore reports the retracted profile revisions", test: testRestoreReportsRetractions},
+		{
+			name: "a restore retracts no profile revision that has another document",
+			test: testRestoreLeavesOtherRevisionsOpen,
+		},
+		{
+			name: "a restore keeps a profile revision retracted that has a wrong digest in the backup",
+			test: testRestoreComparesTheDocument,
+		},
+		{
+			name: "a restore keeps a profile revision retracted that has another number in the backup",
+			test: testRestoreRetractsARenumberedDocument,
+		},
 		{name: "a restore leaves no replay record", test: testRestoreEmptiesIdempotencyRecords},
 		{name: "a restore leaves no job token", test: testRestoreEmptiesJobTokens},
 		{name: "each kind of restore leaves the same data", test: testRestoreKindsLeaveTheSameData},
 		{name: "a restore keeps the touched-base check of the apply claims", test: testRestoreKeepsTheTouchedBaseCheck},
 		{name: "a backup holds no open session and a restore leaves none", test: testRestoreEmptiesOpenSessions},
-		{name: "a restore that replaces the access tables ends every session", test: testReplaceRestoreEndsSessions},
-		{name: "a restore that keeps the access tables ends every session", test: testKeepRestoreEndsSessions},
 		{name: "a restore that ends no session writes no entry of ended sessions", test: testRestoreEndsNoSession},
 		{name: "round trip over every table keeps every row", test: testRestoreRoundTrip},
 		{name: "a restore without restore-access keeps the access tables", test: testRestoreKeepsAccessTables},
@@ -189,6 +197,8 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			tc.test(t, newStore)
 		})
 	}
+
+	runEndedRecords(t, newStore)
 
 	for _, tc := range restoreOperationCases() {
 		t.Run(tc.name, func(t *testing.T) {

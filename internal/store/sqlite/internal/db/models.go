@@ -1435,7 +1435,7 @@ type ProfileRetraction struct {
 	NamespaceID   string
 	ProfileID     string
 	Number        int64
-	Replacement   int64
+	Replacement   sql.NullInt64
 	Reason        string
 	RetractedBy   string
 	RetractedAtMs int64
@@ -2004,6 +2004,34 @@ type TempAdmin struct {
 	Reason           string
 	EndedAtMs        sql.NullInt64
 	ReviewOpenedAtMs sql.NullInt64
+}
+
+type Tombstone struct {
+	ID            string
+	NamespaceID   string
+	NamespaceName string
+	OwnerKind     string
+	Tool          string
+	UnitID        string
+	ActorSubject  string
+	ActorTokenID  string
+	ActorJobID    string
+	AuditHash     string
+	ItemKeyIds    string
+	Prefixes      string
+	PurgedAtMs    int64
+}
+
+type TombstoneTarget struct {
+	TombstoneID string
+	Ordinal     int64
+	Kind        string
+	Ref         string
+	State       string
+	DoneAtMs    int64
+	Attempts    int64
+	LastTryAtMs int64
+	LastError   string
 }
 
 type Trigger struct {

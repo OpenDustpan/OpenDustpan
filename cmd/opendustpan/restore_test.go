@@ -155,6 +155,8 @@ func succeededRestoreScript(sqlSize int64) restoreScript {
 				Runners:        nil,
 				LeftOutJobs:    nil,
 				Jobs:           nil,
+				Notifications:  nil,
+				Retractions:    nil, Shreds: nil, IssuerKeys: nil,
 			},
 			{
 				ID:             restoreTestID,
@@ -173,6 +175,8 @@ func succeededRestoreScript(sqlSize int64) restoreScript {
 				Runners:        nil,
 				LeftOutJobs:    nil,
 				Jobs:           nil,
+				Notifications:  nil,
+				Retractions:    nil, Shreds: nil, IssuerKeys: nil,
 			},
 			{
 				ID:             restoreTestID,
@@ -191,6 +195,8 @@ func succeededRestoreScript(sqlSize int64) restoreScript {
 				Runners:        nil,
 				LeftOutJobs:    nil,
 				Jobs:           nil,
+				Notifications:  nil,
+				Retractions:    nil, Shreds: nil, IssuerKeys: nil,
 			},
 		},
 	}
@@ -281,6 +287,8 @@ func TestRestoreCommandCheckOnly(t *testing.T) {
 				Runners:        nil,
 				LeftOutJobs:    nil,
 				Jobs:           nil,
+				Notifications:  nil,
+				Retractions:    nil, Shreds: nil, IssuerKeys: nil,
 			},
 			{
 				ID:             restoreTestID,
@@ -299,6 +307,8 @@ func TestRestoreCommandCheckOnly(t *testing.T) {
 				Runners:        nil,
 				LeftOutJobs:    nil,
 				Jobs:           nil,
+				Notifications:  nil,
+				Retractions:    nil, Shreds: nil, IssuerKeys: nil,
 			},
 		},
 	}
@@ -387,6 +397,8 @@ func TestRestoreCommandFailedRestore(t *testing.T) {
 				Runners:        nil,
 				LeftOutJobs:    nil,
 				Jobs:           nil,
+				Notifications:  nil,
+				Retractions:    nil, Shreds: nil, IssuerKeys: nil,
 			},
 		},
 	}
@@ -472,6 +484,8 @@ func TestRestoreCommandActiveWorkNamesForce(t *testing.T) {
 						Runners:        nil,
 						LeftOutJobs:    nil,
 						Jobs:           nil,
+						Notifications:  nil,
+						Retractions:    nil, Shreds: nil, IssuerKeys: nil,
 					},
 				},
 			}
@@ -710,6 +724,8 @@ func TestRestoreCommandRetriesTransientMissing(t *testing.T) {
 		Runners:        nil,
 		LeftOutJobs:    nil,
 		Jobs:           nil,
+		Notifications:  nil,
+		Retractions:    nil, Shreds: nil, IssuerKeys: nil,
 	}
 	checking := restoreStatusResponse{
 		ID:             restoreTestID,
@@ -728,6 +744,8 @@ func TestRestoreCommandRetriesTransientMissing(t *testing.T) {
 		Runners:        nil,
 		LeftOutJobs:    nil,
 		Jobs:           nil,
+		Notifications:  nil,
+		Retractions:    nil, Shreds: nil, IssuerKeys: nil,
 	}
 
 	var reads atomic.Int64

@@ -143,6 +143,8 @@ func restoreTerms1() []tripTerm {
 		// the database clock and open jobs, and records the lock inventory.
 		// This fixture has no open job, so the cost is fixed at both sizes.
 		{"endedJobs", 8},
+		// The swap reads the clock, counts notifications, skips deliveries and moves the dispatcher cursors.
+		{"endedNotifications", 4},
 		// The change in the fixed part for the end of the sessions in the swap transaction: it
 		// reads the clock of the database and ends the console sessions.
 		// The backup of this test holds no session, so the swap writes no audit entry.
@@ -197,11 +199,17 @@ func restoreTerms2() []tripTerm {
 		// unlocked. This gives settings_state its only row in this test. The restore loads that
 		// row in one batch before the swap. A swap retry repeats no part of the load.
 		{"inheritedLockBatch", batchTransactionTrips},
+		// The issuer-key carry and drop, the redaction and tombstone carry in the swap, and
+		// the staged checks of those records add 44 fixed round trips. The measured runs at 3
+		// and at 30 stacks and workspaces both hold the same count, so it does not grow with the
+		// units.
+		{"issuerAndShredCarry", 44},
 		// The change in the fixed part for job_artifact_sweep_cursor, the place of the walk of
 		// the job artifact sweep. A backup holds none of its rows, and the restore only reads it
 		// for its column check, 1 round trip, where perOther gives 2.
 		{"jobSweepCursor", -1},
 		{"keptFullSync", keptFullSyncTrips},
+		{"keptRetraction", 2},
 		// The change in the fixed part for the comparison of the runners and the join tokens with
 		// the data before the swap: it locks the two tables, reads the clock of the database,
 		// reads the runners, reads the join tokens, and reads whether the installation was empty.
@@ -451,6 +459,8 @@ func swapRetryTerms() []tripTerm {
 		// The data of this test holds no break-glass account in a namespace, so the list adds no
 		// count of a namespace. The list after the swap does not run.
 		{"breakGlassScopeListRetry", 1},
+		// The swap reads the clock, counts notifications, skips deliveries and moves the dispatcher cursors.
+		{"endedNotifications", 4},
 		// The dev strip counts external_principals once per attempt.
 		{"externalStripClass", 1},
 		{"forgeStripClass", forgeStripClassTrips},

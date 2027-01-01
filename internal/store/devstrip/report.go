@@ -28,6 +28,10 @@ func newReporter() *reporter {
 		HeldUnits:       nil,
 		MoreHeldUnits:   false,
 		Runners:         nil,
+		Shreds:          nil,
+		IssuerKeys:      nil,
+		Notifications:   nil,
+		Retractions:     nil,
 		ErrorCode:       "",
 	}}
 }

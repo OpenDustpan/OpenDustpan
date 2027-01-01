@@ -2204,6 +2204,13 @@ WHERE b.state = 'succeeded'
              AND (convert_from(o.input, 'UTF8')::json ->> 'restore') ~ '^rst-[a-z2-7]{20}$'
             ELSE false END);
 
+-- name: ListBackupTargets :many
+-- Each backup target that a backup of this installation names, one time.
+SELECT DISTINCT target
+FROM backups
+WHERE target <> ''
+ORDER BY target;
+
 -- name: ListBackups :many
 SELECT id, state, started_at_ms, ended_at_ms, target, error, attempt
 FROM backups
@@ -9347,6 +9354,16 @@ FROM redactions AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
 
+-- name: DeleteStoppedRedaction :exec
+-- Deletes the record of an item that has no shred target: a restore stopped it,
+-- and it removed nothing. The caller checks the fence and stores the record of
+-- a real redaction in the same transaction.
+DELETE FROM redactions
+WHERE redactions.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND redactions.tool = sqlc.arg(tool) AND redactions.unit_id = sqlc.arg(unit_id)
+  AND redactions.kind = sqlc.arg(kind) AND redactions.item_id = sqlc.arg(item_id)
+  AND NOT EXISTS (SELECT 1 FROM redaction_targets AS t WHERE t.redaction_id = redactions.id);
+
 -- name: InsertRedaction :execrows
 -- The caller checks the fence in the same transaction. A record of the same
 -- item is not written: the caller reads the stored record.
@@ -9440,6 +9457,49 @@ SET state = sqlc.arg(state), done_at_ms = sqlc.arg(done_at_ms), attempts = sqlc.
     reason = sqlc.arg(reason), failures = sqlc.arg(failures), erased_count = sqlc.arg(erased_count),
     try_id = sqlc.arg(try_id)
 WHERE redaction_targets.redaction_id = sqlc.arg(redaction_id) AND redaction_targets.ref = sqlc.arg(ref);
+
+-- name: DeleteStoppedTombstone :exec
+-- Deletes the record of a unit that has no shred target: a restore stopped it,
+-- and it removed nothing. The caller checks the fence and stores the record of
+-- a real purge in the same transaction.
+DELETE FROM tombstones
+WHERE tombstones.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND tombstones.owner_kind = 'unit' AND tombstones.tool = sqlc.arg(tool)
+  AND tombstones.unit_id = sqlc.arg(unit_id)
+  AND NOT EXISTS (SELECT 1 FROM tombstone_targets AS t WHERE t.tombstone_id = tombstones.id);
+
+-- name: GetTombstoneOfUnit :one
+-- The record keeps the ID of its namespace, so the name is the current one.
+SELECT t.id, n.name AS namespace, t.tool, t.unit_id, t.actor_subject, t.actor_token_id, t.actor_job_id,
+       t.audit_hash, t.item_key_ids, t.prefixes, t.purged_at_ms
+FROM tombstones AS t
+JOIN namespaces AS n ON n.id = t.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND t.owner_kind = 'unit' AND t.tool = sqlc.arg(tool) AND t.unit_id = sqlc.arg(unit_id);
+
+-- name: InsertTombstone :execrows
+-- The caller checks the fence in the same transaction. A second record of the
+-- same unit is not written: the caller reads the stored record.
+INSERT INTO tombstones (
+    id, namespace_id, namespace_name, owner_kind, tool, unit_id, actor_subject, actor_token_id, actor_job_id, audit_hash,
+    item_key_ids, prefixes, purged_at_ms
+)
+SELECT sqlc.arg(id)::text, n.id, n.name, 'unit', sqlc.arg(tool)::text, sqlc.arg(unit_id)::text, sqlc.arg(actor_subject)::text,
+       sqlc.arg(actor_token_id)::text, sqlc.arg(actor_job_id)::text, sqlc.arg(audit_hash)::text, sqlc.arg(item_key_ids)::text,
+       sqlc.arg(prefixes)::text, sqlc.arg(purged_at_ms)::bigint
+FROM namespaces AS n
+WHERE n.name = sqlc.arg(namespace)
+ON CONFLICT DO NOTHING;
+
+-- name: InsertTombstoneTarget :exec
+-- The caller checks the fence in the same transaction.
+INSERT INTO tombstone_targets (tombstone_id, ordinal, kind, ref, state, done_at_ms, attempts, last_try_at_ms, last_error)
+VALUES (sqlc.arg(tombstone_id), sqlc.arg(ordinal), sqlc.arg(kind), sqlc.arg(ref), 'pending', 0, 0, 0, '');
+
+-- name: ListTombstoneTargets :many
+SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.last_error
+FROM tombstone_targets AS t
+WHERE t.tombstone_id = sqlc.arg(tombstone_id)
+ORDER BY t.ordinal;
 
 -- name: SetTransactionTimeout :one
 -- The attempt deadline of an item key transaction, on the clock of the

@@ -1090,7 +1090,9 @@ func RedactIn(
 		return history.Redaction{}, err
 	}
 
-	if found {
+	// A record with no target came from a backup and removed nothing. The new
+	// record takes its place (see InsertRedaction).
+	if found && len(existing.Targets) > 0 {
 		return existing, fmt.Errorf("%s: %w", target.What, history.ErrRedacted)
 	}
 
