@@ -162,6 +162,70 @@ suffix" for each reason that gets this text.
   `restored-runners-active` and one audit entry
   ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
 
+## Keys of the OIDC issuer after a restore
+
+- A restore never makes a signing key active that was not active immediately
+  before it. The keys of each namespace from before the restore replace the
+  keys of the backup, with their states. When the installation did not hold the
+  namespace, when the namespace had another primary installation, or when the
+  server cannot read the keys, every key of the backup is deleted, and the
+  namespace gets new keys. The server writes an audit entry for each changed
+  namespace, in the scope `@server`, which names the keys.
+- One restore is an exception: a restore into an installation that holds no
+  namespace and that no earlier restore filled. It keeps the keys as the backup
+  holds them, and it answers with the warning `restored-issuer-keys-active`
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
+
+## Purged and redacted content after a restore
+
+- A restore does not bring back a stack or a workspace that was purged after the
+  backup, or a plan or a log version that was redacted after it. The server
+  keeps a record of each purge and each redaction. The restore keeps these
+  records and applies each of them to the restored data in the transaction of
+  the swap. It asks no lock and no gate. The server writes one audit entry for
+  each, in the scope `@server`, which names the record.
+- Two restores are an exception
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md#purged-and-redacted-content-after-a-restore)).
+  A restore into another installation finds no record of a later purge or
+  redaction. A purge from before the server kept these records has no record in
+  the same installation.
+- A record of a backup can name content that nobody purged or redacted here.
+  When the content was live immediately before the restore, the restore keeps
+  such a record without its shred targets, and no restore acts on a record
+  without targets. When the content was not live then, the server cannot tell
+  whose record it is, and applies it. The server writes one audit entry for each,
+  `restore:stop-shred`. A real purge or redaction of the content takes the place
+  of the record.
+
+## Notifications after a restore
+
+- A restore ends each notification that waited in the backup, in both kinds of
+  restore. The server skips the deliveries that waited, and makes no delivery
+  for a notification that had none. It writes one audit entry with the two
+  counts, in the scope `@server`, when one of them is above 0.
+- A person can send a skipped delivery again
+  ([Send a delivery again](../guides/notification-destinations.md#send-a-delivery-again)).
+  The server does not do it by itself
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
+
+## Profile revisions after a restore
+
+- A profile revision that somebody retracted after the backup stays retracted,
+  in both kinds of restore. The server compares the backup with the data before
+  the restore, by the ID of the profile and the document or its digest. When
+  the backup holds the document under another number, the revision with that
+  number is retracted. When the number names another document in the backup, that
+  document is not retracted, and the answer of the restore names it. A revision
+  that has the same number and the same document on both sides stays open when
+  it was open before the restore.
+- A restore can store a retraction with no replacement, when each revision of
+  the profile is retracted. A person always names a replacement or gets the
+  newest earlier revision.
+- A restore moves no tag. The server refuses a tag that names a retracted
+  revision until a person moves it. It writes one audit entry for each revision,
+  in the scope `@server`
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
+
 ## Site administrators
 
 <!-- code-rule: access.ErrLastSiteAdministrator -->

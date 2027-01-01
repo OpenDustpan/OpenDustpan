@@ -40,7 +40,7 @@ func portableImportRecords() []PortableTable {
 			Columns: []Column{
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: "id", Kind: KindText},
-				{Name: "purged_at_ms", Kind: KindTime},
+				{Name: portColPurgedAtMs, Kind: KindTime},
 			},
 		},
 	}

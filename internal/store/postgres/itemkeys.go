@@ -92,6 +92,10 @@ const transactionTimeoutCode = "25P04"
 // place that sets it for an item key.
 func (a *itemKeyAttempt) arm(ctx context.Context, q *db.Queries) error {
 	start := a.now()
+	if err := secret.CheckAttemptDeadline(a.deadline, start); err != nil {
+		return err
+	}
+
 	left := transactionTimeoutMs(a.deadline, start)
 
 	effective, err := q.SetTransactionTimeout(ctx, left)

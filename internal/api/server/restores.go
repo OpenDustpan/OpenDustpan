@@ -192,6 +192,18 @@ type getRestoreResponse struct {
 	// Runners is set when the restore changed a runner or a join token of the
 	// backup, or brought back active ones into an empty installation.
 	Runners *restoredRunnersJSON `json:"runners,omitempty"`
+	// Shreds is set when the restore purged or redacted content again, or
+	// stopped a record of the backup.
+	Shreds *restoredShredsJSON `json:"shreds,omitempty"`
+	// IssuerKeys is set when the restore changed a signing key of the OIDC
+	// issuer, or brought back keys that sign into an empty installation.
+	IssuerKeys *restoredIssuerKeysJSON `json:"issuerKeys,omitempty"`
+	// Notifications is set when notifications waited at the time of the backup.
+	// The restore ended them, so the server does not send them again.
+	Notifications *endedNotificationsJSON `json:"notifications,omitempty"`
+	// Retractions is set when somebody retracted a profile revision of the
+	// backup after it. The restore keeps the revision retracted, or names it.
+	Retractions *retractionChangesJSON `json:"retractions,omitempty"`
 	// MissingBlobLimit is the effective bound on missing live blobs.
 	MissingBlobLimit missingBlobLimitJSON `json:"missingBlobLimit"`
 	// Cleanup is the count of cleanup tries that waited for a lock on the
@@ -211,6 +223,62 @@ type restoredJobsJSON struct {
 	// LockedWorkspaces counts the workspaces that stay locked until a person
 	// examines them. It includes the locks of earlier restores.
 	LockedWorkspaces int64 `json:"lockedWorkspaces"`
+}
+
+// retractionChangesJSON says what a restore did with the profile revisions that
+// somebody retracted after the backup.
+type retractionChangesJSON struct {
+	// Kept counts the revisions that stay retracted.
+	Kept int64 `json:"kept"`
+	// ChangedReplacements counts the revisions of kept whose replacement differs
+	// from the one before the restore.
+	ChangedReplacements int64 `json:"changedReplacements"`
+	// RefusedTags counts the tags that name a revision of kept. The server
+	// refuses each one until a person moves it.
+	RefusedTags int64 `json:"refusedTags"`
+	// OtherDocuments counts the revisions that are not retracted now, because
+	// the backup holds another document with the same number.
+	OtherDocuments int64 `json:"otherDocuments"`
+	// Revisions names the first 100 of the revisions. The ones that are not
+	// retracted come first.
+	Revisions []retractionChangeJSON `json:"revisions"`
+}
+
+// retractionChangeJSON is one profile revision that somebody retracted after the
+// backup.
+type retractionChangeJSON struct {
+	Namespace string `json:"namespace"`
+	ProfileID string `json:"profile"`
+	Profile   string `json:"profileName"`
+	Revision  int64  `json:"revision"`
+	// RevisionBefore is the number that the same document had before the
+	// restore. It is absent when the number is the same.
+	RevisionBefore int64 `json:"revisionBefore,omitempty"`
+	// Retracted is false when the backup holds another document with this
+	// number, so the restore did not retract it.
+	Retracted bool `json:"retracted"`
+	// Newest is true when each open of the profile reads this revision.
+	Newest bool `json:"newest"`
+	// Replacement is absent when the profile has no other revision that is not
+	// retracted.
+	Replacement int64 `json:"replacement,omitempty"`
+	// ReplacementChanged is true when the replacement differs from
+	// replacementBefore, the one before the restore.
+	ReplacementChanged bool  `json:"replacementChanged"`
+	ReplacementBefore  int64 `json:"replacementBefore,omitempty"`
+	// Tags holds the tags that name the revision. The server refuses them.
+	Tags []string `json:"tags,omitempty"`
+}
+
+// endedNotificationsJSON counts the notifications of the backup that waited and
+// that a restore ended.
+type endedNotificationsJSON struct {
+	// WaitingDeliveries counts the deliveries that waited for an attempt. They
+	// are skipped now.
+	WaitingDeliveries int64 `json:"waitingDeliveries"`
+	// UnroutedNotifications counts the notifications that had no delivery yet.
+	// They get none.
+	UnroutedNotifications int64 `json:"unroutedNotifications"`
 }
 
 // restoredRunnersJSON counts what a restore did with the runners and the join
@@ -233,6 +301,38 @@ type restoredRunnersJSON struct {
 	// installation brought back active. Both are 0 for every other restore.
 	ActiveRunners  int64 `json:"activeRunners"`
 	OpenJoinTokens int64 `json:"openJoinTokens"`
+}
+
+// restoredShredsJSON counts what a restore did with the records of the purges
+// and the redactions. The audit log has one entry for each of them.
+type restoredShredsJSON struct {
+	// PurgedUnits counts the stacks and the workspaces that the restore purged
+	// again.
+	PurgedUnits int64 `json:"purgedUnits"`
+	// RedactedItems counts the file sets, plans and log versions that the
+	// restore redacted again.
+	RedactedItems int64 `json:"redactedItems"`
+	// StoppedRecords counts the records of a backup that name content which this
+	// installation did not remove, and the records that had no shred target
+	// already. The server removes nothing for them.
+	StoppedRecords int64 `json:"stoppedRecords"`
+}
+
+// restoredIssuerKeysJSON counts what a restore did with the signing keys of the
+// OIDC issuer of the namespaces. The audit log names the namespaces and the IDs
+// of the keys.
+type restoredIssuerKeysJSON struct {
+	// EndedKeys counts the keys of the backup that came back retired or deleted.
+	EndedKeys int64 `json:"endedKeys"`
+	// KeptKeys counts the keys from before the restore that stay, and that the
+	// backup holds in another state or not at all.
+	KeptKeys int64 `json:"keptKeys"`
+	// NewKeyNamespaces counts the namespaces that the restore left with no key
+	// that signs. Each gets new keys, and its clouds must read them.
+	NewKeyNamespaces int64 `json:"newKeyNamespaces"`
+	// ActiveKeys counts the active and the next keys that a restore into an
+	// empty installation brought back.
+	ActiveKeys int64 `json:"activeKeys"`
 }
 
 // restoreCleanupJSON states the waits of the cleanup of a restore for a lock
@@ -559,6 +659,10 @@ func restoreAnswerOf(record backup.RestoreRecord) (getRestoreResponse, error) {
 		HeldUnits:        held,
 		MoreHeldUnits:    more,
 		Runners:          restoredRunnersOf(record),
+		Shreds:           restoredShredsOf(record),
+		IssuerKeys:       restoredIssuerKeysOf(record),
+		Notifications:    endedNotificationsOf(record),
+		Retractions:      retractionChangesOf(record),
 		MissingBlobLimit: missingBlobLimit(),
 		Cleanup:          cleanup,
 	}
@@ -741,6 +845,38 @@ func leftOutJobsOf(record backup.RestoreRecord) *backup.LeftOutJobs {
 	return record.DevReport.LeftOutJobs.Pointer()
 }
 
+// retractionChangesOf renders the retracted profile revisions of the restore of
+// record, or nil when there were none.
+func retractionChangesOf(record backup.RestoreRecord) *retractionChangesJSON {
+	if record.DevReport == nil || record.DevReport.Retractions == nil || record.DevReport.Retractions.Empty() {
+		return nil
+	}
+
+	changes := record.DevReport.Retractions
+	out := retractionChangesJSON{
+		Kept: changes.Kept, ChangedReplacements: changes.ChangedReplacements, RefusedTags: changes.RefusedTags,
+		OtherDocuments: changes.OtherDocuments, Revisions: make([]retractionChangeJSON, 0, len(changes.Revisions)),
+	}
+
+	for i := range changes.Revisions {
+		out.Revisions = append(out.Revisions, retractionChangeJSON(changes.Revisions[i]))
+	}
+
+	return &out
+}
+
+// endedNotificationsOf renders the notifications that the restore of record
+// ended, or nil when it ended none.
+func endedNotificationsOf(record backup.RestoreRecord) *endedNotificationsJSON {
+	if record.DevReport == nil || record.DevReport.Notifications == nil || record.DevReport.Notifications.Empty() {
+		return nil
+	}
+
+	out := endedNotificationsJSON(*record.DevReport.Notifications)
+
+	return &out
+}
+
 // restoredRunnersOf renders what the restore of record did with the runners and
 // the join tokens of the backup, or nil when it did nothing with them.
 func restoredRunnersOf(record backup.RestoreRecord) *restoredRunnersJSON {
@@ -749,6 +885,30 @@ func restoredRunnersOf(record backup.RestoreRecord) *restoredRunnersJSON {
 	}
 
 	out := restoredRunnersJSON(*record.DevReport.Runners)
+
+	return &out
+}
+
+// restoredShredsOf renders what the restore of record purged and redacted
+// again, or nil when it did neither and stopped no record.
+func restoredShredsOf(record backup.RestoreRecord) *restoredShredsJSON {
+	if record.DevReport == nil || record.DevReport.Shreds == nil || record.DevReport.Shreds.Empty() {
+		return nil
+	}
+
+	out := restoredShredsJSON(*record.DevReport.Shreds)
+
+	return &out
+}
+
+// restoredIssuerKeysOf renders what the restore of record did with the signing
+// keys of the OIDC issuer, or nil when it did nothing with them.
+func restoredIssuerKeysOf(record backup.RestoreRecord) *restoredIssuerKeysJSON {
+	if record.DevReport == nil || record.DevReport.IssuerKeys == nil || record.DevReport.IssuerKeys.Empty() {
+		return nil
+	}
+
+	out := restoredIssuerKeysJSON(*record.DevReport.IssuerKeys)
 
 	return &out
 }

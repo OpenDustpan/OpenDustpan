@@ -205,14 +205,22 @@ const pkg/backup.ActionCarriedTOTPLocks untyped string = "restore:carry-totp-loc
 const pkg/backup.ActionClearedRecoveryCodes untyped string = "restore:clear-recovery-codes"
 const pkg/backup.ActionDroppedRunnerCredentials untyped string = "restore:drop-runner-credentials"
 const pkg/backup.ActionDroppedTOTPAttempts untyped string = "restore:drop-totp-attempts"
+const pkg/backup.ActionEndedIssuerKeys untyped string = "restore:end-issuer-keys"
 const pkg/backup.ActionEndedSessions untyped string = "restore:end-sessions"
 const pkg/backup.ActionEndedTOTPDisable untyped string = "restore:end-totp-disable"
 const pkg/backup.ActionEndedTOTPLocks untyped string = "restore:end-totp-locks"
+const pkg/backup.ActionKeptIssuerKeys untyped string = "restore:keep-issuer-keys"
+const pkg/backup.ActionKeptIssuerKeysActive untyped string = "restore:keep-issuer-keys-active"
 const pkg/backup.ActionKeptJoinTokenEnded untyped string = "restore:keep-join-token-ended"
+const pkg/backup.ActionKeptRevisionRetracted untyped string = "restore:keep-revision-retracted"
 const pkg/backup.ActionKeptRunnerDraining untyped string = "restore:keep-runner-draining"
 const pkg/backup.ActionKeptRunnerKey untyped string = "restore:keep-runner-key"
 const pkg/backup.ActionKeptRunnerRetired untyped string = "restore:keep-runner-retired"
 const pkg/backup.ActionKeptRunnersActive untyped string = "restore:keep-runners-active"
+const pkg/backup.ActionLeftRevisionOpen untyped string = "restore:leave-revision-open"
+const pkg/backup.ActionPurgedAgain untyped string = "restore:purge-again"
+const pkg/backup.ActionRedactedAgain untyped string = "restore:redact-again"
+const pkg/backup.ActionShredStopped untyped string = "restore:stop-shred"
 const pkg/backup.AfterSwapCommand untyped string = "run opendustpan restore --backup "
 const pkg/backup.AfterSwapText untyped string = "the database is restored, and blobs that it names can be missing"
 const pkg/backup.BaselineSchemaVersion untyped int = 168
@@ -276,6 +284,7 @@ const pkg/backup.MaxReleasesOfFile untyped int = 10
 const pkg/backup.MaxReportedApprovers untyped int = 100
 const pkg/backup.MaxReportedBlobKeys untyped int = 10
 const pkg/backup.MaxReportedLiveFiles untyped int = 100
+const pkg/backup.MaxReportedRetractions untyped int = 100
 const pkg/backup.MaxReportedSubjectBytes untyped int = 255
 const pkg/backup.MaxRestoreEvents untyped int = 1000
 const pkg/backup.MaxSwapRollbacks untyped int = 3
@@ -448,6 +457,8 @@ const pkg/backup.WarnAuditAppendFailed pkg/backup.RestoreWarningCode = "audit-ap
 const pkg/backup.WarnBlobsNotHeld pkg/backup.RestoreWarningCode = "blobs-not-held"
 const pkg/backup.WarnDevBackupIntoProduction pkg/backup.RestoreWarningCode = "dev-backup-into-production"
 const pkg/backup.WarnDevBackupWouldRemove pkg/backup.RestoreWarningCode = "dev-backup-would-remove"
+const pkg/backup.WarnIssuerKeysActive pkg/backup.RestoreWarningCode = "restored-issuer-keys-active"
+const pkg/backup.WarnIssuerKeysNew pkg/backup.RestoreWarningCode = "issuer-keys-new"
 const pkg/backup.WarnJobsLeftOut pkg/backup.RestoreWarningCode = "jobs-left-out"
 const pkg/backup.WarnKeyNotProven pkg/backup.RestoreWarningCode = "key-not-proven"
 const pkg/backup.WarnMissingLiveBlobs pkg/backup.RestoreWarningCode = "missing-live-blobs"
@@ -4219,6 +4230,7 @@ func (pkg/backup.DroppedTOTPAttempts).Empty() bool
 func (pkg/backup.DroppedTOTPAttempts).Entry(at time.Time) pkg/audit.Entry
 func (pkg/backup.DroppedTOTPAttempts).Object() string
 func (pkg/backup.End).State() pkg/backup.State
+func (pkg/backup.EndedNotifications).Empty() bool
 func (pkg/backup.EndedTOTPDisable).Entry(at time.Time) pkg/audit.Entry
 func (pkg/backup.EndedTOTPLocks).Empty() bool
 func (pkg/backup.EndedTOTPLocks).Entry(at time.Time) pkg/audit.Entry
@@ -4226,6 +4238,7 @@ func (pkg/backup.EndedTOTPLocks).Object() string
 func (pkg/backup.Failure).Cause() pkg/backup.FailureCause
 func (pkg/backup.Failure).Text() string
 func (pkg/backup.ID).String() string
+func (pkg/backup.IssuerKeyChanges).Empty() bool
 func (pkg/backup.JobChanges).Empty() bool
 func (pkg/backup.JobChanges).Ended() int64
 func (pkg/backup.LeftOutJobs).Empty() bool
@@ -4240,7 +4253,9 @@ func (pkg/backup.RestoreEnd).Unchecked() (pkg/backup.RestoreEnd, error)
 func (pkg/backup.RestoreID).String() string
 func (pkg/backup.RestoreRecord).Warnings() []pkg/backup.RestoreWarning
 func (pkg/backup.RestoreState).String() string
+func (pkg/backup.RetractionChanges).Empty() bool
 func (pkg/backup.RunnerChanges).Empty() bool
+func (pkg/backup.ShredChanges).Empty() bool
 func (pkg/backup.StagingArea).String() string
 func (pkg/backup/blobguard.WaitCounter).Count(err error)
 func (pkg/backup/blobguard.Work).String() string
@@ -5176,7 +5191,9 @@ func pkg/backup.PlainSwap(keepAccess bool) pkg/backup.SwapDecision
 func pkg/backup.PortablePath(table string) string
 func pkg/backup.PortableRowCounts(files []pkg/backup.PortableFile) map[string]int64
 func pkg/backup.PortableTables() []pkg/backup.PortableTable
+func pkg/backup.PurgedAgainEntry(restore pkg/backup.RestoreID, unit pkg/history.Unit, id pkg/history.TombstoneID, at time.Time) pkg/audit.Entry
 func pkg/backup.ReadPortableTable(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, table pkg/backup.PortableTable, emit func(values []any) error) error
+func pkg/backup.RedactedAgainEntry(restore pkg/backup.RestoreID, r pkg/history.Redaction, at time.Time) pkg/audit.Entry
 func pkg/backup.RefusalText(err error) (string, bool)
 func pkg/backup.RegistryFileBlobKey(namespaceID string, hash string) (string, error)
 func pkg/backup.RegistryFileReportOf(sections map[string]pkg/backup.RegistryFileSection) pkg/backup.RegistryFileReport
@@ -5186,6 +5203,8 @@ func pkg/backup.RestoreAuditResult(entries []pkg/audit.Entry) []byte
 func pkg/backup.RestoreErrorCodes() []pkg/backup.RestoreErrorCode
 func pkg/backup.RestoreOperationKey(id pkg/backup.RestoreID) string
 func pkg/backup.RestoreSteps() []string
+func pkg/backup.ShredNoTargetEntry(restore pkg/backup.RestoreID, record string, item pkg/history.ItemRef, at time.Time) pkg/audit.Entry
+func pkg/backup.ShredStoppedEntry(restore pkg/backup.RestoreID, record string, item pkg/history.ItemRef, at time.Time) pkg/audit.Entry
 func pkg/backup.SortRegistryFileEntries(entries []pkg/backup.RegistryFileEntry) []pkg/backup.RegistryFileEntry
 func pkg/backup.StoppedFailure() pkg/backup.Failure
 func pkg/backup.StoppedRestoreEnd(op pkg/durable.Operation) (string, *pkg/backup.DevStripReport)
@@ -5198,6 +5217,7 @@ func pkg/backup.ValidateSwapDecision(d pkg/backup.SwapDecision) error
 func pkg/backup.ValidateSwapTry(id pkg/backup.RestoreID, entries []pkg/audit.Entry) error
 func pkg/backup.WarningFor(code pkg/backup.RestoreWarningCode) (pkg/backup.RestoreWarning, bool)
 func pkg/backup.WritePortable(ctx context.Context, sink pkg/backup.PortableSink, read pkg/backup.PortableReader, checker pkg/backup.JobRowChecker) ([]pkg/backup.PortableFile, pkg/backup.LeftOutJobs, error)
+func pkg/backup/backuptest.CarriedEnds() []string
 func pkg/backup/backuptest.JobRowCheckerFindings(c pkg/backup.JobRowChecker, accept []pkg/backup.JobRow) []string
 func pkg/backup/backuptest.RunAgentRestore(t *testing.T, newStore pkg/backup/backuptest.AgentRestoreFactory)
 func pkg/backup/backuptest.RunJobRowChecker(t *testing.T, c pkg/backup.JobRowChecker, accept []pkg/backup.JobRow)
@@ -5210,6 +5230,7 @@ func pkg/blob.CheckAttempt(started time.Time, now time.Time) error
 func pkg/blob.DeleteRetried(ctx context.Context, s pkg/blob.Store, key pkg/blob.Key) error
 func pkg/blob.DigestBytes(data []byte) pkg/blob.Digest
 func pkg/blob.DigestOf(r io.Reader) (pkg/blob.Digest, error)
+func pkg/blob.NamespacePrefix(id pkg/namespace.ID) (string, error)
 func pkg/blob.NewDigestReader(src io.Reader) *pkg/blob.DigestReader
 func pkg/blob.NewMD5() hash.Hash
 func pkg/blob.NewScoped(s pkg/blob.Store, id pkg/namespace.ID) (*pkg/blob.Scoped, error)
@@ -6537,6 +6558,7 @@ func pkg/source/sourcetest.Names() []string
 func pkg/source/sourcetest.Run(t *testing.T, newHarness pkg/source/sourcetest.Factory)
 func pkg/stack.BatchOverLimit(size int, limit int) error
 func pkg/stack.BlobFamily() internal/scopeaudit.Family
+func pkg/stack.BlobPrefix(ns pkg/namespace.ID, id pkg/stack.ID) (string, error)
 func pkg/stack.CheckCheckpointBlobKey(ns pkg/namespace.ID, stackID pkg/stack.ID, update pkg/stack.UpdateID, key pkg/blob.Key) error
 func pkg/stack.CheckEndEntry(u pkg/stack.Update, stackID pkg/stack.ID, e pkg/audit.Entry) error
 func pkg/stack.CheckJournalBlobKey(ns pkg/namespace.ID, stackID pkg/stack.ID, update pkg/stack.UpdateID, key pkg/blob.Key) error
@@ -6611,6 +6633,7 @@ func pkg/store/storetest.AgreementRowCases() []pkg/store/storetest.AgreementRowC
 func pkg/store/storetest.ApplyStagedAs(t *testing.T, s pkg/backup.Applier, kind pkg/store/storetest.RestoreKind)
 func pkg/store/storetest.BenchLimitGroups(b *testing.B, s pkg/store/storetest.LimitGroupsBenchStore)
 func pkg/store/storetest.BenchUnitLookup(b *testing.B, s pkg/store/storetest.Store)
+func pkg/store/storetest.CarriedEnds() []string
 func pkg/store/storetest.CheckAgreementGuide(t *testing.T, guide string, schema string)
 func pkg/store/storetest.CheckAgreementRepair(t *testing.T, s pkg/store/storetest.AgreementStore, schema string, exec func(statement string))
 func pkg/store/storetest.CheckAgreementRestore(t *testing.T, s pkg/store/storetest.AgreementStore, stage func(), apply func())
@@ -6650,6 +6673,7 @@ func pkg/store/storetest.PlaceStackCtx(ctx context.Context, s any, ref pkg/stack
 func pkg/store/storetest.PortableFiles(t *testing.T, s pkg/store/storetest.PortableStore) (map[string][]byte, pkg/backup.Summary, []pkg/backup.PortableFile)
 func pkg/store/storetest.PortableNamespaceRows(t *testing.T, s pkg/store/storetest.PortableStore) map[string]map[string]any
 func pkg/store/storetest.PortableOpener(files map[string][]byte) pkg/backup.PortableOpener
+func pkg/store/storetest.RestoreAfter(t *testing.T, s pkg/store/storetest.RestoreStore, kind pkg/store/storetest.RestoreKind, change func())
 func pkg/store/storetest.RestoreKinds() []pkg/store/storetest.RestoreKind
 func pkg/store/storetest.Run(t *testing.T, newStore pkg/store/storetest.Factory)
 func pkg/store/storetest.RunAgreement(t *testing.T, newStore pkg/store/storetest.AgreementFactory, records func(t *testing.T, s pkg/store/storetest.AgreementStore) pkg/idempotency.Store)
@@ -6692,7 +6716,9 @@ func pkg/store/storetest.RunOperationRestart(t *testing.T, newWorld func(t *test
 func pkg/store/storetest.RunPortable(t *testing.T, newStore pkg/store/storetest.PortableFactory)
 func pkg/store/storetest.RunRemovalBackup(t *testing.T, newStore pkg/store/storetest.RemovalBackupFactory)
 func pkg/store/storetest.RunRestore(t *testing.T, newStore pkg/store/storetest.RestoreFactory)
+func pkg/store/storetest.RunRestoreIssuerKeys(t *testing.T, newStore func(t *testing.T) pkg/store/storetest.RestoreIssuerStore)
 func pkg/store/storetest.RunRestoreLostFiles(t *testing.T, newStore pkg/store/storetest.BlobDeleteFactory, newRig pkg/store/storetest.StoredBlobBackupFactory)
+func pkg/store/storetest.RunRestoreShreds(t *testing.T, newStore func(t *testing.T) pkg/store/storetest.RestoreShredStore)
 func pkg/store/storetest.RunRevocations(t *testing.T, newStore pkg/store/storetest.RevocationFactory)
 func pkg/store/storetest.RunSchema(t *testing.T, newStore pkg/store/storetest.SchemaFactory)
 func pkg/store/storetest.RunSessionKeyBackup(t *testing.T, newRig pkg/store/storetest.ItemKeyBackupFactory)
@@ -6718,6 +6744,7 @@ func pkg/store/storetest.RunVersionHistory(t *testing.T, newStore pkg/store/stor
 func pkg/store/storetest.RunWorkspace(t *testing.T, newStore pkg/store/storetest.WorkspaceFactory)
 func pkg/store/storetest.RunWorkspaceStateAt(t *testing.T, newStore pkg/store/storetest.WorkspaceStateAtFactory)
 func pkg/store/storetest.RunWritesFailClosed(t *testing.T, names []string, newStore pkg/store/storetest.FaultFactory)
+func pkg/store/storetest.SaveForRestore(t *testing.T, s pkg/store/storetest.PortableRestoreStore) func(t *testing.T, kind pkg/store/storetest.RestoreKind)
 func pkg/store/storetest.ServerChange(at time.Time, object string) pkg/audit.Entry
 func pkg/store/storetest.SetIPAllowlist(ctx context.Context, st pkg/setting.Store, c pkg/store/storetest.IPAllowlistChange) error
 func pkg/store/storetest.StageAs(t *testing.T, s any) pkg/backup.StageOptions
@@ -6809,6 +6836,7 @@ func pkg/unitsettings.SameCollectionDefaults(a *pkg/unitsettings.CollectionDefau
 func pkg/unitsettings.SameDefaults(a pkg/unitsettings.NamespaceDefaults, b pkg/unitsettings.NamespaceDefaults) bool
 func pkg/unitsettings/unitsettingstest.CaseNames() []string
 func pkg/unitsettings/unitsettingstest.Run(t *testing.T, newHarness pkg/unitsettings/unitsettingstest.Factory)
+func pkg/workspace.BlobPrefix(ns pkg/namespace.ID, id pkg/workspace.ID) (string, error)
 func pkg/workspace.CheckClaimEntry(fence pkg/namespace.Fence, entry pkg/audit.Entry) error
 func pkg/workspace.CheckClientSerial(claimID string, serial int64, last *int64, base *int64) error
 func pkg/workspace.CheckRenewable(c *pkg/workspace.Claim, r pkg/workspace.ClaimRenewal) error
@@ -7074,12 +7102,13 @@ type pkg/backup.DevApproverRemoval struct{Kind string "json:\"kind\""; Scope str
 type pkg/backup.DevRemoval struct{Subject string "json:\"subject\""; SubjectCut bool "json:\"subjectCut\""; Counts map[pkg/backup.DevRemovalClass]int64 "json:\"counts\""}
 type pkg/backup.DevRemovalClass string
 type pkg/backup.DevStripMode int
-type pkg/backup.DevStripReport struct{Principals []pkg/backup.DevRemoval "json:\"principals\""; OtherPrincipals int64 "json:\"otherPrincipals\""; OtherCounts map[pkg/backup.DevRemovalClass]int64 "json:\"otherCounts\""; Classes map[pkg/backup.DevRemovalClass]int64 "json:\"classes\""; Approvers []pkg/backup.DevApproverRemoval "json:\"approvers\""; Warnings []pkg/backup.RestoreWarningCode "json:\"warnings\""; PreBackupFound *pkg/backup.BlobFindings "json:\"preBackupFound,omitempty\""; NotHeld *pkg/backup.BlobFindings "json:\"notHeld,omitempty\""; UnprovenKey *pkg/backup.UnprovenKey "json:\"unprovenKey,omitempty\""; Jobs *pkg/backup.JobChanges "json:\"jobs,omitempty\""; LeftOutJobs *pkg/backup.LeftOutJobs "json:\"leftOutJobs,omitempty\""; HeldUnits []string "json:\"heldUnits,omitempty\""; MoreHeldUnits bool "json:\"moreHeldUnits,omitempty\""; Runners *pkg/backup.RunnerChanges "json:\"runners,omitempty\""; ErrorCode pkg/backup.RestoreErrorCode "json:\"errorCode,omitempty\""}
+type pkg/backup.DevStripReport struct{Principals []pkg/backup.DevRemoval "json:\"principals\""; OtherPrincipals int64 "json:\"otherPrincipals\""; OtherCounts map[pkg/backup.DevRemovalClass]int64 "json:\"otherCounts\""; Classes map[pkg/backup.DevRemovalClass]int64 "json:\"classes\""; Approvers []pkg/backup.DevApproverRemoval "json:\"approvers\""; Warnings []pkg/backup.RestoreWarningCode "json:\"warnings\""; PreBackupFound *pkg/backup.BlobFindings "json:\"preBackupFound,omitempty\""; NotHeld *pkg/backup.BlobFindings "json:\"notHeld,omitempty\""; UnprovenKey *pkg/backup.UnprovenKey "json:\"unprovenKey,omitempty\""; Jobs *pkg/backup.JobChanges "json:\"jobs,omitempty\""; LeftOutJobs *pkg/backup.LeftOutJobs "json:\"leftOutJobs,omitempty\""; HeldUnits []string "json:\"heldUnits,omitempty\""; MoreHeldUnits bool "json:\"moreHeldUnits,omitempty\""; Runners *pkg/backup.RunnerChanges "json:\"runners,omitempty\""; Shreds *pkg/backup.ShredChanges "json:\"shreds,omitempty\""; IssuerKeys *pkg/backup.IssuerKeyChanges "json:\"issuerKeys,omitempty\""; Notifications *pkg/backup.EndedNotifications "json:\"notifications,omitempty\""; Retractions *pkg/backup.RetractionChanges "json:\"retractions,omitempty\""; ErrorCode pkg/backup.RestoreErrorCode "json:\"errorCode,omitempty\""}
 type pkg/backup.DevStripper interface{StripDevStaged(ctx context.Context, mode pkg/backup.DevStripMode) (pkg/backup.DevStripReport, error)}
 type pkg/backup.Dialect string
 type pkg/backup.DroppedRunnerCredentials struct{HandoffTokens int64; JobSessions int64; Runners []string}
 type pkg/backup.DroppedTOTPAttempts struct{Attempts int64}
 type pkg/backup.End struct{EndedAt time.Time; Failure pkg/backup.Failure; Attempt string}
+type pkg/backup.EndedNotifications struct{WaitingDeliveries int64 "json:\"waitingDeliveries\""; UnroutedNotifications int64 "json:\"unroutedNotifications\""}
 type pkg/backup.EndedTOTPDisable struct{FactorID string; PersonID string}
 type pkg/backup.EndedTOTPLocks struct{Factors int64}
 type pkg/backup.Failure struct{}
@@ -7089,11 +7118,12 @@ type pkg/backup.FileRelease struct{Name string "json:\"name\""; Version string "
 type pkg/backup.ID string
 type pkg/backup.Inspector interface{SchemaTables(ctx context.Context) ([]string, error)}
 type pkg/backup.InstallationKeyPeeker interface{PeekPortableInstallationKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error)}
+type pkg/backup.IssuerKeyChanges struct{EndedKeys int64 "json:\"endedKeys\""; KeptKeys int64 "json:\"keptKeys\""; NewKeyNamespaces int64 "json:\"newKeyNamespaces\""; ActiveKeys int64 "json:\"activeKeys\""}
 type pkg/backup.IssuerKeysDropped struct{Namespace string; Keys int64}
 type pkg/backup.JobChanges struct{Canceled int64 "json:\"canceled\""; Failed int64 "json:\"failed\""; LockedWorkspaces int64 "json:\"lockedWorkspaces\""}
 type pkg/backup.JobRow struct{ID string; Namespace string; NamespaceID string; UnitID string; State string; Wait string; Operation string; Key string; Body string; Seq int64; Phase int64; Version int64; CreatedMs int64; UpdatedMs int64; ChangedMs int64; Changes bool}
 type pkg/backup.JobRowChecker interface{CheckJobRow(row pkg/backup.JobRow) error}
-type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64; HeldUnits []string; Jobs pkg/backup.JobChanges; Runners pkg/backup.RunnerChanges}
+type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64; HeldUnits []string; Jobs pkg/backup.JobChanges; Runners pkg/backup.RunnerChanges; Shreds pkg/backup.ShredChanges; IssuerKeys pkg/backup.IssuerKeyChanges; Notifications pkg/backup.EndedNotifications; Retractions pkg/backup.RetractionChanges}
 type pkg/backup.KeyPeeker interface{PeekPortableKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error); VisitPortableItemKeys(ctx context.Context, open pkg/backup.PortableOpener, files []pkg/backup.PortableFile, wrapperID string, visit func(ns pkg/namespace.ID, record pkg/secret.ItemKey)) error}
 type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
@@ -7142,8 +7172,11 @@ type pkg/backup.RestoreStaging interface{ApplyRestoreArea(ctx context.Context, f
 type pkg/backup.RestoreState string
 type pkg/backup.RestoreWarning struct{Code pkg/backup.RestoreWarningCode; Text string}
 type pkg/backup.RestoreWarningCode string
+type pkg/backup.RetractionChange struct{Namespace string "json:\"namespace\""; ProfileID string "json:\"profile\""; Profile string "json:\"profileName\""; Revision int64 "json:\"revision\""; RevisionBefore int64 "json:\"revisionBefore,omitempty\""; Retracted bool "json:\"retracted\""; Newest bool "json:\"newest\""; Replacement int64 "json:\"replacement,omitempty\""; ReplacementChanged bool "json:\"replacementChanged\""; ReplacementBefore int64 "json:\"replacementBefore,omitempty\""; Tags []string "json:\"tags,omitempty\""}
+type pkg/backup.RetractionChanges struct{Kept int64 "json:\"kept\""; ChangedReplacements int64 "json:\"changedReplacements\""; RefusedTags int64 "json:\"refusedTags\""; OtherDocuments int64 "json:\"otherDocuments\""; Revisions []pkg/backup.RetractionChange "json:\"revisions,omitempty\""}
 type pkg/backup.RunnerChanges struct{RetiredRunners int64 "json:\"retiredRunners\""; KeptRunnerKeys int64 "json:\"keptRunnerKeys\""; DrainingRunners int64 "json:\"drainingRunners\""; EndedJoinTokens int64 "json:\"endedJoinTokens\""; ActiveRunners int64 "json:\"activeRunners\""; OpenJoinTokens int64 "json:\"openJoinTokens\""}
 type pkg/backup.Service struct{}
+type pkg/backup.ShredChanges struct{PurgedUnits int64 "json:\"purgedUnits\""; RedactedItems int64 "json:\"redactedItems\""; StoppedRecords int64 "json:\"stoppedRecords\""}
 type pkg/backup.StageOptions struct{BackupKind pkg/installation.Kind; AllowDev bool; RestoreAt time.Time}
 type pkg/backup.StagingArea struct{Restore pkg/backup.RestoreID; Token int64}
 type pkg/backup.State string
@@ -9192,8 +9225,10 @@ type pkg/store/storetest.Reopener interface{Close() error; Reopen() pkg/store/st
 type pkg/store/storetest.RestartWorld struct{Durable pkg/durable.Store; Restart func(ctx context.Context, id pkg/durable.ID, last int64) error; Subscribe func(kinds []pkg/durable.Kind) (<-chan struct{}, func())}
 type pkg/store/storetest.RestoreAreaDropper interface{DropRestoreArea(ctx context.Context, a pkg/backup.StagingArea) error}
 type pkg/store/storetest.RestoreFactory func(t *testing.T) pkg/store/storetest.RestoreStore
+type pkg/store/storetest.RestoreIssuerStore interface{pkg/store/storetest.RestoreShredStore; pkg/store/storetest.IssuerSeeder}
 type pkg/store/storetest.RestoreKind struct{Name string; KeepAccess bool}
 type pkg/store/storetest.RestoreReopener interface{Close() error; Reopen() pkg/store/storetest.BackupStore; pkg/store/storetest.RestoreStore}
+type pkg/store/storetest.RestoreShredStore interface{pkg/store/storetest.PortableRestoreStore; pkg/store/storetest.TableDumper; pkg/store/storetest.shredSweep; pkg/job.RedactionStore; pkg/secret.ItemKeyIndex; pkg/store/storetest.shredSeeds; pkg/store/storetest.shredRecords}
 type pkg/store/storetest.RestoreStore interface{pkg/store/storetest.BackupStore; pkg/backup.Applier; pkg/backup.Fencer}
 type pkg/store/storetest.RevocationFactory func(t *testing.T) pkg/store/storetest.RevocationStore
 type pkg/store/storetest.RevocationStore interface{DurableOperationsPort() pkg/durable.Store; InsertRawRevocation(ctx context.Context, row pkg/store/storetest.RawRevocation) error; KeepsUnknownKinds() bool; RunnerPools() pkg/runner.PoolStore; RunnerPorts() pkg/store/storetest.RunnerPorts; pkg/store/storetest.PortableStore; pkg/backup.Applier; pkg/audit.Store; pkg/session.Store; pkg/session.ProviderConfigStore; pkg/accesstoken.Store; pkg/principal.RecordStore; pkg/principal.NamespaceRecordStore; pkg/principal.GroupStore; pkg/principal.MemberStore; pkg/tempadmin.Store; pkg/access.GrantStore; pkg/access.ReviewStore; pkg/namespace.Store}
@@ -9202,6 +9237,7 @@ type pkg/store/storetest.RunnerSeeder interface{CountRunnerControlRows(ctx conte
 type pkg/store/storetest.SchemaFactory func(t *testing.T) pkg/store/storetest.SchemaStore
 type pkg/store/storetest.SchemaStore interface{AppliedMigrations(ctx context.Context) ([]internal/store/schema.AppliedMigration, error)}
 type pkg/store/storetest.ServerLockHolder interface{HoldServerLock(t *testing.T) func()}
+type pkg/store/storetest.SettingGapPorts struct{Filters pkg/source.Filters; Sharing pkg/outputshare.Settings; Units pkg/unitsettings.Store}
 type pkg/store/storetest.SettingPorts struct{Store pkg/setting.Store}
 type pkg/store/storetest.SettingSeeder interface{SettingPorts() pkg/store/storetest.SettingPorts}
 type pkg/store/storetest.SharedLimits struct{Stores [2]pkg/store/storetest.WorkspaceStore; Services [2]*pkg/notify/sinks.Service; Namespace pkg/namespace.Name; SecondCounter *pkg/store/storetest.BreakableCounter}
@@ -9232,6 +9268,7 @@ type pkg/store/storetest.SwapFaultStore interface{pkg/store/storetest.RestoreSto
 type pkg/store/storetest.SwapRetryCase struct{Name string; First pkg/backup.SwapDecision; Second pkg/backup.SwapDecision; Want string}
 type pkg/store/storetest.SweepPrincipalFactory func(t *testing.T) pkg/store/storetest.SweepPrincipalStore
 type pkg/store/storetest.SweepPrincipalStore interface{DurableOperationsPort() pkg/durable.Store; pkg/audit.ServerStore; pkg/audit.EntryReader; internal/authgate.NameLockCounter}
+type pkg/store/storetest.TableColumner interface{TableColumns(ctx context.Context, table string) ([]string, error)}
 type pkg/store/storetest.TableDumper interface{DumpTable(ctx context.Context, table string) ([]string, error)}
 type pkg/store/storetest.UnitQueryFactory func(t *testing.T) pkg/store/storetest.UnitQueryStore
 type pkg/store/storetest.UnitQueryStore interface{pkg/store/storetest.Store; pkg/store/storetest.WorkspaceStore}

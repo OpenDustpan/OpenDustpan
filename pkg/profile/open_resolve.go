@@ -725,8 +725,19 @@ type templateLeaf struct {
 //
 // Defense in depth: the retract of the service and of the store refuses the
 // newest revision too; this check stays so that an open does not rely on
-// them, and fails closed on a retraction that a restore brought.
+// them, and fails closed on a retraction that a restore brought. A restore
+// can store a retraction with no replacement. A newer revision can exist
+// by the time a person opens the retracted revision.
 func refuseRetracted(rev Revision, name Name) error {
+	if rev.Retracted != nil && rev.Retracted.Replacement == 0 {
+		return fmt.Errorf(
+			"%w: revision %d of %s is retracted: use a revision that is not retracted or save a new revision",
+			ErrInvalid,
+			rev.Number,
+			name,
+		)
+	}
+
 	if rev.Retracted != nil {
 		return fmt.Errorf("%w: revision %d of %s is retracted: roll back to a revision that is not retracted",
 			ErrInvalid, rev.Number, name)

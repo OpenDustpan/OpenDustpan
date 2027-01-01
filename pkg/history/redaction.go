@@ -154,7 +154,7 @@ func (r Redaction) Validate() error {
 		return fmt.Errorf("%w: cause %q", ErrInvalidRedaction, r.Cause)
 	}
 
-	if r.By.Subject == "" || r.At.IsZero() {
+	if strings.TrimSpace(r.By.Subject) == "" || r.At.IsZero() {
 		return fmt.Errorf("%w: actor and time are required", ErrInvalidRedaction)
 	}
 

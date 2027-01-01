@@ -111,6 +111,9 @@ const (
 
 	pgColPublishedAtMs = "published_at_ms"
 	pgColVersionID     = "version_id"
+	pgColAttempts      = "attempts"
+	pgColDoneAtMs      = "done_at_ms"
+	pgColPurgedAtMs    = "purged_at_ms"
 )
 
 // pgQuerier is the QueryRow of a pool or a transaction, for the hand-written
@@ -446,7 +449,7 @@ func pgCopyCollectionTables() []pgCopyTable {
 		},
 		{
 			table:   "blob_purges",
-			columns: []string{pgColTool, pgColUnitID, pgColNamespaceID, "purged_at_ms"},
+			columns: []string{pgColTool, pgColUnitID, pgColNamespaceID, pgColPurgedAtMs},
 			orderBy: []string{pgColTool, pgColUnitID},
 		},
 	}
@@ -579,7 +582,7 @@ func pgCoreControlTables() []pgCopyTable {
 		},
 		{
 			table:   backup.TableDurableSteps,
-			columns: []string{pgColOperationID, pgColName, pgColSeq, "result", "done_at_ms"},
+			columns: []string{pgColOperationID, pgColName, pgColSeq, "result", pgColDoneAtMs},
 			orderBy: []string{pgColOperationID, pgColSeq},
 		},
 		{
@@ -2927,6 +2930,16 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 	}
 
 	if err := checkStagedBreakGlassAndUnmanaged(ctx, pool, staging); err != nil {
+		return err
+	}
+
+	return checkStagedShredsAndForgeLinks(ctx, pool, staging)
+}
+
+// checkStagedShredsAndForgeLinks checks the staged records of the purges and
+// the redactions, and the staged links to a Git host.
+func checkStagedShredsAndForgeLinks(ctx context.Context, pool db.DBTX, staging string) error {
+	if err := checkStagedShreds(ctx, pool, staging); err != nil {
 		return err
 	}
 

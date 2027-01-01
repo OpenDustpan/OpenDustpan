@@ -490,12 +490,15 @@ func devReport(n int64) backup.DevStripReport {
 		PreBackupFound:  nil,
 		NotHeld:         nil,
 		UnprovenKey:     nil,
-		HeldUnits:       nil,
-		MoreHeldUnits:   false,
-		Runners:         nil,
-		ErrorCode:       "",
-		Jobs:            nil,
-		Classes:         map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: n},
+		HeldUnits:       nil, MoreHeldUnits: false,
+		Runners:       nil,
+		Shreds:        nil,
+		IssuerKeys:    nil,
+		Notifications: nil,
+		Retractions:   nil,
+		ErrorCode:     "",
+		Jobs:          nil,
+		Classes:       map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: n},
 	}
 }
 
