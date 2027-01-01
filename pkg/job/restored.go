@@ -53,16 +53,25 @@ func (m *RestoreMark) Validate() error {
 	return nil
 }
 
-// RestoreChangeStep returns the name of the first step of j that changes resources
-// and has a recorded begin under any claim, and false when no such step began.
-// The end of the step does not matter: with no result of the phase, nobody
-// knows how far the change came.
+// RestoreChangeStep returns the name of the first step of j outside a deliver
+// phase that can have changed resources and has a recorded begin under any
+// claim, and false when no such step began. A recorded step that the job does
+// not have counts too. The end of the step does not matter: with no result of
+// the phase, nobody knows how far the change came. ChangeBegan is stricter: it
+// also counts a phase with no record of a step. A restore does not use it,
+// because the phase of a job that waits for a runner has no record and did not
+// start.
 func (j *Job) RestoreChangeStep() (string, bool) {
 	for i := range j.Phases {
-		for k := range j.Phases[i].Steps {
-			s, ok := stepNamed(j.Spec.Steps, j.Phases[i].Steps[k].Name)
-			if ok && s.ChangesResources {
-				return s.Name, true
+		p := &j.Phases[i]
+		if p.Kind == PhaseDeliver {
+			continue
+		}
+
+		for k := range p.Steps {
+			name := p.Steps[k].Name
+			if s, ok := stepNamed(j.Spec.Steps, name); !ok || s.ChangesResources {
+				return name, true
 			}
 		}
 	}
