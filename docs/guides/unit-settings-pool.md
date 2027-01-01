@@ -61,6 +61,12 @@ printf 'Authorization: Bearer %s\n' "$PLANNER" | curl -q -sS -H @- -w '\n%{http_
 
 Expect 200. With runners offline, expect state `dispatched`. Check that `operation` is `plan` and `poolID` matches `POOL_ID`. Check the repository, ref and directory in `location`. Its `source` must be `unit`. The `defaulted` list contains `pool` and `location`.
 
+## Check the commands of a manual plan
+
+If the workspace selects a [profile for execution](../reference/unit-settings-api.md#execution-settings), check `execution.stepsOrigin` on the job. For plan commands from the profile, `source` is `profile`. Compare `profile` with the stable ID in the workspace settings. The job records the revision number and the digest of the execution block. Check `execution.timeoutsOrigin` separately. The time limit can still come from the tool.
+
+A later edit to the profile does not change the saved steps. If the server cannot find the selected profile, the next start returns 409 with `execution.source-missing`. Check the profile ID in the workspace settings before you retry.
+
 ## Overrides for one job
 
 An explicit job value takes precedence over the stored value for that job only. It does not edit the settings of the workspace. A pool override uses the pool name and requires `namespace:manage-runners`. A `location` override requires `unit:define-steps`. With only the planner role, either override returns 403. Omit the override to use the stored value.

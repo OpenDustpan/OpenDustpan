@@ -26,6 +26,16 @@ type Revisions interface {
 	Revision(ctx context.Context, ns namespace.Name, id profile.ID, at profile.At) (profile.Revision, error)
 }
 
+// matchesRevision checks the identity of the returned revision. Zero requests
+// the newest revision, but the result must have a positive number.
+//
+// Defense in depth: each read checks the result independently of the store
+// and of earlier checks at settings write or job start. Otherwise a job could
+// record one profile as the source of commands from another.
+func matchesRevision(r *profile.Revision, id string, number int) bool {
+	return r.Profile == profile.ID(id) && r.Number > 0 && (number == 0 || r.Number == number)
+}
+
 // SettingsReader reads the record of a unit. unitsettings.Store implements it.
 type SettingsReader interface {
 	// Get returns the record of unit, or unitsettings.ErrNotFound for a unit with none.
@@ -175,10 +185,12 @@ func (x *Execution) Usable(ctx context.Context, ns namespace.Name, profileID str
 	r, err := x.revisions.Revision(ctx, ns, profile.ID(profileID), profile.At{Number: revision, Tag: ""})
 
 	switch {
-	case errors.Is(err, profile.ErrNotFound), err == nil && r.Retracted != nil:
+	case errors.Is(err, profile.ErrNotFound):
 		return gone
 	case err != nil:
 		return fmt.Errorf("revision of a profile: %w", err)
+	case r.Retracted != nil || !matchesRevision(&r, profileID, revision):
+		return gone
 	}
 
 	return nil
@@ -202,6 +214,8 @@ func (x *Execution) readProfile(ctx context.Context, ns namespace.Name, out Sour
 		return out, missing("does not exist: select another source in the settings of the unit")
 	case err != nil:
 		return out, fmt.Errorf("profile of the execution settings: %w", err)
+	case !matchesRevision(&r, out.Profile, 0):
+		return out, missing("has no matching revision: check the profile in the settings of the unit")
 	}
 
 	out.Revision = r.Number

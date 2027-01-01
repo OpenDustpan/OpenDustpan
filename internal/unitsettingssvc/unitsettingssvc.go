@@ -778,13 +778,15 @@ func (s *Service) checkProfile(ctx context.Context, ns namespace.Name, id string
 		return ErrProfileUnknown
 	}
 
-	_, err := s.profiles.Revision(ctx, ns, profile.ID(id), profile.At{Number: 0, Tag: ""})
+	r, err := s.profiles.Revision(ctx, ns, profile.ID(id), profile.At{Number: 0, Tag: ""})
 
 	switch {
 	case errors.Is(err, profile.ErrNotFound):
 		return ErrProfileUnknown
 	case err != nil:
 		return fmt.Errorf("get profile: %w", err)
+	case !matchesRevision(&r, id, 0):
+		return ErrProfileUnknown
 	}
 
 	return nil
