@@ -118,7 +118,7 @@ func queueReviewedPlan(t *testing.T, e *renameEnv, id workspace.ID) job.Job {
 	}
 	e.cfg.now = func() time.Time { return now }
 	e.cfg.installationKind = installation.KindProduction
-	if _, err := e.store.ClaimKind(t.Context(), e.cfg.installationKind); err != nil {
+	if _, err = e.store.ClaimKind(t.Context(), e.cfg.installationKind); err != nil {
 		t.Fatal(err)
 	}
 	gates, err := newStateWriteGates(e.cfg, e.svc.namespaces, e.cfg.authorizer)
