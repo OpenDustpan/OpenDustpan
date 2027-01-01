@@ -10,6 +10,7 @@ import (
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
+	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -52,6 +53,39 @@ func drainPeriodDeclaration(period time.Duration) setting.Declaration {
 	}
 }
 
+// readOnlyDeclaration returns the declaration of a value that the server sets
+// itself: no database layer holds it.
+func readOnlyDeclaration(key string, kind setting.Kind, value, doc string) setting.Declaration {
+	return setting.Declaration{
+		Key: key, Level: setting.LevelInstallation, Kind: kind, Default: value,
+		Secret: false, Database: false, StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil,
+		ReducesSecurity: nil, Doc: doc, Limit: 0,
+	}
+}
+
+// The keys of the times of the signed download URL of a Pulumi plugin.
+const (
+	pluginURLValidityKey  = "registry.pluginURLValiditySeconds"
+	pluginURLClockSkewKey = "registry.pluginURLClockSkewSeconds"
+)
+
+// pluginURLDeclarations returns the times of the signed download URL of a
+// Pulumi plugin, as read-only settings: each one shows the value that the
+// signer uses.
+func pluginURLDeclarations() []setting.Declaration {
+	return []setting.Declaration{
+		readOnlyDeclaration(pluginURLValidityKey, setting.KindInt, strconv.Itoa(int(pluginurl.Validity.Seconds())),
+			"The seconds that a signed download URL of a Pulumi plugin is valid after its issue."),
+		readOnlyDeclaration(
+			pluginURLClockSkewKey,
+			setting.KindInt,
+			strconv.Itoa(int(pluginurl.ClockSkew.Seconds())),
+			"The seconds that the expiry of a signed download URL of a Pulumi plugin can be further in the future than "+
+				"its validity: the difference between the clocks of two servers that a download accepts.",
+		),
+	}
+}
+
 // The keys of the bounds of the read of a written state for the state facts
 // of the gates.
 const (
@@ -78,34 +112,26 @@ func stateFactsDeclarations(maxStateBytes int64, maxCheckpointBytes int) []setti
 		maxStateBytes = workspace.DefaultMaxStateBytes
 	}
 
-	bound := func(key string, kind setting.Kind, value, doc string) setting.Declaration {
-		return setting.Declaration{
-			Key: key, Level: setting.LevelInstallation, Kind: kind, Default: value,
-			Secret: false, Database: false, StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil,
-			ReducesSecurity: nil, Doc: doc, Limit: 0,
-		}
-	}
-
 	return []setting.Declaration{
-		bound(stateFactsMaxBytesKey, setting.KindInt, strconv.FormatInt(maxStateBytes, 10),
+		readOnlyDeclaration(stateFactsMaxBytesKey, setting.KindInt, strconv.FormatInt(maxStateBytes, 10),
 			"The largest OpenTofu state, in bytes, that the server reads to give the gates the state facts of a "+
 				"write. It is the bound of one state version. A larger state is refused."),
-		bound(stateFactsMaxCheckpointBytesKey, setting.KindInt, strconv.Itoa(maxCheckpointBytes),
+		readOnlyDeclaration(stateFactsMaxCheckpointBytesKey, setting.KindInt, strconv.Itoa(maxCheckpointBytes),
 			"The largest Pulumi state, in bytes, that the server reads to give the gates the state facts of a "+
 				"write. It is the bound of one checkpoint. A larger state is refused."),
-		bound(stateFactsMaxDepthKey, setting.KindInt, strconv.Itoa(workspace.MaxStateDepth),
+		readOnlyDeclaration(stateFactsMaxDepthKey, setting.KindInt, strconv.Itoa(workspace.MaxStateDepth),
 			"The deepest nesting of a written state that the server reads for the state facts. A deeper "+
 				"state is refused."),
-		bound(stateFactsMaxInstancesKey, setting.KindInt, strconv.Itoa(workspace.MaxRollbackInstances),
+		readOnlyDeclaration(stateFactsMaxInstancesKey, setting.KindInt, strconv.Itoa(workspace.MaxRollbackInstances),
 			"The most resource instances of an OpenTofu state, or resources of a Pulumi state, that the "+
 				"server counts for the state facts. A state "+
 				"with more is refused."),
-		bound(stateFactsMaxRemovedKey, setting.KindInt, strconv.Itoa(gate.MaxRemovedAddresses),
+		readOnlyDeclaration(stateFactsMaxRemovedKey, setting.KindInt, strconv.Itoa(gate.MaxRemovedAddresses),
 			"The most addresses or URNs that `state.removed` can hold for one write. A write above it is refused."),
-		bound(stateFactsMaxRemovedBytesKey, setting.KindInt, strconv.Itoa(gate.MaxRemovedBytes),
+		readOnlyDeclaration(stateFactsMaxRemovedBytesKey, setting.KindInt, strconv.Itoa(gate.MaxRemovedBytes),
 			"The largest total size, in bytes, of the addresses or URNs in `state.removed` for one write. "+
 				"A write above it is refused."),
-		bound(stateFactsReadTimeoutKey, setting.KindString, stategate.StateReadTimeout.String(),
+		readOnlyDeclaration(stateFactsReadTimeoutKey, setting.KindString, stategate.StateReadTimeout.String(),
 			"The longest time that the server reads the body of a written state for the state facts."),
 	}
 }
@@ -227,6 +253,7 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 	}
 
 	out = append(out, stateFactsDeclarations(cfg.maxStateBytes, cfg.maxCheckpointBytes)...)
+	out = append(out, pluginURLDeclarations()...)
 
 	out = append(
 		out,
