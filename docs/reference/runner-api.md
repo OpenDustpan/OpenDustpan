@@ -603,6 +603,15 @@ reason is `plan refused: reason <code>; phase <index>`, and the code is
 `job-mismatch`, `namespace-mismatch`, `operation-mismatch`, `no-plan`,
 `plan-redacted` or `plan-invalid`. The entry holds no text of the stored plan.
 
+An assignment with a file set or run variables needs version 3. Before
+the server returns the file set digest and sizes or the `variables` flag,
+it checks the job, namespace, pool, current phase, operation and runner
+against the claim. The job must be running or canceling. The server checks
+the session again after it reads the job. A mismatch or a lost claim gives
+409 `claim-lost` and a `runner.session.refused` denial for the runner.
+The assignment contains no file contents or variable values. The supplied
+launcher accepts versions up to 2.
+
 A session request may carry `stepUser`: an object with exactly the keys `uid`
 and `gid`, each a decimal integer from 1 to 4294967294 with no sign, fraction,
 exponent or leading zero. The launcher gives it only when its steps run as a
