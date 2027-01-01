@@ -96,15 +96,14 @@ func checkMergedPaths(t *testing.T, merged *profileTree, seed uint64, name Name)
 			t.Fatalf("seed %d, profile %q: leaf %q survives under %q", seed, name, leaf.key, above[0].key)
 		}
 	}
-
 }
 
-func (seq *sequence) randomSegments() []string {
+func (s *sequence) randomSegments() []string {
 	// Characters before and after the dot, and a literal dot inside one segment.
 	names := []string{"a", "a!", "a/", "ab", "a.b", "b"}
 	segments := make([]string, 0, 4)
-	for range 1 + seq.next(4) {
-		segments = append(segments, names[seq.next(uint64(len(names)))])
+	for range 1 + s.next(4) {
+		segments = append(segments, names[s.next(uint64(len(names)))])
 	}
 
 	return segments
