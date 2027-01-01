@@ -176,44 +176,55 @@ func TestPlannerRetryWithAnotherStarterID(t *testing.T) {
 
 func TestPlannerGrantRemovedKeepsJobRefusesReads(t *testing.T) {
 	t.Parallel()
-	for _, group := range []bool{false, true} {
-		world := plannerWorld
-		if group {
-			world = groupPlannerWorld
-		}
-		w := world(t)
-		r, unlock := lockedPlanner(t, w)
-		jobs := w.store.Jobs()
-		ctx := access.WithRequestCache(t.Context())
-		ada := actorOf("ada")
-		j, err := r.svc.Start(ctx, ada, r.plan("queued"))
-		if err != nil || j.State != job.StateQueued || j.Wait != job.WaitLocked {
-			t.Fatalf("queue = %s, wait %s, error %v", j.State, j.Wait, err)
-		}
-		if got, readErr := r.svc.Get(ctx, ada, j.ID); readErr != nil || got.ID != j.ID {
-			t.Fatalf("read before removal = %s, %v", got.ID, readErr)
-		}
-		removePlannerAccess(t, w, group, r.now)
-		if got, readErr := r.svc.Get(ctx, ada, j.ID); !errors.Is(readErr, job.ErrNotFound) || got.ID != "" {
-			t.Errorf("group %t: read after removal = %s, %v", group, got.ID, readErr)
-		}
-		if got, readErr := jobs.Get(ctx, j.ID); readErr != nil || got.State != job.StateQueued ||
-			got.Version != j.Version || got.Wait != j.Wait || got.StartedByID != "prn-ada" {
-			t.Fatal("the read changed the queued job")
-		}
-		checkQueuedSummary(t, w, r, j.ID)
-		unlock()
-		checkPlannerDispatch(t, w, j.ID)
+	checkQueuedPlanner(t, plannerWorld(t), revokePlannerGrant)
+	checkQueuedPlanner(t, groupPlannerWorld(t), removePlannerMember)
+}
+
+type plannerRemoval func(*testing.T, *housekeepingWorld)
+
+func checkQueuedPlanner(t *testing.T, w *housekeepingWorld, remove plannerRemoval) {
+	t.Helper()
+	r, unlock := lockedPlanner(t, w)
+	jobs := w.store.Jobs()
+	ctx := access.WithRequestCache(t.Context())
+	ada := actorOf("ada")
+	j, err := r.svc.Start(ctx, ada, r.plan("queued"))
+	if err != nil || j.State != job.StateQueued || j.Wait != job.WaitLocked {
+		t.Fatalf("queue = %s, wait %s, error %v", j.State, j.Wait, err)
+	}
+	if got, readErr := r.svc.Get(ctx, ada, j.ID); readErr != nil || got.ID != j.ID {
+		t.Fatalf("read before removal = %s, %v", got.ID, readErr)
+	}
+	remove(t, w)
+	if got, readErr := r.svc.Get(ctx, ada, j.ID); !errors.Is(readErr, job.ErrNotFound) || got.ID != "" {
+		t.Errorf("read after removal = %s, %v", got.ID, readErr)
+	}
+	got, readErr := jobs.Get(ctx, j.ID)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	checkQueuedRow(t, &got, j.Version)
+	checkQueuedSummary(t, w, r, j.ID)
+	unlock()
+	checkPlannerDispatch(t, w, j.ID)
+}
+
+func checkQueuedRow(t *testing.T, got *job.Job, version int64) {
+	t.Helper()
+	if got.State != job.StateQueued || got.Version != version || got.Wait != job.WaitLocked ||
+		got.StartedByID != "prn-ada" {
+		t.Fatal("the read changed the queued job")
 	}
 }
 
-func removePlannerAccess(t *testing.T, w *housekeepingWorld, group bool, at time.Time) {
+func revokePlannerGrant(t *testing.T, w *housekeepingWorld) {
 	t.Helper()
-	if !group {
-		w.revoke(t, identity.NamespaceObject("acme"), access.RolePlanner)
-		return
-	}
-	entry := storetest.ServerChange(at, "group:grp-planners")
+	w.revoke(t, identity.NamespaceObject("acme"), access.RolePlanner)
+}
+
+func removePlannerMember(t *testing.T, w *housekeepingWorld) {
+	t.Helper()
+	entry := storetest.ServerChange(time.UnixMilli(1_700_000_000_000).UTC(), "group:grp-planners")
 	if err := w.store.RemoveMember(t.Context(), "grp-planners", "prn-ada", entry); err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +244,7 @@ func lockedPlanner(t *testing.T, w *housekeepingWorld) (*rig, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
+	now := time.UnixMilli(1_700_000_000_000).UTC()
 	unit := createNetworkWorkspace(t, w.store, fence, now)
 	target := manuallock.NamespaceTarget("acme")
 	lock := manuallock.Lock{Since: now, Target: target, Holder: "admin", Reason: "maintenance"}
@@ -269,7 +280,8 @@ func checkPlannerDispatch(t *testing.T, w *housekeepingWorld, id job.ID) {
 		t.Fatal(err)
 	}
 	got, err := jobs.Get(t.Context(), id)
-	if err != nil || got.State != job.StateDispatched || got.StartedByID != "prn-ada" || got.Spec.Operation != job.OperationPlan {
+	if err != nil || got.State != job.StateDispatched || got.StartedByID != "prn-ada" ||
+		got.Spec.Operation != job.OperationPlan {
 		t.Fatalf("dispatch = %s, error %v", got.State, err)
 	}
 }
