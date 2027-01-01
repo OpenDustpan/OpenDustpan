@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -309,7 +310,13 @@ type ClaimRegistryConfig struct {
 	// Store persists the claims. It is required: the registry has no
 	// default store, so a server never holds claims in memory by accident.
 	Store ClaimStore
-	// Now is the clock. Nil means the real time.
+	// Clock reads the clock of the database that keeps the claims. Each start and
+	// each end of a lease comes from it, and the store compares a lease with it
+	// too, so the clock of an instance that is slow or fast changes no lease. Nil
+	// means Now: only a store with no clock of its own, as in a test, leaves it out.
+	Clock blob.DatabaseClock
+	// Now is the clock without a Clock. A config with neither is an error, so that no
+	// caller takes the clock of the instance without a word.
 	Now func() time.Time
 	// Lease is the lease of a claim with no job. Zero means ClaimLease. Only
 	// a test sets another value; no setting of a user reaches it.
@@ -321,6 +328,7 @@ type ClaimRegistryConfig struct {
 // the workspace, so two registrations that race cannot both pass over the
 // same accepted set. The domain rules live here; the store only persists.
 type ClaimRegistry struct {
+	clock      blob.DatabaseClock
 	now        func() time.Time
 	lease      time.Duration
 	workspaces ClaimWorkspaces
@@ -333,7 +341,8 @@ type ClaimRegistry struct {
 }
 
 // NewClaimRegistry returns a ClaimRegistry. It returns an error that
-// matches ErrMissingDependency when Workspaces, Versions or Store is nil.
+// matches ErrMissingDependency when Workspaces, Versions or Store is nil, and when
+// both Clock and Now are nil.
 func NewClaimRegistry(cfg ClaimRegistryConfig) (*ClaimRegistry, error) {
 	switch {
 	case cfg.Workspaces == nil:
@@ -342,11 +351,8 @@ func NewClaimRegistry(cfg ClaimRegistryConfig) (*ClaimRegistry, error) {
 		return nil, fmt.Errorf("%w: claim version store", ErrMissingDependency)
 	case cfg.Store == nil:
 		return nil, fmt.Errorf("%w: claim store", ErrMissingDependency)
-	}
-
-	now := cfg.Now
-	if now == nil {
-		now = time.Now
+	case cfg.Clock == nil && cfg.Now == nil:
+		return nil, fmt.Errorf("%w: clock of the claims", ErrMissingDependency)
 	}
 
 	lease := cfg.Lease
@@ -355,7 +361,8 @@ func NewClaimRegistry(cfg ClaimRegistryConfig) (*ClaimRegistry, error) {
 	}
 
 	return &ClaimRegistry{
-		now:        now,
+		clock:      cfg.Clock,
+		now:        cfg.Now,
 		lease:      lease,
 		workspaces: cfg.Workspaces,
 		versions:   cfg.Versions,
@@ -419,12 +426,17 @@ func (r *ClaimRegistry) Register(
 
 	var out Claim
 
+	now, err := r.readClock(ctx)
+	if err != nil {
+		return Claim{}, err
+	}
+
 	// The start of the phase of the job comes from the lock service, which has
 	// a store of its own: read it here, before the transaction, so that the
 	// check under the claim lock calls no service.
 	call := &registerCall{
 		req: req, normalized: checked.normalized, base: checked.base, proof: proof,
-		phaseStart: r.phaseStart(ctx, w, req.JobID),
+		phaseStart: r.phaseStart(ctx, w, req.JobID), now: now,
 	}
 
 	err = r.store.WithClaims(ctx, w.ID, fence, func(tx ClaimTx) error {
@@ -482,7 +494,10 @@ func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID, p
 
 	var refused *Claim
 
-	now := r.now()
+	now, err := r.readClock(ctx)
+	if err != nil {
+		return err
+	}
 
 	for i := range claims {
 		c := &claims[i]
@@ -490,15 +505,7 @@ func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID, p
 			continue
 		}
 
-		// Defense in depth: the claim of a job holds no lease of its own, so this
-		// check does not see the lease of its runner; the apply gate checks that
-		// lease. This check stays so that a claim with a lease that ended passes
-		// no apply.
-		if c.State == ClaimAccepted && !c.LeaseEndsAt.IsZero() && !now.Before(c.LeaseEndsAt) {
-			continue
-		}
-
-		if c.State == ClaimAccepted && c.PlanID == planID {
+		if allowsApply(c, planID, now) {
 			return nil
 		}
 
@@ -512,6 +519,15 @@ func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID, p
 	}
 
 	return fmt.Errorf("%w: job %s on workspace %s", ErrClaimRequired, jobID, workspaceID)
+}
+
+// allowsApply reports whether c is an accepted claim of the plan planID at now.
+//
+// Defense in depth: the claim of a job holds no lease of its own, so this check does not
+// see the lease of its runner; the apply gate checks that lease. This check stays so that
+// a claim with a lease that ended passes no apply.
+func allowsApply(c *Claim, planID string, now time.Time) bool {
+	return c.State == ClaimAccepted && c.PlanID == planID && !c.LeaseEnded(now)
 }
 
 // Workspace returns the workspace with id, for route resolution. It
@@ -575,7 +591,12 @@ func (r *ClaimRegistry) ReleaseByJob(
 // claims, oldest lease first, so one run stays bounded; the next run ends the
 // rest. It returns the count of claims it ended.
 func (r *ClaimRegistry) ExpireLeases(ctx context.Context, fence namespace.Fence, limit int) (int, error) {
-	n, err := r.store.ExpireClaims(ctx, fence, r.now(), limit)
+	now, err := r.readClock(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	n, err := r.store.ExpireClaims(ctx, fence, now, limit)
 	if err != nil {
 		return 0, fmt.Errorf("expire claims: %w", err)
 	}
@@ -600,8 +621,13 @@ func (r *ClaimRegistry) Renew(
 		return Claim{}, fmt.Errorf("%w: a job token renews no claim", ErrClaimNotFound)
 	}
 
+	now, err := r.readClock(ctx)
+	if err != nil {
+		return Claim{}, err
+	}
+
 	renewal := ClaimRenewal{
-		Workspace: ws, ClaimID: claimID, Principal: principal.Subject, Now: r.now(), Lease: r.lease,
+		Workspace: ws, ClaimID: claimID, Principal: principal.Subject, Now: now, Lease: r.lease,
 	}
 
 	claim, err := r.store.RenewClaim(ctx, fence, renewal)
@@ -635,6 +661,8 @@ type registerCall struct {
 	proof claimProof
 	// phaseStart is when the phase of the job started, or the zero time.
 	phaseStart time.Time
+	// now is the time of the call on the clock of the claims.
+	now time.Time
 }
 
 // phaseStart returns when the phase of the job started on the workspace, for
@@ -742,7 +770,7 @@ func (r *ClaimRegistry) registerFresh(
 func (r *ClaimRegistry) endSuperseded(
 	ctx context.Context, tx ClaimTx, claims []Claim, call *registerCall,
 ) ([]Claim, error) {
-	now := r.now().UTC().Truncate(time.Millisecond)
+	now := call.now
 	kept := make([]Claim, 0, len(claims))
 
 	for i := range claims {
@@ -780,7 +808,7 @@ func (r *ClaimRegistry) insertRefused(
 ) (Claim, error) {
 	overlap, cause := conflict.overlap, conflict.cause
 	req, normalized := call.req, call.normalized
-	now := r.now().UTC().Truncate(time.Millisecond)
+	now := call.now
 
 	claim := Claim{
 		ID:             ident.NewID(ClaimIDPrefix),
@@ -1153,7 +1181,7 @@ func (r *ClaimRegistry) insert(
 	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall,
 ) (Claim, error) {
 	req, normalized := call.req, call.normalized
-	now := r.now().UTC().Truncate(time.Millisecond)
+	now := call.now
 
 	claim := Claim{
 		ID:          ident.NewID(ClaimIDPrefix),
@@ -1247,4 +1275,21 @@ func firstShared(set, want []string) string {
 	}
 
 	return ""
+}
+
+// readClock returns the time on the clock that the leases use, to the millisecond that
+// the store keeps. It fails when the clock of the database cannot be read, and never
+// takes another clock then. Call it before a transaction of the store and not inside it:
+// the read takes a connection of its own.
+func (r *ClaimRegistry) readClock(ctx context.Context) (time.Time, error) {
+	if r.clock == nil {
+		return r.now().UTC().Truncate(time.Millisecond), nil
+	}
+
+	now, err := r.clock.DatabaseNow(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the clock of the claims: %w", err)
+	}
+
+	return now.UTC().Truncate(time.Millisecond), nil
 }

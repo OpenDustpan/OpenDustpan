@@ -11923,13 +11923,12 @@ SELECT c.id, c.base, c.no_state, c.strict_case, c.job_id, v.holder, v.origin_att
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 LEFT JOIN state_versions AS b ON b.id = c.base AND b.workspace_id = c.workspace_id AND b.status = 'finalized'
 WHERE c.id = ?1 AND v.id = ?2 AND c.job_id <> '' AND c.state = 'accepted'
-  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > ?3)
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER))
 `
 
 type GetLiveClaimOfStateVersionParams struct {
 	ClaimID   string
 	VersionID string
-	NowMs     int64
 }
 
 type GetLiveClaimOfStateVersionRow struct {
@@ -11949,12 +11948,12 @@ type GetLiveClaimOfStateVersionRow struct {
 // The ID of the claim when it is live for the state version: it is on the
 // workspace of the version, its job is the origin job of the version and is
 // not empty, it is accepted, and it has no lease or a lease that ends after
-// now_ms. Any other claim gives no row. client_serial is the serial that the
+// the time of the database. Any other claim gives no row. client_serial is the serial that the
 // client declared: the version is still pending. last_client_serial is -1
 // before the first upload of the claim, and base_serial is -1 when the base is
 // not a finalized version of the workspace.
 func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (GetLiveClaimOfStateVersionRow, error) {
-	row := q.db.QueryRowContext(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID, arg.NowMs)
+	row := q.db.QueryRowContext(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID)
 	var i GetLiveClaimOfStateVersionRow
 	err := row.Scan(
 		&i.ID,
@@ -12191,14 +12190,9 @@ func (q *Queries) GetLiveSourceSnapshot(ctx context.Context, arg GetLiveSourceSn
 const getLiveStrictClaimOfWorkspace = `-- name: GetLiveStrictClaimOfWorkspace :one
 SELECT id, job_id, strict_case, last_client_serial FROM workspace_claims
 WHERE workspace_id = ?1 AND strict_case <> '' AND state = 'accepted'
-  AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > ?2)
+  AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER))
 ORDER BY seq LIMIT 1
 `
-
-type GetLiveStrictClaimOfWorkspaceParams struct {
-	WorkspaceID string
-	NowMs       int64
-}
 
 type GetLiveStrictClaimOfWorkspaceRow struct {
 	ID               string
@@ -12210,8 +12204,8 @@ type GetLiveStrictClaimOfWorkspaceRow struct {
 // The first live claim of the workspace that takes turns. No row means that no
 // such claim holds the workspace. last_client_serial is -1 before the first
 // write of the job.
-func (q *Queries) GetLiveStrictClaimOfWorkspace(ctx context.Context, arg GetLiveStrictClaimOfWorkspaceParams) (GetLiveStrictClaimOfWorkspaceRow, error) {
-	row := q.db.QueryRowContext(ctx, getLiveStrictClaimOfWorkspace, arg.WorkspaceID, arg.NowMs)
+func (q *Queries) GetLiveStrictClaimOfWorkspace(ctx context.Context, workspaceID string) (GetLiveStrictClaimOfWorkspaceRow, error) {
+	row := q.db.QueryRowContext(ctx, getLiveStrictClaimOfWorkspace, workspaceID)
 	var i GetLiveStrictClaimOfWorkspaceRow
 	err := row.Scan(
 		&i.ID,
@@ -16786,17 +16780,25 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 	return i, err
 }
 
-const getWorkspaceCurrentVersionID = `-- name: GetWorkspaceCurrentVersionID :one
-SELECT current_state_version_id FROM workspaces WHERE id = ?
+const getWorkspaceCurrentVersionBit = `-- name: GetWorkspaceCurrentVersionBit :one
+SELECT w.current_state_version_id, sv.client_encrypted
+FROM workspaces AS w LEFT JOIN state_versions AS sv ON sv.id = w.current_state_version_id AND sv.workspace_id = w.id
+WHERE w.id = ?
 `
 
-// The ID of the current state version of a workspace, or empty for none. The
-// claim transaction reads it under the claim lock.
-func (q *Queries) GetWorkspaceCurrentVersionID(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRowContext(ctx, getWorkspaceCurrentVersionID, id)
-	var current_state_version_id string
-	err := row.Scan(&current_state_version_id)
-	return current_state_version_id, err
+type GetWorkspaceCurrentVersionBitRow struct {
+	CurrentStateVersionID string
+	ClientEncrypted       sql.NullInt64
+}
+
+// The ID of the current state version of a workspace, or empty for none, and the
+// client-encryption bit of that version. The claim transaction reads it under the
+// claim lock.
+func (q *Queries) GetWorkspaceCurrentVersionBit(ctx context.Context, id string) (GetWorkspaceCurrentVersionBitRow, error) {
+	row := q.db.QueryRowContext(ctx, getWorkspaceCurrentVersionBit, id)
+	var i GetWorkspaceCurrentVersionBitRow
+	err := row.Scan(&i.CurrentStateVersionID, &i.ClientEncrypted)
+	return i, err
 }
 
 const getWorkspaceStateVersion = `-- name: GetWorkspaceStateVersion :one
@@ -38022,6 +38024,35 @@ ON CONFLICT (id) DO UPDATE SET
 func (q *Queries) SetAgentEgressAllowlist(ctx context.Context, updatedAtMs int64) error {
 	_, err := q.db.ExecContext(ctx, setAgentEgressAllowlist, updatedAtMs)
 	return err
+}
+
+const setClientEncrypted = `-- name: SetClientEncrypted :execrows
+UPDATE state_versions
+SET client_encrypted = ?1
+WHERE id = ?2 AND workspace_id = ?3 AND status = 'finalized' AND content_key = ?4 AND client_encrypted IS NULL
+`
+
+type SetClientEncryptedParams struct {
+	ClientEncrypted sql.NullInt64
+	ID              string
+	WorkspaceID     string
+	ContentKey      string
+}
+
+// Records the client-encryption bit of a finalized version whose bit is not known.
+// The content key ties the bit to the content that the server read. A version with a
+// bit matches no row, so a known bit never changes.
+func (q *Queries) SetClientEncrypted(ctx context.Context, arg SetClientEncryptedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setClientEncrypted,
+		arg.ClientEncrypted,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.ContentKey,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setDurableScheduleInterval = `-- name: SetDurableScheduleInterval :exec

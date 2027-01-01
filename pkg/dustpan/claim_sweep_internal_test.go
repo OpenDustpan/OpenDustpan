@@ -52,6 +52,7 @@ func newSweepWorld(t *testing.T, claims int) *sweepWorld {
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         b,
+		Clock:         nil,
 		Now:           func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
 		Lease:         0,
 	})
