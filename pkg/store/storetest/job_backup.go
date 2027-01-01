@@ -26,6 +26,9 @@ type JobBackup struct {
 	// Namespaces reads the namespaces of the database, for the fence of a
 	// reconcile of its jobs.
 	Namespaces job.NamespaceReader
+	// BeforeSwapCommit makes hook run before the commit of each try of the swap of a
+	// restore, in its transaction. An error of hook fails the try. A nil hook removes it.
+	BeforeSwapCommit func(hook func(context.Context) error)
 }
 
 // RunJobBackup proves that the values a job took by default survive a

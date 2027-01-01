@@ -170,7 +170,7 @@ func (s restoredJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	at := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
 	j.ID, j.State, j.StateChangedAt = id, job.StateFailed, at
 	j.Spec.Operation, j.Spec.Executor = job.OperationApply, job.ExecutorRunner
-	j.Restored = &job.RestoreMark{Restore: "rst-aaaaaaaaaaaaaaaaaaaa", At: at, State: job.StateRunning}
+	j.Restored = &job.RestoreMark{Restore: "rst-aaaaaaaaaaaaaaaaaaaa", At: at, State: job.StateRunning, Live: nil}
 
 	return j, nil
 }

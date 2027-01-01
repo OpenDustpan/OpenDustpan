@@ -66,7 +66,7 @@ func (t restoreJobTx) LockUnit(ctx context.Context, l jobstore.UnitLock) (bool, 
 SET lock_id = ?1, lock_holder = ?2, lock_reason = ?3, lock_token_id = '', lock_job_id = '', locked_at_ms = ?4
 WHERE id = ?5 AND lock_holder <> ?2`
 
-	lock := workspace.NewRestoreLock(l.At, l.Restore, string(l.Job))
+	lock := workspace.NewRestoreLockOf(l.Cause, l.At, l.Restore, string(l.Job))
 
 	res, err := statementOf(query).exec(ctx, t.tx, lock.ID, lock.Holder, lock.Reason,
 		lock.LockedAt.UnixMilli(), l.UnitID)
@@ -93,6 +93,49 @@ func (t restoreJobTx) AppendAudit(ctx context.Context, entries []audit.Entry) er
 	return nil
 }
 
+// readLiveJobs returns what the jobs of the live database did, for each job
+// that is open there and in the staged file. It runs in tx, the transaction that
+// ends the jobs. One statement reads all jobs, and only the changes stay in
+// memory.
+func readLiveJobs(ctx context.Context, tx *sql.Tx) (_ jobstore.LiveJobs, err error) {
+	const query = `SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
+       j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms, j.state_changed_at_ms
+FROM live.jobs AS j
+JOIN live.namespaces AS n ON n.id = j.namespace_id
+JOIN main.jobs AS b ON b.id = j.id
+WHERE j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+  AND b.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')`
+
+	rows, err := statementOf(query).query(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("select the live jobs: %w", err)
+	}
+
+	defer func() { err = errors.Join(err, rows.Close()) }()
+
+	live := jobstore.LiveJobs{}
+
+	for rows.Next() {
+		var r db.GetJobRow
+
+		err = rows.Scan(&r.ID, &r.Namespace, &r.NamespaceID, &r.UnitID, &r.Seq, &r.State, &r.Wait, &r.CurrentPhase,
+			&r.CurrentChanges, &r.CurrentOperation, &r.IdempotencyKey, &r.Version, &r.Body, &r.CreatedAtMs,
+			&r.UpdatedAtMs, &r.StateChangedAtMs)
+		if err != nil {
+			return nil, fmt.Errorf("scan a live job: %w", err)
+		}
+
+		row := jobRow(r)
+		live.Add(&row)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the live jobs: %w", err)
+	}
+
+	return live, nil
+}
+
 // endRestoredJobs ends the jobs of the staged file that a restore must end, in
 // tx, and returns the counts for the restore. It runs after the copy of the durable
 // operations and after the staged file has the chain state of the live
@@ -100,7 +143,12 @@ func (t restoreJobTx) AppendAudit(ctx context.Context, entries []audit.Entry) er
 func endRestoredJobs(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) (backup.JobChanges, error) {
 	q := db.New(tx)
 
-	ended, err := jobstore.EndRestored(ctx, restoreJobTx{q: q, tx: tx}, restore.String())
+	live, err := readLiveJobs(ctx, tx)
+	if err != nil {
+		return backup.JobChanges{}, err
+	}
+
+	ended, err := jobstore.EndRestored(ctx, restoreJobTx{q: q, tx: tx}, restore.String(), live)
 	if err != nil {
 		return backup.JobChanges{}, fmt.Errorf("end the restored jobs: %w", err)
 	}
