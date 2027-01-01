@@ -871,7 +871,7 @@ func testRestoreStopsOnHostileShreds(t *testing.T, newStore func(t *testing.T) R
 			live := newNamespace(t, dst, "live")
 			sink, sum, files := exportPortable(t, src)
 
-			_, err := dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, dst))
+			_, err := dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, dst))
 			if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), `"`+tc.names) ||
 				!strings.Contains(err.Error(), tc.says) {
 				t.Errorf("stage = %v, want ErrCorrupt that names the record %s and says %q", err, tc.names, tc.says)

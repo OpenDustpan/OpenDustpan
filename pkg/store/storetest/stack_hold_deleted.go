@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"strings"
 	"testing"
 	"time"
@@ -275,7 +276,7 @@ func restoredStackWorld(t *testing.T, x ChangeHoldRestoreWorld) ChangeHoldWorld 
 func restoreHistoricalStack(t *testing.T, src, dst ChangeHoldRestoreWorld, c *deletedStackRelease) {
 	t.Helper()
 	files, sum, descs := PortableFiles(t, src.Store)
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, dst.Store))
 	if err != nil {
 		t.Fatal(err)
 	}
