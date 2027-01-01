@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"opendustpan.org/opendustpan/internal/handoffaudit"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
@@ -1028,51 +1029,74 @@ func (r *Runners) LookupClaim(ctx context.Context, c durable.Claim) (runner.Clai
 
 // IssueHandoffToken implements runner.SessionStore.
 func (r *Runners) IssueHandoffToken(
-	ctx context.Context, t runner.HandoffToken, c durable.Claim,
-) (runner.HandoffReplacement, error) {
-	var replaced runner.HandoffReplacement
-
+	ctx context.Context, t runner.HandoffToken, c durable.Claim, fence namespace.Fence, audited runner.HandoffAudit,
+) error {
 	// Defense in depth: the service checks the kind too; this check stays so
 	// that a caller that skips it never stores a token of an unknown kind.
 	if _, err := runner.ParseSessionKind(string(t.Kind)); err != nil {
-		return replaced, fmt.Errorf("handoff token kind: %w", err)
+		return fmt.Errorf("handoff token kind: %w", err)
 	}
 
-	err := r.store.inTx(ctx, func(q *db.Queries) error {
-		kind, live, err := lockClaim(ctx, q, c)
+	return r.store.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+		if err := admitHandoff(ctx, q, t, c, fence); err != nil {
+			return err
+		}
+
+		replaced, err := storeHandoffToken(ctx, q, t)
 		if err != nil {
 			return err
 		}
 
-		if !live || c.Owner != t.Runner {
-			return runner.ErrClaimLost
-		}
-
-		if stepErr := checkHandoffKind(ctx, q, t.Runner, kind); stepErr != nil {
-			return stepErr
-		}
-
-		if stepErr := refuseSessionOfClaim(ctx, q, c, t.Kind); stepErr != nil {
-			return stepErr
-		}
-
-		replaced, err = storeHandoffToken(ctx, q, t)
-		if err != nil {
-			return err
+		if replaced.State != "" {
+			if err := appendReplacement(ctx, locked, fence, audited(replaced)); err != nil {
+				return fmt.Errorf("%w: %w", handoffaudit.ErrReplacement, err)
+			}
 		}
 
 		return recordClaimTime(ctx, q, c, claimStamp{atMs: t.IssuedAt.UnixMilli(), jobID: "", phase: 0})
 	})
+}
+
+// admitHandoff locks the claim c and returns nil when it may have the handoff
+// token t: the claim is live and of the runner of t, the pool of the runner is of
+// the namespace of fence and claims the kind of the operation, and the claim has
+// no session of the kind of t.
+func admitHandoff(
+	ctx context.Context, q *db.Queries, t runner.HandoffToken, c durable.Claim, fence namespace.Fence,
+) error {
+	kind, live, err := lockClaim(ctx, q, c)
 	if err != nil {
-		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, err
+		return err
 	}
 
-	return replaced, nil
+	if !live || c.Owner != t.Runner {
+		return runner.ErrClaimLost
+	}
+
+	if err := checkHandoffKind(ctx, q, t.Runner, kind, fence); err != nil {
+		return err
+	}
+
+	return refuseSessionOfClaim(ctx, q, c, t.Kind)
+}
+
+// appendReplacement appends the entries e of a replaced handoff token to the
+// namespace of fence. An entry that is not valid stops the transaction.
+func appendReplacement(ctx context.Context, locked auditlock.Tx, fence namespace.Fence, e []audit.Entry) error {
+	if err := validRunnerEntries(fence, e); err != nil {
+		return err
+	}
+
+	return appendRunnerAudit(ctx, locked, e)
 }
 
 // checkHandoffKind returns runner.ErrInvalid when the operation kind is not a
-// kind that the pool of the runner id claims.
-func checkHandoffKind(ctx context.Context, q *db.Queries, id string, kind durable.Kind) error {
+// kind that the pool of the runner id claims, and runner.ErrNotFound when the
+// pool is not of the namespace of fence.
+func checkHandoffKind(
+	ctx context.Context, q *db.Queries, id string, kind durable.Kind, fence namespace.Fence,
+) error {
 	rn, err := loadRunner(ctx, q, id)
 	if err != nil {
 		return err
@@ -1081,6 +1105,13 @@ func checkHandoffKind(ctx context.Context, q *db.Queries, id string, kind durabl
 	pool, _, err := loadPool(ctx, q, rn.Pool)
 	if err != nil {
 		return err
+	}
+
+	// Defense in depth: the handler takes the fence of the namespace of the
+	// runner that signed the request. This check stays so that a caller with
+	// another fence cannot write an entry into another namespace.
+	if pool.Namespace != fence.Namespace {
+		return runner.ErrNotFound
 	}
 
 	kinds, err := runner.ClaimKinds(&pool)

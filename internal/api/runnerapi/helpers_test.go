@@ -332,7 +332,7 @@ func newEnvServing(t *testing.T, open func(t *testing.T) stores, set func(s stor
 		t.Fatalf("create namespace: %v", err)
 	}
 
-	clock := &skewClock{offset: atomic.Int64{}, base: time.Now}
+	clock := &skewClock{offset: atomic.Int64{}, held: atomic.Pointer[time.Time]{}, base: time.Now}
 	opts := serveOptions{
 		now:      clock.now,
 		authz:    identity.AdminOnly{},
@@ -399,10 +399,25 @@ func (e *env) lapse(operation string) {
 // offset that the test moves forward.
 type skewClock struct {
 	base   func() time.Time
+	held   atomic.Pointer[time.Time]
 	offset atomic.Int64
 }
 
-func (c *skewClock) now() time.Time { return c.base().Add(time.Duration(c.offset.Load())) }
+func (c *skewClock) now() time.Time {
+	offset := time.Duration(c.offset.Load())
+	if held := c.held.Load(); held != nil {
+		return held.Add(offset)
+	}
+
+	return c.base().Add(offset)
+}
+
+// hold stops the clock of the server. Only advance moves it then, so a slow
+// machine does not end the window of a limit.
+func (c *skewClock) hold() {
+	at := c.base()
+	c.held.Store(&at)
+}
 
 // advance moves the clock of the server forward by d. Proofs of runners
 // carry the real time, so a test advances the clock only for requests that
