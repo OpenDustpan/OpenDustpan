@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -107,6 +108,15 @@ func checkPlanWait(t *testing.T, e *renameEnv, bound job.PlanBinding, count int)
 
 func queueReviewedPlan(t *testing.T, e *renameEnv, id workspace.ID) job.Job {
 	t.Helper()
+	clock, ok := e.cfg.namespaceStore.(blob.DatabaseClock)
+	if !ok {
+		t.Fatal("the store has no database clock")
+	}
+	now, err := clock.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.now = func() time.Time { return now }
 	e.cfg.installationKind = installation.KindProduction
 	if _, err := e.store.ClaimKind(t.Context(), e.cfg.installationKind); err != nil {
 		t.Fatal(err)
@@ -121,7 +131,7 @@ func queueReviewedPlan(t *testing.T, e *renameEnv, id workspace.ID) job.Job {
 		t.Fatal(err)
 	}
 	var plan job.PlanRef
-	plan.ID, plan.ItemKey, plan.CreatedAt = "pln-reviewed", secret.NewItemKeyID(), time.Now().UTC()
+	plan.ID, plan.ItemKey, plan.CreatedAt = "pln-reviewed", secret.NewItemKeyID(), now
 	var part job.PlanPart
 	part.Kind, part.Size, part.Secret, part.SHA256 = job.OutputPlanApply, 1, true, strings.Repeat("a", 64)
 	plan.Parts = []job.PlanPart{part}
@@ -139,7 +149,6 @@ func queueReviewedPlan(t *testing.T, e *renameEnv, id workspace.ID) job.Job {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.cfg.now = func() time.Time { return made.CreatedAt }
 	return made
 }
 
