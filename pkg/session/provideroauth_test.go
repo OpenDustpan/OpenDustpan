@@ -127,10 +127,15 @@ func TestBindProvidersOAuth(t *testing.T) {
 	ctx := t.Context()
 	store := &memoryProviders{err: nil, issuers: map[string]string{}}
 	hub := session.Provider{
-		ID:           "hub",
-		Issuer:       "",
-		UserinfoURL:  "https://api.hub.example/user",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+		ID:                  "hub",
+		Issuer:              "",
+		UserinfoURL:         "https://api.hub.example/user",
+		DirectoryURL:        "",
+		DirectorySubject:    "",
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		HeaderIssuer:        "",
+		HeaderKeySource:     "",
 	}
 
 	if err := session.BindProviders(ctx, store, []session.Provider{hub}, time.Now()); err != nil {
@@ -183,14 +188,14 @@ func hubInput() session.ProviderInput {
 	oauth.NameClaim, oauth.EmailClaim = "", ""
 
 	return session.ProviderInput{
-		ID:                  "hub",
-		Mode:                session.ModeOAuth,
-		Issuer:              "",
-		DisplayName:         "Hub",
-		ClientID:            "dustpan",
-		ClientSecret:        "client-secret-value",
-		Scopes:              []string{"read:user"},
-		OAuth:               oauth,
+		ID:           "hub",
+		Mode:         session.ModeOAuth,
+		Issuer:       "",
+		DisplayName:  "Hub",
+		ClientID:     "dustpan",
+		ClientSecret: "client-secret-value",
+		Scopes:       []string{"read:user"},
+		Directory:    nil, OAuth: oauth,
 		CASServerURL:        "",
 		CASSubjectAttribute: "",
 		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
@@ -294,13 +299,13 @@ func noOAuthChange() session.OAuthChange {
 // oauthChange returns a change of version with the fields that set sets.
 func oauthChange(version int64, set func(*session.ProviderChange)) session.ProviderChange {
 	c := session.ProviderChange{
-		Mode:                nil,
-		Issuer:              nil,
-		DisplayName:         nil,
-		ClientID:            nil,
-		ClientSecret:        nil,
-		Scopes:              nil,
-		OAuth:               noOAuthChange(),
+		Mode:         nil,
+		Issuer:       nil,
+		DisplayName:  nil,
+		ClientID:     nil,
+		ClientSecret: nil,
+		Scopes:       nil,
+		Directory:    nil, OAuth: noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
 		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,

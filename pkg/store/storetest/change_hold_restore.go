@@ -55,26 +55,13 @@ func restoreHoldRow(unitID, jobID, end string) string {
 func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRestoreWorld, ChangeHoldRestoreWorld)) {
 	t.Helper()
 
-	t.Run("opening records survive a swap and its retry", func(t *testing.T) {
-		t.Parallel()
-		src, dst := newPair(t)
-		testRestoreOpenings(t, src, dst)
-	})
-	t.Run("deleted stack with journals", func(t *testing.T) {
-		t.Parallel()
-		src, dst := newPair(t)
-		checkDeletedJournals(t, src, dst)
-	})
-	t.Run("deleted stack with history", func(t *testing.T) {
-		t.Parallel()
-		src, dst := newPair(t)
-		checkHistoricalStackRelease(t, src, dst)
-	})
-	t.Run("an accepted result follows its own attempt through the merge", func(t *testing.T) {
-		t.Parallel()
-		src, dst := newPair(t)
-		testHoldResultMerge(t, src, dst)
-	})
+	for name, test := range holdRestoreCases() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			src, dst := newPair(t)
+			test(t, src, dst)
+		})
+	}
 
 	t.Run("a swap that replaces the access tables merges the holds", func(t *testing.T) {
 		t.Parallel()
@@ -155,7 +142,13 @@ func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRe
 
 			files, sum, descs := PortableFiles(t, src.Store)
 
-			_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+			_, err := dst.Store.StagePortable(
+				t.Context(),
+				PortableOpener(files),
+				backup.WantOf(sum),
+				descs,
+				StageAs(t, dst.Store),
+			)
 			if !errors.Is(err, backup.ErrCorrupt) {
 				t.Fatalf("stage a damaged hold = %v, want backup.ErrCorrupt", err)
 			}
@@ -176,7 +169,13 @@ func testHoldOfDeletedWorkspace(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 	files, sum, descs := PortableFiles(t, src.Store)
 	dst.Exec(t, restoreHoldRow(id, "job-1", holdIsOpen))
 
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	_, err := dst.Store.StagePortable(
+		t.Context(),
+		PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		StageAs(t, dst.Store),
+	)
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}
@@ -261,7 +260,13 @@ func testHoldOfRestoredStack(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 	files, sum, descs := PortableFiles(t, src.Store)
 	dst.Exec(t, restoreHoldRow(unit.UnitID(), "job-1", holdIsOpen))
 
-	_, err = dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	_, err = dst.Store.StagePortable(
+		t.Context(),
+		PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		StageAs(t, dst.Store),
+	)
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}
@@ -329,7 +334,13 @@ func stageHoldMerge(t *testing.T, src, dst ChangeHoldRestoreWorld) string {
 		dst.Exec(t, restoreHoldRow(row.unit, row.job, row.end))
 	}
 
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	_, err := dst.Store.StagePortable(
+		t.Context(),
+		PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		StageAs(t, dst.Store),
+	)
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}
@@ -392,7 +403,13 @@ func testHoldResultMerge(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 	dst.Exec(t, "UPDATE change_holds SET accepted_outcome = 'succeeded' WHERE job_id = 'job-newer'")
 
 	files, sum, descs := PortableFiles(t, src.Store)
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	_, err := dst.Store.StagePortable(
+		t.Context(),
+		PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		StageAs(t, dst.Store),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,5 +435,14 @@ func testHoldResultMerge(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 		if readErr != nil || got.Reason != tc.code || got.AcceptedOutcome != tc.outcome {
 			t.Errorf("restored %s = %+v, %v, want %s and %q", tc.name, got, readErr, tc.code, tc.outcome)
 		}
+	}
+}
+
+func holdRestoreCases() map[string]func(*testing.T, ChangeHoldRestoreWorld, ChangeHoldRestoreWorld) {
+	return map[string]func(*testing.T, ChangeHoldRestoreWorld, ChangeHoldRestoreWorld){
+		"opening records survive a swap and its retry":                 testRestoreOpenings,
+		"deleted stack with journals":                                  checkDeletedJournals,
+		"deleted stack with history":                                   checkHistoricalStackRelease,
+		"an accepted result follows its own attempt through the merge": testHoldResultMerge,
 	}
 }

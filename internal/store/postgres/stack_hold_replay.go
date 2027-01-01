@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -16,12 +17,12 @@ import (
 // readStackReplay runs in the fenced release transaction both before a
 // build and when checking it. Take the normal release locks first, then
 // exclude appends until the transaction ends. Never read a blob here.
-func readStackReplay(ctx context.Context, q *db.Queries, in *changehold.Release) (*changehold.StackReplay, error) {
-	p, err := prepareStackRelease(ctx, q, in)
+func readStackReplay(ctx context.Context, held auditlock.Tx, in *changehold.Release) (*changehold.StackReplay, error) {
+	p, err := prepareStackRelease(ctx, held, in)
 	if err != nil {
 		return nil, err
 	}
-	return lockedStackReplay(ctx, q, in, p)
+	return lockedStackReplay(ctx, held.Queries(), in, p)
 }
 
 func lockedStackReplay(

@@ -255,9 +255,9 @@ func TestAdmitProbeUsesNoToken(t *testing.T) {
 			authn := &countingAuthn{calls: atomic.Int32{}}
 			caller := requestCaller{
 				acceptsBasic: nil,
-				jobRoutes:    noJobRoutes(),
-				authn:        authn,
-				allow:        newTestGate(t, store),
+				late:         noLateRefusalAudit(), jobRoutes: noJobRoutes(),
+				authn: authn,
+				allow: newTestGate(t, store),
 			}
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
 			r.Header.Set("Authorization", "Bearer token")
@@ -274,7 +274,13 @@ func TestAdmitProbeUsesNoToken(t *testing.T) {
 		t.Parallel()
 
 		authn := &countingAuthn{calls: atomic.Int32{}}
-		caller := requestCaller{acceptsBasic: nil, jobRoutes: noJobRoutes(), authn: authn, allow: newTestGate(t, store)}
+		caller := requestCaller{
+			acceptsBasic: nil,
+			late:         noLateRefusalAudit(),
+			jobRoutes:    noJobRoutes(),
+			authn:        authn,
+			allow:        newTestGate(t, store),
+		}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
 
@@ -291,7 +297,13 @@ func TestAdmitProbeUsesNoToken(t *testing.T) {
 		t.Parallel()
 
 		authn := &countingAuthn{calls: atomic.Int32{}}
-		caller := requestCaller{acceptsBasic: nil, jobRoutes: noJobRoutes(), authn: authn, allow: newTestGate(t, store)}
+		caller := requestCaller{
+			acceptsBasic: nil,
+			late:         noLateRefusalAudit(),
+			jobRoutes:    noJobRoutes(),
+			authn:        authn,
+			allow:        newTestGate(t, store),
+		}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
 
@@ -320,7 +332,13 @@ func TestAdmitAnswersUnavailableForAStoppedDatabase(t *testing.T) {
 	gate.audit = server
 
 	authn := &countingAuthn{calls: atomic.Int32{}}
-	caller := requestCaller{acceptsBasic: nil, jobRoutes: noJobRoutes(), authn: authn, allow: gate}
+	caller := requestCaller{
+		acceptsBasic: nil,
+		late:         noLateRefusalAudit(),
+		jobRoutes:    noJobRoutes(),
+		authn:        authn,
+		allow:        gate,
+	}
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 	r.Header.Set("Authorization", "Bearer token")
 
@@ -929,9 +947,9 @@ func TestAdmitCarriesOnlyASuccessfulSwitchRead(t *testing.T) {
 		})
 		caller := requestCaller{
 			acceptsBasic: nil,
-			jobRoutes:    noJobRoutes(),
-			authn:        &countingAuthn{calls: atomic.Int32{}},
-			allow:        gate,
+			late:         noLateRefusalAudit(), jobRoutes: noJobRoutes(),
+			authn: &countingAuthn{calls: atomic.Int32{}},
+			allow: gate,
 		}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
@@ -957,9 +975,9 @@ func TestAdmitCarriesOnlyASuccessfulSwitchRead(t *testing.T) {
 		})
 		caller := requestCaller{
 			acceptsBasic: nil,
-			jobRoutes:    noJobRoutes(),
-			authn:        &countingAuthn{calls: atomic.Int32{}},
-			allow:        gate,
+			late:         noLateRefusalAudit(), jobRoutes: noJobRoutes(),
+			authn: &countingAuthn{calls: atomic.Int32{}},
+			allow: gate,
 		}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
@@ -995,4 +1013,9 @@ func TestWithSwitchStoresOnlyARead(t *testing.T) {
 	if v, ok := allowlistswitch.From(read.withSwitch(r).Context()); !ok || !v.On {
 		t.Fatalf("withSwitch after a read of on = %+v, %v, want on and stored", v, ok)
 	}
+}
+
+// noLateRefusalAudit returns the writer of a server that meets no session.
+func noLateRefusalAudit() lateRefusalAudit {
+	return lateRefusalAudit{store: nil, logger: slog.New(slog.DiscardHandler), now: time.Now, onFailure: nil}
 }

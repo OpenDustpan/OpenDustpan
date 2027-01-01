@@ -26,6 +26,9 @@ func (stubFences) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, 
 	return namespace.Fence{Namespace: ns, FailoverVersion: 1}, nil
 }
 
+// noNamespaces names the namespaces of an installation that has none.
+func noNamespaces(context.Context) ([]namespace.Name, error) { return nil, nil }
+
 type stubUnits struct{}
 
 func (stubUnits) Unit(_ context.Context, unit identity.Object) (gate.UnitInfo, error) {
@@ -39,7 +42,7 @@ type subjects struct{}
 func (subjects) Subject(_ context.Context, p identity.Principal) (gate.Subject, error) {
 	return gate.Subject{
 		ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
-		AuthAt: time.Time{}, BreakGlassAccount: p.Subject == "breakglass", Job: nil,
+		AuthAt: time.Time{}, BreakGlassAccount: p.Subject == "breakglass", Housekeeping: false, Job: nil,
 	}, nil
 }
 
@@ -62,6 +65,7 @@ func newServiceWithProducers(producers []gate.Producer) (*gate.Service, error) {
 		Units:      stubUnits{},
 		Subjects:   subjects{},
 		Fences:     stubFences{},
+		Namespaces: noNamespaces,
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,
@@ -81,6 +85,7 @@ func TestNewServiceNeedsPorts(t *testing.T) {
 		Units:      nil,
 		Subjects:   nil,
 		Fences:     nil,
+		Namespaces: nil,
 		KindReader: nil,
 		IsDev:      nil,
 		BreakGlass: nil,
@@ -124,7 +129,7 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 			Kind:              gate.PrincipalService,
 			Credential:        gate.CredentialJobToken,
 			AuthAt:            time.Time{},
-			BreakGlassAccount: false,
+			BreakGlassAccount: false, Housekeeping: false,
 			Job: &gate.JobClaim{
 				Job:          "42",
 				Phase:        "apply",

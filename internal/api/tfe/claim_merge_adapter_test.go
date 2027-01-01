@@ -275,7 +275,8 @@ func newClaimEnv(t *testing.T, plans claimplantest.Plans, names ...string) claim
 			Plans:         plans,
 			CheckApplyJob: anyApplyJob,
 			Store:         store,
-			Now:           nil,
+			Clock:         nil,
+			Now:           time.Now,
 			Lease:         0,
 		},
 	)

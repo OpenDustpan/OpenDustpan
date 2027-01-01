@@ -41,7 +41,7 @@ A change of the filter changes no snapshot that exists. A job start reads
 | `submodules` | A list of URL patterns. It allows a submodule whose URL matches a pattern. |
 | `largeFiles` | A list of URL patterns. It allows the Git LFS objects of a repository whose URL matches a pattern. |
 | `failOnDenied` | `true` fails the fetch when the commit has a submodule or a Git LFS pointer that the filter does not allow. `false` keeps the gitlink or the pointer file as it is. |
-| `protectedBranches` | A list of exact branch names. The start of a job sets `refProtected` with it, and a [state write gate](../guides/state-write-gates.md) can read that fact. |
+| `protectedBranches` | A list of exact branch names. The start of a job sets `refProtected` with it, and a [state write gate](../guides/state-write-gates.md) can read that fact.  A job of a workspace with an attached profile starts only from one of these branches. |
 
 Each list has at most 64 entries. A list is never `null`.
 

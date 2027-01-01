@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -275,7 +276,13 @@ func restoredStackWorld(t *testing.T, x ChangeHoldRestoreWorld) ChangeHoldWorld 
 func restoreHistoricalStack(t *testing.T, src, dst ChangeHoldRestoreWorld, c *deletedStackRelease) {
 	t.Helper()
 	files, sum, descs := PortableFiles(t, src.Store)
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	_, err := dst.Store.StagePortable(
+		t.Context(),
+		PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		StageAs(t, dst.Store),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

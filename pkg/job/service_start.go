@@ -24,9 +24,17 @@ import (
 
 // missingPort reports whether cfg lacks a required port.
 func (c *ServiceConfig) missingPort() bool {
-	return c.Store == nil || c.Units == nil || c.Planner == nil || c.Decider == nil || c.Authorizer == nil ||
-		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || c.SourceLimit == nil ||
-		c.FreshAccess == nil || len(c.Executors) == 0
+	for _, missing := range []bool{
+		c.Store == nil, c.Units == nil, c.Planner == nil, c.Decider == nil, c.Authorizer == nil,
+		c.Profiles == nil, c.Gates == nil, c.Fences == nil, c.Denials == nil, c.Log == nil, c.SourceLimit == nil,
+		c.FreshAccess == nil, len(c.Executors) == 0,
+	} {
+		if missing {
+			return true
+		}
+	}
+
+	return false
 }
 
 // indexExecutors returns the executors by kind. It returns ErrInvalid for a
@@ -753,18 +761,18 @@ func (s *service) newJob(a Actor, c *decided) Job {
 			[]Phase,
 			len(c.kinds),
 		),
-		Current:          0,
-		StartedBy:        a.Principal.Subject,
-		StartedByID:      c.starterID,
-		StartedWith:      startCredential(a.Principal),
-		Source:           c.source,
-		Agent:            string(a.Agent),
-		AgentMode:        a.Mode,
-		BreakGlass:       c.bg,
-		Trigger:          copyTrigger(c.req.Trigger),
-		Delivery:         nil,
-		Closed:           nil,
-		Intent:           nil,
+		Current:     0,
+		StartedBy:   a.Principal.Subject,
+		StartedByID: c.starterID,
+		StartedWith: startCredential(a.Principal),
+		Source:      c.source,
+		Agent:       string(a.Agent),
+		AgentMode:   a.Mode,
+		BreakGlass:  c.bg,
+		Trigger:     copyTrigger(c.req.Trigger),
+		Delivery:    nil,
+		Closed:      nil,
+		Intent:      nil, NoPush: nil,
 		Cleanup:          nil,
 		Verification:     VerificationNone,
 		VerificationNote: nil,

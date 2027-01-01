@@ -46,15 +46,7 @@ const (
 	DefaultMaxReleaseBytes int64 = 2 << 30
 	// MaxSignatureBytes is the largest detached signature file.
 	MaxSignatureBytes int64 = 64 << 10
-	// StagingGrace is the age at which a staged file that no publish moved is
-	// removed.
-	StagingGrace = 24 * time.Hour
-	// maxStagedPerSweep bounds the work of one sweep of the staging directory.
-	maxStagedPerSweep = 1000
 )
-
-// errSweepBound stops the walk of a sweep that reached maxStagedPerSweep files.
-var errSweepBound = errors.New("the sweep reached its bound")
 
 // Sentinel errors of the use cases.
 var (

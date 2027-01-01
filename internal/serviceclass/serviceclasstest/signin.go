@@ -414,7 +414,7 @@ func addPasskey(t *testing.T, h Harness, id, name string) {
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := h.Records.AddPasskey(t.Context(), key, entryFor("passkey:"+key.ID)); err != nil {
+	if _, err := h.Records.AddPasskey(t.Context(), key, 0, entryFor("passkey:"+key.ID)); err != nil {
 		t.Fatalf("add the passkey: %v", err)
 	}
 }
@@ -740,7 +740,7 @@ func laterRefused(t *testing.T, h Harness) {
 
 func laterLastAdministrator(t *testing.T, h Harness) {
 	t.Helper()
-	h.SetFacts(signinpath.NewFacts([]string{"corp"}, nil))
+	h.SetFacts(signinpath.NewFacts([]string{corpID}, nil))
 	addAccount(t, h, personID, personSubject, alice)
 	addAdministrator(t, h, personID)
 	// The provider of the second administrator does not exist, so that person

@@ -147,9 +147,9 @@ func (s *Sessions) admitRequest(ctx context.Context, m *Match, e *audit.Entry, n
 }
 
 // refuseRequest records the refusal of the session m for the request e, when m
-// is of a break-glass account. cause is fixed text.
+// is of a break-glass account. cause is fixed text. With a nil e it records nothing.
 func (s *Sessions) refuseRequest(ctx context.Context, m *Match, e *audit.Entry, now time.Time, cause string) {
-	if !m.Owner.BreakGlass || s.recordRefused == nil {
+	if e == nil || !m.Owner.BreakGlass || s.recordRefused == nil {
 		return
 	}
 

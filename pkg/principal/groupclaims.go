@@ -55,6 +55,10 @@ type GroupClaims struct {
 	// value has 1 to 256 bytes and no control character. At most 1000
 	// values.
 	Groups []string
+	// SourceCheck runs in the transaction of the changes, before the first one. An
+	// error refuses the call, which then changes nothing and returns that error. Nil
+	// checks nothing.
+	SourceCheck MemberCheck
 	// Present is false when the identity provider sent no groups value.
 	// Then the call changes nothing and returns an empty result.
 	Present bool
@@ -107,7 +111,7 @@ type GroupClaimApplier interface {
 	// for a principal that the identity provider cannot manage (not a
 	// person, a principal of another home than the source, a break-glass
 	// account or a temporary administrator), and an error that wraps the
-	// error of the mapper or the store when a read or a write fails. On any
+	// error of the mapper, the store or c.SourceCheck when it fails. On any
 	// error, it changes nothing.
 	ApplyGroupClaims(ctx context.Context, e audit.Entry, c GroupClaims) (GroupClaimResult, error)
 }

@@ -755,9 +755,6 @@ func TestNewServerRequiresPorts(t *testing.T) {
 		t.Fatal("NewServer without stores or authenticator succeeded")
 	}
 
-	st, blobs, authn := requireServerPorts(t)
-	full := fullServerOptions(t, st, blobs, authn)
-
 	cases := []struct {
 		name string
 		drop int
@@ -775,7 +772,8 @@ func TestNewServerRequiresPorts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			checkMissingOption(t, full, tc.drop, tc.name)
+			st, blobs, authn := requireServerPorts(t)
+			checkMissingOption(t, fullServerOptions(t, st, blobs, authn), tc.drop, tc.name)
 		})
 	}
 }
@@ -824,9 +822,6 @@ func TestRefusedServerSetsNoSignInFacts(t *testing.T) {
 func TestNewServerRequiresWorkspacePorts(t *testing.T) {
 	t.Parallel()
 
-	st, blobs, authn := requireServerPorts(t)
-	full := fullServerOptions(t, st, blobs, authn)
-
 	cases := []struct {
 		name string
 		drop int
@@ -842,10 +837,11 @@ func TestNewServerRequiresWorkspacePorts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts := append([]dustpan.Option(nil), full[:tc.drop]...)
-			opts = append(opts, full[tc.drop+1:]...)
+			// Each subtest opens its own store, because NewServer writes to its store.
+			st, blobs, authn := requireServerPorts(t)
+			full := fullServerOptions(t, st, blobs, authn)
 
-			_, err := dustpan.NewServer(opts...)
+			_, err := dustpan.NewServer(slices.Delete(full, tc.drop, tc.drop+1)...)
 			if err == nil {
 				t.Fatalf("NewServer without %s succeeded", tc.name)
 			}

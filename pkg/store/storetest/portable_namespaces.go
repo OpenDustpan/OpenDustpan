@@ -18,7 +18,7 @@ func PortableNamespaceRows(t *testing.T, s PortableStore) map[string]map[string]
 
 	sink, sum, files := exportPortable(t, s)
 
-	staged, err := s.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, s))
+	staged, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s))
 	if err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}
@@ -55,7 +55,7 @@ func StagePortableExport(t *testing.T, s PortableStore) error {
 
 	sink, sum, files := exportPortable(t, s)
 
-	if _, err := s.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, s)); err != nil {
+	if _, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s)); err != nil {
 		return fmt.Errorf("stage portable backup: %w", err)
 	}
 

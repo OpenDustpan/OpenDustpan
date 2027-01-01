@@ -31,6 +31,11 @@ func TestJobServiceRefusesAPrincipalThatThePoliciesCannotName(t *testing.T) {
 		"a service of the server": {
 			func(p *identity.Principal) {
 				p.Kind, p.Credential = identity.KindService, identity.CredentialServer
+			}, nil,
+		},
+		"a person with the credential of the server": {
+			func(p *identity.Principal) {
+				p.Credential = identity.CredentialServer
 			}, identity.ErrDenied,
 		},
 		"an unknown kind": {

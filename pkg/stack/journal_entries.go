@@ -102,6 +102,10 @@ type JournalBatch struct {
 	// the store refuses a commit after the attempt deadline. A zero time is
 	// always refused.
 	StartedAt time.Time
+	// beforeCommit is asked after the write of the blob and before the write of the row,
+	// or is nil for no question. The write of the blob can take long, and the job of the
+	// update can end in this time. An error refuses the batch.
+	beforeCommit func(context.Context) error
 }
 
 // JournalRow is the row of one stored batch: the blob that holds it, and the
@@ -521,17 +525,18 @@ func (e *journalTotalError) Message() string {
 	)
 }
 
-// Append stores one batch. It returns nil when the batch is stored, or when it is
-// a retry of batch content that is already stored (ADR 43, decisions 6.2 and 6.3).
-// It returns ErrJournalConflict when the batch differs from what is stored, and
-// ErrWrongUpdateState or namespace.ErrFenced when the write is refused. A refusal,
-// and a retry that the rows already hold, delete the blob of this call, which has
-// the key of its own attempt. Any other
-// failure keeps the blob for the sweep. A batch over MaxJournalBatchBytes is
-// refused with ErrTooLarge before anything is stored, unless it holds one
-// entry and fits the configured checkpoint bound, because the CLI cannot split
-// one entry. Each refusal and each failed store is recorded against the
-// update, so a later complete with succeeded finds it.
+// Append stores one batch. An identical retry succeeds. A different batch
+// at the same sequence returns ErrJournalConflict. A refused write can return
+// ErrWrongUpdateState, namespace.ErrFenced or ErrJobWrite. A batch over
+// MaxJournalBatchBytes returns ErrTooLarge before storage unless it holds
+// one entry within the checkpoint bound. The CLI cannot split one entry.
+//
+// A known retry, a refused row or a failed job check before the commit
+// deletes the blob of this attempt. If the row commit has an unknown
+// outcome, the sweep collects the blob only when no row uses it.
+// A job store fault at the check records a missing batch so that a later
+// completion cannot report success. A job refusal (ErrJobWrite) leaves
+// no missing batch record.
 func (j *JournalEntries) Append(ctx context.Context, batch JournalBatch, fence namespace.Fence) error {
 	summary, err := j.readBatch(batch.Content, batch.Version)
 	if err != nil {
@@ -595,8 +600,36 @@ func (j *JournalEntries) Append(ctx context.Context, batch JournalBatch, fence n
 		AttemptStartedAt: batch.StartedAt,
 	}
 
-	if err = j.storeRow(ctx, bl, row, fence); err != nil {
+	// Each error but a refusal of the job is recorded. When the job store failed, the job can
+	// still complete the update, so the record says that a batch is missing.
+	if err = j.commitRow(ctx, bl, &batch, row, fence); err != nil && !errors.Is(err, ErrJobWrite) {
 		return j.recorded(ctx, batch, fence, summary.SequenceIDs, err)
+	}
+
+	return err
+}
+
+// commitRow asks the question of b and then stores row. When the answer is not yes, it
+// deletes the blob of this attempt and stores nothing.
+func (j *JournalEntries) commitRow(
+	ctx context.Context, bl *scopedBlobs, b *JournalBatch, row JournalRow, fence namespace.Fence,
+) error {
+	if err := b.askBeforeCommit(ctx); err != nil {
+		return discardRefused(ctx, bl, row.BlobKey, err)
+	}
+
+	return j.storeRow(ctx, bl, row, fence)
+}
+
+// askBeforeCommit asks the question of b before the write of its row. A batch with no
+// question passes.
+func (b *JournalBatch) askBeforeCommit(ctx context.Context) error {
+	if b.beforeCommit == nil {
+		return nil
+	}
+
+	if err := b.beforeCommit(ctx); err != nil {
+		return fmt.Errorf("append journal batch: %w", err)
 	}
 
 	return nil
@@ -687,10 +720,7 @@ func (j *JournalEntries) storeRow(ctx context.Context, bl *scopedBlobs, row Jour
 
 	err = fmt.Errorf("store journal batch: %w", err)
 	if refused(err) {
-		if derr := bl.Delete(ctx, row.BlobKey); derr != nil {
-			// The sweep removes the blob that this delete leaves behind.
-			err = errors.Join(err, fmt.Errorf("delete refused journal blob: %w", derr))
-		}
+		return discardRefused(ctx, bl, row.BlobKey, err)
 	}
 
 	return err
@@ -700,6 +730,17 @@ func (j *JournalEntries) storeRow(ctx context.Context, bl *scopedBlobs, row Jour
 // reports whether the delete worked. It never reads or guesses another key.
 func discardOwnBlob(ctx context.Context, bl *scopedBlobs, key blob.Key) bool {
 	return bl.Delete(ctx, key) == nil
+}
+
+// discardRefused deletes the blob under key, the key of this attempt, after the refusal cause.
+// It returns cause, with the error of a delete that failed. The sweep removes a blob that
+// stays.
+func discardRefused(ctx context.Context, bl *scopedBlobs, key blob.Key, cause error) error {
+	if err := bl.Delete(ctx, key); err != nil {
+		return errors.Join(cause, fmt.Errorf("delete refused journal blob: %w", err))
+	}
+
+	return cause
 }
 
 // readBatch decodes content once with the batch reader. It refuses a body

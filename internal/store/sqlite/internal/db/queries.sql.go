@@ -84,19 +84,20 @@ func (q *Queries) AcceptTOTPStep(ctx context.Context, arg AcceptTOTPStepParams) 
 }
 
 const activateTOTPFactor = `-- name: ActivateTOTPFactor :execrows
-UPDATE mfa_totp_factors SET pending = 0, pending_until_ms = 0
-WHERE id = ?1 AND person_id = ?2 AND pending = 1
+UPDATE mfa_totp_factors SET pending = 0, pending_until_ms = 0, last_step = ?1
+WHERE id = ?2 AND person_id = ?3 AND pending = 1
 `
 
 type ActivateTOTPFactorParams struct {
+	Step     int64
 	ID       string
 	PersonID string
 }
 
-// Makes the pending factor active. A row count of 0 is no pending factor with
+// Makes the pending factor active, with the step of its first code. A row count of 0 is no pending factor with
 // that ID for that person.
 func (q *Queries) ActivateTOTPFactor(ctx context.Context, arg ActivateTOTPFactorParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, activateTOTPFactor, arg.ID, arg.PersonID)
+	result, err := q.db.ExecContext(ctx, activateTOTPFactor, arg.Step, arg.ID, arg.PersonID)
 	if err != nil {
 		return 0, err
 	}
@@ -2485,6 +2486,20 @@ func (q *Queries) CountProviderMembersOfGroup(ctx context.Context, groupID strin
 	return count, err
 }
 
+const countProviderMemberships = `-- name: CountProviderMemberships :one
+SELECT COUNT(*) FROM group_members m JOIN principals p ON p.id = m.principal_id
+WHERE m.source = 'ldap' AND m.source_id = ?1 AND m.removed_at_ms IS NULL AND p.deleted_at_ms IS NULL
+`
+
+// Counts the memberships that sign-ins through the provider gave and that did not
+// end, also the suspended ones. A rebind keeps them.
+func (q *Queries) CountProviderMemberships(ctx context.Context, providerID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProviderMemberships, providerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countProviderPrincipals = `-- name: CountProviderPrincipals :one
 SELECT COUNT(*) AS total,
   CAST(COALESCE(SUM(CASE WHEN source = 'ldap' THEN 1 ELSE 0 END), 0) AS INTEGER) AS directory,
@@ -2972,22 +2987,7 @@ SELECT
             WHERE m.group_id = g.subject_id AND m.principal_id = p.id
               AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
     )
-    AND (
-      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
-        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
-      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
-        AND CAST(?2 AS TEXT) = ''
-        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
-        AND CASE WHEN CAST(?3 AS TEXT) <> '' THEN CAST(?3 AS TEXT) <> 'false'
-          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(?4 AS TEXT) AND st.key = CAST(?5 AS TEXT) AND st.value = 'false') END)
-      OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
-        AND instr(p.subject, ':') > 1
-        AND (instr(CAST(?2 AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
-          OR EXISTS (
-            SELECT 1 FROM sign_in_providers sp
-            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
-          )))
-    )
+    AND instr(CAST(?2 AS TEXT), char(10) || p.id || char(10)) > 0
   ), 0) AS INTEGER) AS lasting
 FROM principals p
 WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
@@ -3003,11 +3003,8 @@ WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS
 `
 
 type CountSiteAdministratorsParams struct {
-	Role                string
-	ConfiguredProviders string
-	StaticPassword      string
-	ServerScope         string
-	PasswordSetting     string
+	Role      string
+	CanSignIn string
 }
 
 type CountSiteAdministratorsRow struct {
@@ -3022,27 +3019,12 @@ type CountSiteAdministratorsRow struct {
 // counts: a service principal can hold the role, but every route that makes a
 // site administrator needs a fresh console session, which only a person has.
 //
-// lasting counts the holders that can sign in and whose role has no end:
-//   - no temporary administrator, and a grant with no end and no condition;
-//   - a break-glass account needs a passkey that is not suspended;
-//   - another local user needs such a passkey, or a password while the
-//     password sign-in is on and no identity provider exists: beside a
-//     provider, the server refuses each password sign-in. The demo user never
-//     counts;
-//   - each other person needs an identity provider with the ID in front of the
-//     colon of the subject: an enabled stored one, or one of the configuration.
-//
-// @configured_providers holds the IDs of the providers of the configuration,
-// each between two line feeds. @static_password is the static value of the
-// password sign-in, or empty: it wins over the stored value.
+// lasting counts the holders that can sign in and whose role has no end: no
+// temporary administrator, and a grant with no end and no condition.
+// @can_sign_in holds the IDs that ListSiteAdministratorsWithSignIn answers, each
+// between two line feeds.
 func (q *Queries) CountSiteAdministrators(ctx context.Context, arg CountSiteAdministratorsParams) (CountSiteAdministratorsRow, error) {
-	row := q.db.QueryRowContext(ctx, countSiteAdministrators,
-		arg.Role,
-		arg.ConfiguredProviders,
-		arg.StaticPassword,
-		arg.ServerScope,
-		arg.PasswordSetting,
-	)
+	row := q.db.QueryRowContext(ctx, countSiteAdministrators, arg.Role, arg.CanSignIn)
 	var i CountSiteAdministratorsRow
 	err := row.Scan(&i.Holders, &i.Lasting)
 	return i, err
@@ -3312,6 +3294,8 @@ SELECT ?1, p.id, ?2, ?3, ?4,
   ?5, ?6, ?7, ?8, ?9
 FROM principals p
 WHERE p.id = ?10 AND p.deleted_at_ms IS NULL
+  AND (p.kind = 'person') = (?3 = 'personal')
+  AND (p.kind = 'person' OR NOT EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = p.id))
 ON CONFLICT DO NOTHING
 `
 
@@ -3329,6 +3313,9 @@ type CreateAccessTokenParams struct {
 }
 
 // Access tokens (ADR 53).
+// Inserts a token for a live principal. A personal token needs a person, and
+// each other kind needs a principal that is not a person. An external service
+// principal gets no token.
 func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, createAccessToken,
 		arg.ID,
@@ -3740,6 +3727,39 @@ func (q *Queries) CreateLocalUserReset(ctx context.Context, arg CreateLocalUserR
 	return result.RowsAffected()
 }
 
+const createMFAEnrollmentCode = `-- name: CreateMFAEnrollmentCode :execrows
+INSERT INTO mfa_enrollment_codes (id, person_id, digest, created_by, reason, created_at_ms, expires_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT DO NOTHING
+`
+
+type CreateMFAEnrollmentCodeParams struct {
+	ID          string
+	PersonID    string
+	Digest      string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+// A row count of 0 is an ID, a person or a digest that exists.
+func (q *Queries) CreateMFAEnrollmentCode(ctx context.Context, arg CreateMFAEnrollmentCodeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, createMFAEnrollmentCode,
+		arg.ID,
+		arg.PersonID,
+		arg.Digest,
+		arg.CreatedBy,
+		arg.Reason,
+		arg.CreatedAtMs,
+		arg.ExpiresAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const createMFAPendingSignIn = `-- name: CreateMFAPendingSignIn :execrows
 INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, source_ip, user_agent, failures, enrolls_only,
                                   created_at_ms, first_at_ms, expires_at_ms)
@@ -4095,8 +4115,8 @@ INSERT INTO sign_in_providers (
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
     username_claim, email_claim, cas_server_url, cas_subject_attribute,
     header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
-    header_client_id, header_trusted_proxies
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    header_client_id, header_trusted_proxies, directory_url, directory_settings
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING
 `
 
@@ -4129,6 +4149,8 @@ type CreateSignInProviderParams struct {
 	HeaderSignerArn      string
 	HeaderClientID       string
 	HeaderTrustedProxies string
+	DirectoryUrl         string
+	DirectorySettings    string
 }
 
 func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProviderParams) (int64, error) {
@@ -4161,6 +4183,8 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 		arg.HeaderSignerArn,
 		arg.HeaderClientID,
 		arg.HeaderTrustedProxies,
+		arg.DirectoryUrl,
+		arg.DirectorySettings,
 	)
 	if err != nil {
 		return 0, err
@@ -5571,6 +5595,25 @@ func (q *Queries) DeleteLocalUserResets(ctx context.Context, userID string) erro
 	return err
 }
 
+const deleteMFAEnrollmentCode = `-- name: DeleteMFAEnrollmentCode :execrows
+DELETE FROM mfa_enrollment_codes WHERE person_id = ?1 AND id = ?2
+`
+
+type DeleteMFAEnrollmentCodeParams struct {
+	PersonID string
+	ID       string
+}
+
+// A revoked, replaced or expired code. A row count of 0 is a code that does
+// not exist.
+func (q *Queries) DeleteMFAEnrollmentCode(ctx context.Context, arg DeleteMFAEnrollmentCodeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteMFAEnrollmentCode, arg.PersonID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteMFAPendingSignIn = `-- name: DeleteMFAPendingSignIn :execrows
 DELETE FROM mfa_pending_sign_ins WHERE digest = ?
 `
@@ -6672,6 +6715,58 @@ func (q *Queries) DeleteStateVersionsOfWorkspace(ctx context.Context, workspaceI
 	return err
 }
 
+const deleteStoppedRedaction = `-- name: DeleteStoppedRedaction :exec
+DELETE FROM redactions
+WHERE redactions.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+  AND redactions.tool = ?2 AND redactions.unit_id = ?3
+  AND redactions.kind = ?4 AND redactions.item_id = ?5
+  AND NOT EXISTS (SELECT 1 FROM redaction_targets AS t WHERE t.redaction_id = redactions.id)
+`
+
+type DeleteStoppedRedactionParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+	Kind      string
+	ItemID    string
+}
+
+// Deletes the record of an item that has no shred target: a restore stopped it,
+// and it removed nothing. The caller checks the fence and stores the record of
+// a real redaction in the same transaction.
+func (q *Queries) DeleteStoppedRedaction(ctx context.Context, arg DeleteStoppedRedactionParams) error {
+	_, err := q.db.ExecContext(ctx, deleteStoppedRedaction,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.Kind,
+		arg.ItemID,
+	)
+	return err
+}
+
+const deleteStoppedTombstone = `-- name: DeleteStoppedTombstone :exec
+DELETE FROM tombstones
+WHERE tombstones.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+  AND tombstones.owner_kind = 'unit' AND tombstones.tool = ?2
+  AND tombstones.unit_id = ?3
+  AND NOT EXISTS (SELECT 1 FROM tombstone_targets AS t WHERE t.tombstone_id = tombstones.id)
+`
+
+type DeleteStoppedTombstoneParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+// Deletes the record of a unit that has no shred target: a restore stopped it,
+// and it removed nothing. The caller checks the fence and stores the record of
+// a real purge in the same transaction.
+func (q *Queries) DeleteStoppedTombstone(ctx context.Context, arg DeleteStoppedTombstoneParams) error {
+	_, err := q.db.ExecContext(ctx, deleteStoppedTombstone, arg.Namespace, arg.Tool, arg.UnitID)
+	return err
+}
+
 const deleteSupersededMark = `-- name: DeleteSupersededMark :execrows
 DELETE FROM checkpoint_supersedes
 WHERE stack_id = ?1 AND blob_key = ?2
@@ -6686,6 +6781,24 @@ type DeleteSupersededMarkParams struct {
 // row, which is not an error.
 func (q *Queries) DeleteSupersededMark(ctx context.Context, arg DeleteSupersededMarkParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteSupersededMark, arg.StackID, arg.BlobKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteTOTPFactor = `-- name: DeleteTOTPFactor :execrows
+DELETE FROM mfa_totp_factors WHERE person_id = ? AND id = ? AND pending = 0
+`
+
+type DeleteTOTPFactorParams struct {
+	PersonID string
+	ID       string
+}
+
+// The remove of one active factor. The reservations of the factor end with it.
+func (q *Queries) DeleteTOTPFactor(ctx context.Context, arg DeleteTOTPFactorParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteTOTPFactor, arg.PersonID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -7826,45 +7939,6 @@ func (q *Queries) ExpireRunnerClaimsWithoutSession(ctx context.Context, runnerID
 	return err
 }
 
-const failEndedBackups = `-- name: FailEndedBackups :execrows
-UPDATE backups
-SET state = 'failed',
-    error = COALESCE(NULLIF((
-        SELECT o.last_error FROM durable_operations AS o
-        WHERE o.start_key = ?1 || backups.id
-          AND o.kind = ?2), ''), ?3),
-    ended_at_ms = ?4
-WHERE state = 'running'
-  AND EXISTS (
-      SELECT 1 FROM durable_operations AS o
-      WHERE o.start_key = ?1 || backups.id
-        AND o.kind = ?2
-        AND o.state IN ('failed', 'canceled'))
-`
-
-type FailEndedBackupsParams struct {
-	Prefix    string
-	Kind      string
-	Fallback  string
-	EndedAtMs sql.NullInt64
-}
-
-// Marks failed each running backup whose operation ended failed or canceled
-// without a finish write. The error text is the last error of the
-// operation, or sqlc.arg('fallback') when it holds none.
-func (q *Queries) FailEndedBackups(ctx context.Context, arg FailEndedBackupsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, failEndedBackups,
-		arg.Prefix,
-		arg.Kind,
-		arg.Fallback,
-		arg.EndedAtMs,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const failEndedStoreChecks = `-- name: FailEndedStoreChecks :execrows
 UPDATE store_checks
 SET state = 'failed',
@@ -8330,6 +8404,7 @@ const getAccessTokenByDigest = `-- name: GetAccessTokenByDigest :one
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
   t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.deleted_at_ms AS principal_deleted_at_ms, p.break_glass AS principal_break_glass,
+  CAST(p.kind <> 'person' AND EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = p.id) AS INTEGER) AS principal_external,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
   ), 0), COALESCE((
@@ -8366,6 +8441,7 @@ type GetAccessTokenByDigestRow struct {
 	PrincipalDisabledAtMs    sql.NullInt64
 	PrincipalDeletedAtMs     sql.NullInt64
 	PrincipalBreakGlass      bool
+	PrincipalExternal        int64
 	PrincipalActiveAtMs      int64
 	PolicyMaxLifetimeMs      int64
 	PolicyInactivityMs       int64
@@ -8379,6 +8455,7 @@ type GetAccessTokenByDigestRow struct {
 // The token, its owner and the token policy of the installation in one read,
 // so a policy change applies to the next lookup on every instance. The row of a
 // deleted owner comes back too: the adapter refuses it and names the token.
+// principal_external is 1 for an owner that is an external service principal.
 func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (GetAccessTokenByDigestRow, error) {
 	row := q.db.QueryRowContext(ctx, getAccessTokenByDigest, digest)
 	var i GetAccessTokenByDigestRow
@@ -8403,6 +8480,7 @@ func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (Ge
 		&i.PrincipalDisabledAtMs,
 		&i.PrincipalDeletedAtMs,
 		&i.PrincipalBreakGlass,
+		&i.PrincipalExternal,
 		&i.PrincipalActiveAtMs,
 		&i.PolicyMaxLifetimeMs,
 		&i.PolicyInactivityMs,
@@ -9281,6 +9359,22 @@ func (q *Queries) GetCheckpointByVersion(ctx context.Context, arg GetCheckpointB
 		&i.BlobMd5,
 	)
 	return i, err
+}
+
+const getClassified = `-- name: GetClassified :one
+SELECT CAST(EXISTS (
+  SELECT 1 FROM external_principals x WHERE x.principal_id = ?1
+    AND (x.classification_rule_id <> '' OR x.classified_at_ms <> 0 OR x.classified_by <> '')
+) AS INTEGER) AS classified
+`
+
+// Whether the principal has a classification. A row with one of its values
+// counts, so a damaged row is never read as no classification.
+func (q *Queries) GetClassified(ctx context.Context, principalID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getClassified, principalID)
+	var classified int64
+	err := row.Scan(&classified)
+	return classified, err
 }
 
 const getCollection = `-- name: GetCollection :one
@@ -11708,6 +11802,30 @@ func (q *Queries) GetLatestDurableHeartbeat(ctx context.Context) (DurableHeartbe
 	return i, err
 }
 
+const getLatestOtherCheckpointDigest = `-- name: GetLatestOtherCheckpointDigest :one
+SELECT c.digest
+FROM checkpoints AS c
+JOIN updates AS u ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE c.stack_id = ? AND c.update_id <> ?
+ORDER BY u.version DESC
+LIMIT 1
+`
+
+type GetLatestOtherCheckpointDigestParams struct {
+	StackID  string
+	UpdateID string
+}
+
+// The digest of the last saved checkpoint of a stack, without the row of the
+// update that writes now. A write that expects a current state reads it in its
+// own transaction.
+func (q *Queries) GetLatestOtherCheckpointDigest(ctx context.Context, arg GetLatestOtherCheckpointDigestParams) ([]byte, error) {
+	row := q.db.QueryRowContext(ctx, getLatestOtherCheckpointDigest, arg.StackID, arg.UpdateID)
+	var digest []byte
+	err := row.Scan(&digest)
+	return digest, err
+}
+
 const getLatestOutputCheckpoint = `-- name: GetLatestOutputCheckpoint :one
 SELECT st.id AS stack_id, u.version,
     EXISTS (SELECT 1 FROM updates AS active WHERE active.stack_id = st.id
@@ -11805,13 +11923,12 @@ SELECT c.id, c.base, c.no_state, c.strict_case, c.job_id, v.holder, v.origin_att
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 LEFT JOIN state_versions AS b ON b.id = c.base AND b.workspace_id = c.workspace_id AND b.status = 'finalized'
 WHERE c.id = ?1 AND v.id = ?2 AND c.job_id <> '' AND c.state = 'accepted'
-  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > ?3)
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER))
 `
 
 type GetLiveClaimOfStateVersionParams struct {
 	ClaimID   string
 	VersionID string
-	NowMs     int64
 }
 
 type GetLiveClaimOfStateVersionRow struct {
@@ -11831,12 +11948,12 @@ type GetLiveClaimOfStateVersionRow struct {
 // The ID of the claim when it is live for the state version: it is on the
 // workspace of the version, its job is the origin job of the version and is
 // not empty, it is accepted, and it has no lease or a lease that ends after
-// now_ms. Any other claim gives no row. client_serial is the serial that the
+// the time of the database. Any other claim gives no row. client_serial is the serial that the
 // client declared: the version is still pending. last_client_serial is -1
 // before the first upload of the claim, and base_serial is -1 when the base is
 // not a finalized version of the workspace.
 func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (GetLiveClaimOfStateVersionRow, error) {
-	row := q.db.QueryRowContext(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID, arg.NowMs)
+	row := q.db.QueryRowContext(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID)
 	var i GetLiveClaimOfStateVersionRow
 	err := row.Scan(
 		&i.ID,
@@ -12073,14 +12190,9 @@ func (q *Queries) GetLiveSourceSnapshot(ctx context.Context, arg GetLiveSourceSn
 const getLiveStrictClaimOfWorkspace = `-- name: GetLiveStrictClaimOfWorkspace :one
 SELECT id, job_id, strict_case, last_client_serial FROM workspace_claims
 WHERE workspace_id = ?1 AND strict_case <> '' AND state = 'accepted'
-  AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > ?2)
+  AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER))
 ORDER BY seq LIMIT 1
 `
-
-type GetLiveStrictClaimOfWorkspaceParams struct {
-	WorkspaceID string
-	NowMs       int64
-}
 
 type GetLiveStrictClaimOfWorkspaceRow struct {
 	ID               string
@@ -12092,8 +12204,8 @@ type GetLiveStrictClaimOfWorkspaceRow struct {
 // The first live claim of the workspace that takes turns. No row means that no
 // such claim holds the workspace. last_client_serial is -1 before the first
 // write of the job.
-func (q *Queries) GetLiveStrictClaimOfWorkspace(ctx context.Context, arg GetLiveStrictClaimOfWorkspaceParams) (GetLiveStrictClaimOfWorkspaceRow, error) {
-	row := q.db.QueryRowContext(ctx, getLiveStrictClaimOfWorkspace, arg.WorkspaceID, arg.NowMs)
+func (q *Queries) GetLiveStrictClaimOfWorkspace(ctx context.Context, workspaceID string) (GetLiveStrictClaimOfWorkspaceRow, error) {
+	row := q.db.QueryRowContext(ctx, getLiveStrictClaimOfWorkspace, workspaceID)
 	var i GetLiveStrictClaimOfWorkspaceRow
 	err := row.Scan(
 		&i.ID,
@@ -12234,6 +12346,34 @@ func (q *Queries) GetLocalUserResetByDigest(ctx context.Context, digest string) 
 	return i, err
 }
 
+const getMFAEnrollmentCode = `-- name: GetMFAEnrollmentCode :one
+SELECT id, person_id, created_by, reason, created_at_ms, expires_at_ms
+FROM mfa_enrollment_codes WHERE person_id = ?
+`
+
+type GetMFAEnrollmentCodeRow struct {
+	ID          string
+	PersonID    string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+func (q *Queries) GetMFAEnrollmentCode(ctx context.Context, personID string) (GetMFAEnrollmentCodeRow, error) {
+	row := q.db.QueryRowContext(ctx, getMFAEnrollmentCode, personID)
+	var i GetMFAEnrollmentCodeRow
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.CreatedBy,
+		&i.Reason,
+		&i.CreatedAtMs,
+		&i.ExpiresAtMs,
+	)
+	return i, err
+}
+
 const getMFAPendingSignIn = `-- name: GetMFAPendingSignIn :one
 SELECT digest, id, person_id, method, source_ip, user_agent, failures, enrolls_only, created_at_ms, first_at_ms, expires_at_ms FROM mfa_pending_sign_ins WHERE digest = ?
 `
@@ -12256,6 +12396,21 @@ func (q *Queries) GetMFAPendingSignIn(ctx context.Context, digest string) (MfaPe
 		&i.ExpiresAtMs,
 	)
 	return i, err
+}
+
+const getMaintenanceEntries = `-- name: GetMaintenanceEntries :one
+SELECT maintenance_entries
+FROM installation
+WHERE id = 1
+`
+
+// The count of the entries of maintenance mode. It is the number of the last
+// entry.
+func (q *Queries) GetMaintenanceEntries(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getMaintenanceEntries)
+	var maintenance_entries int64
+	err := row.Scan(&maintenance_entries)
+	return maintenance_entries, err
 }
 
 const getManualLock = `-- name: GetManualLock :one
@@ -12770,6 +12925,51 @@ func (q *Queries) GetOIDCProviderIssuer(ctx context.Context, providerID string) 
 	var issuer string
 	err := row.Scan(&issuer)
 	return issuer, err
+}
+
+const getOtherDirectoryProvider = `-- name: GetOtherDirectoryProvider :one
+SELECT provider_id FROM sign_in_providers
+WHERE directory_url = ?1 AND provider_id <> ?2
+ORDER BY provider_id LIMIT 1
+`
+
+type GetOtherDirectoryProviderParams struct {
+	DirectoryUrl string
+	ProviderID   string
+}
+
+// The other stored provider that has the directory URL.
+func (q *Queries) GetOtherDirectoryProvider(ctx context.Context, arg GetOtherDirectoryProviderParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getOtherDirectoryProvider, arg.DirectoryUrl, arg.ProviderID)
+	var provider_id string
+	err := row.Scan(&provider_id)
+	return provider_id, err
+}
+
+const getOtherDirectoryRecord = `-- name: GetOtherDirectoryRecord :one
+SELECT r.provider_id FROM oidc_providers r
+WHERE (r.issuer = ?1 OR substr(r.issuer, 1, length(?2)) = ?2)
+  AND r.provider_id <> ?3
+  AND NOT EXISTS (SELECT 1 FROM sign_in_providers s WHERE s.provider_id = r.provider_id)
+  AND EXISTS (SELECT 1 FROM principals p WHERE substr(p.subject, 1, length(r.provider_id || ':')) = r.provider_id || ':')
+ORDER BY r.provider_id LIMIT 1
+`
+
+type GetOtherDirectoryRecordParams struct {
+	Binding    string
+	Prefix     interface{}
+	ProviderID string
+}
+
+// Another provider ID that has a record of the directory, no stored provider and
+// at least one principal: a provider of the configuration. binding is the record
+// with no subject attribute, and prefix is the record up to that attribute. An ID
+// with no principal does not count, because no person can get two accounts.
+func (q *Queries) GetOtherDirectoryRecord(ctx context.Context, arg GetOtherDirectoryRecordParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getOtherDirectoryRecord, arg.Binding, arg.Prefix, arg.ProviderID)
+	var provider_id string
+	err := row.Scan(&provider_id)
+	return provider_id, err
 }
 
 const getOutputSharingRule = `-- name: GetOutputSharingRule :one
@@ -13860,6 +14060,18 @@ func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryRelease
 	return i, err
 }
 
+const getRegistrySweepCursor = `-- name: GetRegistrySweepCursor :one
+SELECT after_key FROM registry_sweep_cursor WHERE id = 1
+`
+
+// The place of the walk of the registry sweep. One row exists at most.
+func (q *Queries) GetRegistrySweepCursor(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, getRegistrySweepCursor)
+	var after_key string
+	err := row.Scan(&after_key)
+	return after_key, err
+}
+
 const getRemoteRun = `-- name: GetRemoteRun :one
 SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
 FROM remote_runs WHERE id = ?1
@@ -13944,22 +14156,42 @@ func (q *Queries) GetRestoreAuditEvents(ctx context.Context, id string) (GetRest
 }
 
 const getRestoreMaintenance = `-- name: GetRestoreMaintenance :one
-SELECT state, maintenance_entered
-FROM restores
-WHERE id = ?
+SELECT r.state, r.maintenance_entered,
+    CAST(r.maintenance_leaves = i.maintenance_leaves AS INTEGER) AS same_stay,
+    r.maintenance_entry, i.state AS installation_state,
+    i.maintenance_entries, i.maintenance_leaves
+FROM restores AS r
+CROSS JOIN installation AS i
+WHERE r.id = ? AND i.id = 1
 `
 
 type GetRestoreMaintenanceRow struct {
 	State              string
 	MaintenanceEntered int64
+	SameStay           int64
+	MaintenanceEntry   int64
+	InstallationState  string
+	MaintenanceEntries int64
+	MaintenanceLeaves  int64
 }
 
-// Reads the state of one restore and whether it holds the maintenance mode
-// that it entered.
+// Reads the state of one restore together with the installation, in one
+// snapshot. maintenance_entered is whether the restore entered maintenance
+// mode itself. same_stay is whether maintenance mode did not end since the
+// restore recorded its stay: it is false also when another stay started since.
+// A restore that recorded no stay holds -1, which matches no count.
 func (q *Queries) GetRestoreMaintenance(ctx context.Context, id string) (GetRestoreMaintenanceRow, error) {
 	row := q.db.QueryRowContext(ctx, getRestoreMaintenance, id)
 	var i GetRestoreMaintenanceRow
-	err := row.Scan(&i.State, &i.MaintenanceEntered)
+	err := row.Scan(
+		&i.State,
+		&i.MaintenanceEntered,
+		&i.SameStay,
+		&i.MaintenanceEntry,
+		&i.InstallationState,
+		&i.MaintenanceEntries,
+		&i.MaintenanceLeaves,
+	)
 	return i, err
 }
 
@@ -15073,7 +15305,7 @@ SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
     username_claim, email_claim, cas_server_url, cas_subject_attribute,
     header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
-    header_client_id, header_trusted_proxies
+    header_client_id, header_trusted_proxies, directory_url, directory_settings
 FROM sign_in_providers
 WHERE provider_id = ?
 `
@@ -15110,21 +15342,32 @@ func (q *Queries) GetSignInProvider(ctx context.Context, providerID string) (Sig
 		&i.HeaderSignerArn,
 		&i.HeaderClientID,
 		&i.HeaderTrustedProxies,
+		&i.DirectoryUrl,
+		&i.DirectorySettings,
 	)
 	return i, err
 }
 
-const getSignInProviderEnabled = `-- name: GetSignInProviderEnabled :one
-SELECT enabled FROM sign_in_providers WHERE provider_id = ?
+const getSignInProviderState = `-- name: GetSignInProviderState :one
+SELECT p.enabled, p.version, COALESCE(r.issuer, '') AS binding
+FROM sign_in_providers p LEFT JOIN oidc_providers r ON r.provider_id = p.provider_id
+WHERE p.provider_id = ?
 `
 
-// Reads whether a stored provider is enabled, in the transaction that
-// inserts a session of it. SQLite has one writer, so no lock is needed.
-func (q *Queries) GetSignInProviderEnabled(ctx context.Context, providerID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getSignInProviderEnabled, providerID)
-	var enabled int64
-	err := row.Scan(&enabled)
-	return enabled, err
+type GetSignInProviderStateRow struct {
+	Enabled int64
+	Version int64
+	Binding string
+}
+
+// Reads the state of a stored provider and its record, in the transaction that
+// inserts a session of it. SQLite has one writer, so no lock is needed. The
+// record is empty when it is lost.
+func (q *Queries) GetSignInProviderState(ctx context.Context, providerID string) (GetSignInProviderStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getSignInProviderState, providerID)
+	var i GetSignInProviderStateRow
+	err := row.Scan(&i.Enabled, &i.Version, &i.Binding)
+	return i, err
 }
 
 const getSourceSnapshot = `-- name: GetSourceSnapshot :one
@@ -15610,6 +15853,74 @@ func (q *Queries) GetTempAdminBySubject(ctx context.Context, subject string) ([]
 	return items, nil
 }
 
+const getTokenOwner = `-- name: GetTokenOwner :one
+SELECT p.kind,
+  CAST(p.kind <> 'person' AND EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = p.id) AS INTEGER) AS external
+FROM principals p WHERE p.id = ?1 AND p.deleted_at_ms IS NULL
+`
+
+type GetTokenOwnerRow struct {
+	Kind     string
+	External int64
+}
+
+// Reads what decides the access tokens of a live principal: its kind, and
+// whether it is the account of an external service principal.
+func (q *Queries) GetTokenOwner(ctx context.Context, id string) (GetTokenOwnerRow, error) {
+	row := q.db.QueryRowContext(ctx, getTokenOwner, id)
+	var i GetTokenOwnerRow
+	err := row.Scan(&i.Kind, &i.External)
+	return i, err
+}
+
+const getTombstoneOfUnit = `-- name: GetTombstoneOfUnit :one
+SELECT t.id, n.name AS namespace, t.tool, t.unit_id, t.actor_subject, t.actor_token_id, t.actor_job_id,
+       t.audit_hash, t.item_key_ids, t.prefixes, t.purged_at_ms
+FROM tombstones AS t
+JOIN namespaces AS n ON n.id = t.namespace_id
+WHERE n.name = ?1 AND t.owner_kind = 'unit' AND t.tool = ?2 AND t.unit_id = ?3
+`
+
+type GetTombstoneOfUnitParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+type GetTombstoneOfUnitRow struct {
+	ID           string
+	Namespace    string
+	Tool         string
+	UnitID       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	AuditHash    string
+	ItemKeyIds   string
+	Prefixes     string
+	PurgedAtMs   int64
+}
+
+// The record keeps the ID of its namespace, so the name is the current one.
+func (q *Queries) GetTombstoneOfUnit(ctx context.Context, arg GetTombstoneOfUnitParams) (GetTombstoneOfUnitRow, error) {
+	row := q.db.QueryRowContext(ctx, getTombstoneOfUnit, arg.Namespace, arg.Tool, arg.UnitID)
+	var i GetTombstoneOfUnitRow
+	err := row.Scan(
+		&i.ID,
+		&i.Namespace,
+		&i.Tool,
+		&i.UnitID,
+		&i.ActorSubject,
+		&i.ActorTokenID,
+		&i.ActorJobID,
+		&i.AuditHash,
+		&i.ItemKeyIds,
+		&i.Prefixes,
+		&i.PurgedAtMs,
+	)
+	return i, err
+}
+
 const getTrigger = `-- name: GetTrigger :one
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
     t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
@@ -15910,7 +16221,8 @@ func (q *Queries) GetUnitOutputSeq(ctx context.Context, arg GetUnitOutputSeqPara
 }
 
 const getUnitSettings = `-- name: GetUnitSettings :one
-SELECT s.unit_id, n.name AS namespace, s.version, s.body, s.updated_at_ms
+SELECT s.unit_id, n.name AS namespace, s.version, s.body, s.updated_at_ms, s.approved_connection,
+    s.approved_repository
 FROM unit_settings AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = ?1 AND s.unit_id = ?2
@@ -15922,11 +16234,13 @@ type GetUnitSettingsParams struct {
 }
 
 type GetUnitSettingsRow struct {
-	UnitID      string
-	Namespace   string
-	Version     int64
-	Body        string
-	UpdatedAtMs int64
+	UnitID             string
+	Namespace          string
+	Version            int64
+	Body               string
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
 }
 
 // The namespace is part of the key: a row of the same unit ID in another
@@ -15940,6 +16254,8 @@ func (q *Queries) GetUnitSettings(ctx context.Context, arg GetUnitSettingsParams
 		&i.Version,
 		&i.Body,
 		&i.UpdatedAtMs,
+		&i.ApprovedConnection,
+		&i.ApprovedRepository,
 	)
 	return i, err
 }
@@ -16464,17 +16780,25 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 	return i, err
 }
 
-const getWorkspaceCurrentVersionID = `-- name: GetWorkspaceCurrentVersionID :one
-SELECT current_state_version_id FROM workspaces WHERE id = ?
+const getWorkspaceCurrentVersionBit = `-- name: GetWorkspaceCurrentVersionBit :one
+SELECT w.current_state_version_id, sv.client_encrypted
+FROM workspaces AS w LEFT JOIN state_versions AS sv ON sv.id = w.current_state_version_id AND sv.workspace_id = w.id
+WHERE w.id = ?
 `
 
-// The ID of the current state version of a workspace, or empty for none. The
-// claim transaction reads it under the claim lock.
-func (q *Queries) GetWorkspaceCurrentVersionID(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRowContext(ctx, getWorkspaceCurrentVersionID, id)
-	var current_state_version_id string
-	err := row.Scan(&current_state_version_id)
-	return current_state_version_id, err
+type GetWorkspaceCurrentVersionBitRow struct {
+	CurrentStateVersionID string
+	ClientEncrypted       sql.NullInt64
+}
+
+// The ID of the current state version of a workspace, or empty for none, and the
+// client-encryption bit of that version. The claim transaction reads it under the
+// claim lock.
+func (q *Queries) GetWorkspaceCurrentVersionBit(ctx context.Context, id string) (GetWorkspaceCurrentVersionBitRow, error) {
+	row := q.db.QueryRowContext(ctx, getWorkspaceCurrentVersionBit, id)
+	var i GetWorkspaceCurrentVersionBitRow
+	err := row.Scan(&i.CurrentStateVersionID, &i.ClientEncrypted)
+	return i, err
 }
 
 const getWorkspaceStateVersion = `-- name: GetWorkspaceStateVersion :one
@@ -17886,12 +18210,13 @@ func (q *Queries) InsertForgeLinkRequest(ctx context.Context, arg InsertForgeLin
 	return err
 }
 
-const insertGateBreakGlassPass = `-- name: InsertGateBreakGlassPass :exec
+const insertGateBreakGlassPass = `-- name: InsertGateBreakGlassPass :execrows
 INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
                                      issued_at_ms, expires_at_ms, final_gates, unanswered_gates)
 VALUES (?1, ?2, ?3, ?4, ?5,
         ?6, ?7, ?8, ?9,
         ?10, ?11)
+ON CONFLICT (namespace_id, record_id) DO NOTHING
 `
 
 type InsertGateBreakGlassPassParams struct {
@@ -17908,9 +18233,11 @@ type InsertGateBreakGlassPassParams struct {
 	UnansweredGates int64
 }
 
-// The issue of a break-glass pass. A pass ends 15 minutes after its issue.
-func (q *Queries) InsertGateBreakGlassPass(ctx context.Context, arg InsertGateBreakGlassPassParams) error {
-	_, err := q.db.ExecContext(ctx, insertGateBreakGlassPass,
+// The issue of a break-glass pass. A pass ends 15 minutes after its issue. The
+// insert stores no row when a pass of the namespace names the same record. The
+// unique index decides it, so two inserts at once give one pass.
+func (q *Queries) InsertGateBreakGlassPass(ctx context.Context, arg InsertGateBreakGlassPassParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertGateBreakGlassPass,
 		arg.ID,
 		arg.NamespaceID,
 		arg.Holder,
@@ -17923,7 +18250,10 @@ func (q *Queries) InsertGateBreakGlassPass(ctx context.Context, arg InsertGateBr
 		arg.FinalGates,
 		arg.UnansweredGates,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const insertGateObject = `-- name: InsertGateObject :exec
@@ -19563,7 +19893,7 @@ type InsertProfileRetractionParams struct {
 	NamespaceID   string
 	ProfileID     string
 	Number        int64
-	Replacement   int64
+	Replacement   sql.NullInt64
 	Reason        string
 	RetractedBy   string
 	RetractedAtMs int64
@@ -20631,6 +20961,78 @@ func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) (int
 	return result.RowsAffected()
 }
 
+const insertTombstone = `-- name: InsertTombstone :execrows
+INSERT INTO tombstones (
+    id, namespace_id, namespace_name, owner_kind, tool, unit_id, actor_subject, actor_token_id, actor_job_id, audit_hash,
+    item_key_ids, prefixes, purged_at_ms
+)
+SELECT ?1, n.id, n.name, 'unit', ?2, ?3, ?4,
+       ?5, ?6, ?7, ?8,
+       ?9, ?10
+FROM namespaces AS n
+WHERE n.name = ?11
+ON CONFLICT DO NOTHING
+`
+
+type InsertTombstoneParams struct {
+	ID           string
+	Tool         string
+	UnitID       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	AuditHash    string
+	ItemKeyIds   string
+	Prefixes     string
+	PurgedAtMs   int64
+	Namespace    string
+}
+
+// The caller checks the fence in the same transaction. A second record of the
+// same unit is not written: the caller reads the stored record.
+func (q *Queries) InsertTombstone(ctx context.Context, arg InsertTombstoneParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertTombstone,
+		arg.ID,
+		arg.Tool,
+		arg.UnitID,
+		arg.ActorSubject,
+		arg.ActorTokenID,
+		arg.ActorJobID,
+		arg.AuditHash,
+		arg.ItemKeyIds,
+		arg.Prefixes,
+		arg.PurgedAtMs,
+		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const insertTombstoneTarget = `-- name: InsertTombstoneTarget :exec
+INSERT INTO tombstone_targets (tombstone_id, ordinal, kind, ref, state, done_at_ms, attempts, last_try_at_ms, last_error)
+VALUES (?1, ?2, ?3, ?4, 'pending', 0, 0, 0, '')
+`
+
+type InsertTombstoneTargetParams struct {
+	TombstoneID string
+	Ordinal     int64
+	Kind        string
+	Ref         string
+}
+
+// The caller checks the fence in the same transaction.
+func (q *Queries) InsertTombstoneTarget(ctx context.Context, arg InsertTombstoneTargetParams) error {
+	_, err := q.db.ExecContext(ctx, insertTombstoneTarget,
+		arg.TombstoneID,
+		arg.Ordinal,
+		arg.Kind,
+		arg.Ref,
+	)
+	return err
+}
+
 const insertTrustBundle = `-- name: InsertTrustBundle :exec
 INSERT INTO trust_bundles (id, namespace, active_version, revision, created_at_ms)
 VALUES (?1, ?2, ?3, ?4, ?5)
@@ -20771,19 +21173,21 @@ func (q *Queries) InsertUnitDefaults(ctx context.Context, arg InsertUnitDefaults
 }
 
 const insertUnitSettings = `-- name: InsertUnitSettings :execrows
-INSERT INTO unit_settings (unit_id, namespace_id, version, body, updated_at_ms)
+INSERT INTO unit_settings (unit_id, namespace_id, version, body, updated_at_ms, approved_connection, approved_repository)
 VALUES (
     ?1, (SELECT n.id FROM namespaces AS n WHERE n.name = ?2), 1,
-    ?3, ?4
+    ?3, ?4, ?5, ?6
 )
 ON CONFLICT (unit_id) DO NOTHING
 `
 
 type InsertUnitSettingsParams struct {
-	UnitID      string
-	Namespace   string
-	Body        string
-	UpdatedAtMs int64
+	UnitID             string
+	Namespace          string
+	Body               string
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
 }
 
 // The caller checks the fence in the same transaction. A row that exists for
@@ -20794,6 +21198,8 @@ func (q *Queries) InsertUnitSettings(ctx context.Context, arg InsertUnitSettings
 		arg.Namespace,
 		arg.Body,
 		arg.UpdatedAtMs,
+		arg.ApprovedConnection,
+		arg.ApprovedRepository,
 	)
 	if err != nil {
 		return 0, err
@@ -21225,6 +21631,30 @@ func (q *Queries) JobTerminalInUnit(ctx context.Context, arg JobTerminalInUnitPa
 	return exists, err
 }
 
+const joinUncheckedRestore = `-- name: JoinUncheckedRestore :execrows
+UPDATE restores
+SET maintenance_entry = maintenance_entry + 1
+WHERE id = ? AND maintenance_entry = ? AND maintenance_leaves = ?
+    AND data_unchecked = 1 AND maintenance_entered = 1 AND state = 'failed'
+`
+
+type JoinUncheckedRestoreParams struct {
+	ID                string
+	MaintenanceEntry  int64
+	MaintenanceLeaves int64
+}
+
+// An unchecked restore may pass its stay to the next restore only when
+// nobody else entered it. Count the new restore's join on the keeper too,
+// so a failure before the swap still lets a later restore take over.
+func (q *Queries) JoinUncheckedRestore(ctx context.Context, arg JoinUncheckedRestoreParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, joinUncheckedRestore, arg.ID, arg.MaintenanceEntry, arg.MaintenanceLeaves)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const journalBatchRefs = `-- name: JournalBatchRefs :many
 SELECT blob_key, sha256, size FROM update_journal
 WHERE stack_id = ? AND update_id = ?
@@ -21536,6 +21966,37 @@ func (q *Queries) LastDurableStepAt(ctx context.Context, operationID string) (in
 	var done_at_ms int64
 	err := row.Scan(&done_at_ms)
 	return done_at_ms, err
+}
+
+const lastGoodBackup = `-- name: LastGoodBackup :one
+SELECT CAST(COALESCE(MAX(b.ended_at_ms), 0) AS INTEGER) AS ended_at_ms
+FROM backups AS b
+WHERE b.state = 'succeeded'
+  AND NOT EXISTS (SELECT 1 FROM restores AS r WHERE r.pre_backup_id = b.id)
+  AND NOT EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.start_key = ?1 || b.id
+        AND o.kind = ?2
+        AND CASE WHEN json_valid(CAST(o.input AS TEXT))
+            THEN json_extract(CAST(o.input AS TEXT), '$.id') = b.id
+             AND json_extract(CAST(o.input AS TEXT), '$.restore') GLOB 'rst-????????????????????'
+             AND substr(json_extract(CAST(o.input AS TEXT), '$.restore'), 5) NOT GLOB '*[^a-z2-7]*'
+            ELSE 0 END)
+`
+
+type LastGoodBackupParams struct {
+	Prefix string
+	Kind   string
+}
+
+// The newest end time of a succeeded backup that no restore started, 0 when
+// none exists. A restore that stops before applying never links its row to
+// the backup. The operation already names the restore at the start.
+func (q *Queries) LastGoodBackup(ctx context.Context, arg LastGoodBackupParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, lastGoodBackup, arg.Prefix, arg.Kind)
+	var ended_at_ms int64
+	err := row.Scan(&ended_at_ms)
+	return ended_at_ms, err
 }
 
 const lastSelfServiceBlueprintVersion = `-- name: LastSelfServiceBlueprintVersion :one
@@ -22381,6 +22842,37 @@ func (q *Queries) ListAwaitingJobsOfUnit(ctx context.Context, arg ListAwaitingJo
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBackupTargets = `-- name: ListBackupTargets :many
+SELECT DISTINCT target
+FROM backups
+WHERE target <> ''
+ORDER BY target
+`
+
+// Each backup target that a backup of this installation names, one time.
+func (q *Queries) ListBackupTargets(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listBackupTargets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var target string
+		if err := rows.Scan(&target); err != nil {
+			return nil, err
+		}
+		items = append(items, target)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -23494,6 +23986,48 @@ func (q *Queries) ListEnabledFollowTriggers(ctx context.Context, namespace strin
 	return items, nil
 }
 
+const listEndedBackups = `-- name: ListEndedBackups :many
+SELECT b.id
+FROM backups AS b
+WHERE b.state = 'running'
+  AND EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.start_key = ?1 || b.id
+        AND o.kind = ?2
+        AND o.state IN ('failed', 'canceled'))
+ORDER BY b.id
+`
+
+type ListEndedBackupsParams struct {
+	Prefix string
+	Kind   string
+}
+
+// The IDs of the running backups whose operation ended failed or canceled
+// without a finish write.
+func (q *Queries) ListEndedBackups(ctx context.Context, arg ListEndedBackupsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listEndedBackups, arg.Prefix, arg.Kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEvents = `-- name: ListEvents :many
 SELECT sequence, timestamp_ms, payload
 FROM update_events
@@ -23918,6 +24452,57 @@ func (q *Queries) ListExpiredJobUnstoredStates(ctx context.Context, arg ListExpi
 			&i.StoredBy,
 			&i.Namespace,
 			&i.FailoverVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredMFAEnrollmentCodes = `-- name: ListExpiredMFAEnrollmentCodes :many
+SELECT id, person_id, created_by, reason, created_at_ms, expires_at_ms
+FROM mfa_enrollment_codes WHERE expires_at_ms <= ?1
+ORDER BY expires_at_ms, id LIMIT ?2
+`
+
+type ListExpiredMFAEnrollmentCodesParams struct {
+	AtMs  int64
+	Batch int64
+}
+
+type ListExpiredMFAEnrollmentCodesRow struct {
+	ID          string
+	PersonID    string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+// The codes that expired, the oldest first, for one batch of the prune.
+func (q *Queries) ListExpiredMFAEnrollmentCodes(ctx context.Context, arg ListExpiredMFAEnrollmentCodesParams) ([]ListExpiredMFAEnrollmentCodesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredMFAEnrollmentCodes, arg.AtMs, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredMFAEnrollmentCodesRow
+	for rows.Next() {
+		var i ListExpiredMFAEnrollmentCodesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PersonID,
+			&i.CreatedBy,
+			&i.Reason,
+			&i.CreatedAtMs,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -26541,24 +27126,9 @@ func (q *Queries) ListJournalSequences(ctx context.Context, arg ListJournalSeque
 const listLastSiteAdministratorExpiries = `-- name: ListLastSiteAdministratorExpiries :many
 WITH admins AS (
   SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms, g.condition IS NOT NULL AS conditional,
-    (
-      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
-        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
-      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
-        AND CAST(?3 AS TEXT) = ''
-        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
-        AND CASE WHEN CAST(?4 AS TEXT) <> '' THEN CAST(?4 AS TEXT) <> 'false'
-          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(?5 AS TEXT) AND st.key = CAST(?6 AS TEXT) AND st.value = 'false') END)
-      OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
-        AND instr(p.subject, ':') > 1
-        AND (instr(CAST(?3 AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
-          OR EXISTS (
-            SELECT 1 FROM sign_in_providers sp
-            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
-          )))
-    ) AS can_sign_in
+    instr(CAST(?3 AS TEXT), char(10) || p.id || char(10)) > 0 AS can_sign_in
   FROM principals p
-  JOIN grants g ON g.role = ?7 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+  JOIN grants g ON g.role = ?4 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
     AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
       OR (g.subject_kind = 'group' AND EXISTS (
         SELECT 1 FROM group_members m
@@ -26588,13 +27158,10 @@ ORDER BY t.expires_at_ms, t.principal_id
 `
 
 type ListLastSiteAdministratorExpiriesParams struct {
-	NowMs               int64
-	UntilMs             int64
-	ConfiguredProviders string
-	StaticPassword      string
-	ServerScope         string
-	PasswordSetting     string
-	Role                string
+	NowMs     int64
+	UntilMs   int64
+	CanSignIn string
+	Role      string
 }
 
 // The records of temporary administrators that end after now and at or before
@@ -26603,19 +27170,16 @@ type ListLastSiteAdministratorExpiriesParams struct {
 // rule for who is a site administrator. A person does not count after the
 // expiry of the record when the own temporary record of the person ended or ends
 // by then, when the grant of the person ends by then or has a condition, or when
-// the person cannot sign in. can_sign_in is the sign-in part of lasting in
-// CountSiteAdministrators: change both together. A temporary administrator needs
-// no sign-in, because the host command gives it a token. The query does not read
-// the token: a temporary administrator with a revoked token still counts, and its
-// own expiry gives a warning later.
+// the person cannot sign in. @can_sign_in holds the IDs that
+// ListSiteAdministratorsWithSignIn answers, each between two line feeds. A
+// temporary administrator needs no sign-in, because the host command gives it a
+// token. The query does not read the token: a temporary administrator with a
+// revoked token still counts, and its own expiry gives a warning later.
 func (q *Queries) ListLastSiteAdministratorExpiries(ctx context.Context, arg ListLastSiteAdministratorExpiriesParams) ([]TempAdmin, error) {
 	rows, err := q.db.QueryContext(ctx, listLastSiteAdministratorExpiries,
 		arg.NowMs,
 		arg.UntilMs,
-		arg.ConfiguredProviders,
-		arg.StaticPassword,
-		arg.ServerScope,
-		arg.PasswordSetting,
+		arg.CanSignIn,
 		arg.Role,
 	)
 	if err != nil {
@@ -27754,6 +28318,54 @@ func (q *Queries) ListOpenJobs(ctx context.Context, arg ListOpenJobsParams) ([]L
 	return items, nil
 }
 
+const listOpenJobsWithText = `-- name: ListOpenJobsWithText :many
+SELECT j.id, CAST(length(CAST(j.body AS BLOB)) AS INTEGER) AS body_bytes
+FROM jobs AS j
+WHERE j.namespace_id = ?1
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+  AND (instr(j.body, CAST(?2 AS TEXT)) > 0
+    OR j.body GLOB '*\u002[dD]*' OR j.body GLOB '*\u003[0-9]*' OR j.body GLOB '*\u00[67][0-9a-fA-F]*')
+ORDER BY j.seq
+`
+
+type ListOpenJobsWithTextParams struct {
+	NamespaceID string
+	Text        string
+}
+
+type ListOpenJobsWithTextRow struct {
+	ID        string
+	BodyBytes int64
+}
+
+// The jobs of a namespace that are not terminal and whose body holds the text,
+// oldest first, with the size of each body. The caller decodes each body: the
+// text can stand in any field. JSON can also write a letter, a digit or a hyphen
+// as an escape, and a body with such an escape is in the answer too. One read
+// finds all of them, so the search reads each body one time.
+func (q *Queries) ListOpenJobsWithText(ctx context.Context, arg ListOpenJobsWithTextParams) ([]ListOpenJobsWithTextRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenJobsWithText, arg.NamespaceID, arg.Text)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenJobsWithTextRow
+	for rows.Next() {
+		var i ListOpenJobsWithTextRow
+		if err := rows.Scan(&i.ID, &i.BodyBytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenUnitHolds = `-- name: ListOpenUnitHolds :many
 SELECT i.unit_id, i.namespace, i.tool, i.name, h.opened_at_ms, h.open_code
 FROM change_holds AS h
@@ -28261,6 +28873,50 @@ func (q *Queries) ListPlacementRulesOfCollection(ctx context.Context, arg ListPl
 	return items, nil
 }
 
+const listPluginNamespaces = `-- name: ListPluginNamespaces :many
+SELECT n.name
+FROM namespaces AS n
+WHERE n.name > ?1
+  AND EXISTS (
+    SELECT 1 FROM registry_releases AS r
+    WHERE r.namespace_id = n.id AND r.kind = 'plugin' AND r.name = ?2 AND r.system = ''
+  )
+ORDER BY n.name
+LIMIT ?3
+`
+
+type ListPluginNamespacesParams struct {
+	AfterNamespace string
+	Plugin         string
+	Lim            int64
+}
+
+// One page of the names of the namespaces that hold a release of the plugin
+// name, after the namespace after_namespace. Each namespace costs one probe of
+// the primary key of registry_releases.
+func (q *Queries) ListPluginNamespaces(ctx context.Context, arg ListPluginNamespacesParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listPluginNamespaces, arg.AfterNamespace, arg.Plugin, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPreviewExemptions = `-- name: ListPreviewExemptions :many
 SELECT id, namespace_id, unit_id, rule_id, revision, class_id, principal_id, creator_id, reason, created_at_ms, expiry, end_ms, revoked_at_ms FROM preview_exemptions
 WHERE revoked_at_ms = 0 AND namespace_id = ?1 AND unit_id = ?2
@@ -28538,34 +29194,45 @@ func (q *Queries) ListProfileAttachments(ctx context.Context, arg ListProfileAtt
 }
 
 const listProfileAttachmentsForUnit = `-- name: ListProfileAttachmentsForUnit :many
-SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a.position, a.authority_id, a.created_by,
-    a.created_at_ms, a.version,
+SELECT CAST((a.id IS NOT NULL) AS INTEGER) AS attached,
+    CAST(COALESCE(a.id, '') AS TEXT) AS id,
+    CAST(COALESCE(a.profile_id, '') AS TEXT) AS profile_id,
+    CAST(COALESCE(a.object_kind, '') AS TEXT) AS object_kind,
+    CAST(COALESCE(a.object_id, '') AS TEXT) AS object_id,
+    CAST(COALESCE(a.tag, '') AS TEXT) AS tag,
+    CAST(COALESCE(a.position, 0) AS INTEGER) AS position,
+    CAST(COALESCE(a.authority_id, '') AS TEXT) AS authority_id,
+    CAST(COALESCE(a.created_by, '') AS TEXT) AS created_by,
+    CAST(COALESCE(a.created_at_ms, 0) AS INTEGER) AS created_at_ms,
+    CAST(COALESCE(a.version, 0) AS INTEGER) AS version,
     CAST(COALESCE(u.tool, d.tool, '') AS TEXT) AS unit_tool,
     CAST(COALESCE(u.name, d.name, '') AS TEXT) AS unit_name,
     CAST(COALESCE(c.name, '') AS TEXT) AS collection_name
-FROM profile_attachments AS a
-JOIN namespaces AS n ON n.id = a.namespace_id
-LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
-LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
-LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
-WHERE a.namespace_id = ?1
+FROM inventory AS target
+JOIN namespaces AS n ON n.name = target.namespace
+LEFT JOIN profile_attachments AS a ON a.namespace_id = n.id
     AND (a.object_kind = 'namespace'
-        OR (a.object_kind = 'unit' AND a.object_id = ?2)
+        OR (a.object_kind = 'unit' AND a.object_id = target.unit_id)
         OR (a.object_kind = 'collection' AND a.object_id = (
             SELECT mc.id
             FROM collection_members AS m
             JOIN collections AS mc ON mc.namespace = m.namespace AND mc.name_key = m.collection_key
-            WHERE m.unit_id = ?2 AND m.namespace = n.name
+            WHERE m.unit_id = target.unit_id AND m.namespace = n.name
         )))
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE target.namespace = ?1 AND target.unit_id = ?2
 ORDER BY CASE a.object_kind WHEN 'namespace' THEN 1 WHEN 'collection' THEN 2 ELSE 3 END, a.position
 `
 
 type ListProfileAttachmentsForUnitParams struct {
-	NamespaceID string
-	UnitID      string
+	Namespace string
+	UnitID    string
 }
 
 type ListProfileAttachmentsForUnitRow struct {
+	Attached       int64
 	ID             string
 	ProfileID      string
 	ObjectKind     string
@@ -28581,13 +29248,16 @@ type ListProfileAttachmentsForUnitRow struct {
 	CollectionName string
 }
 
-// The attachments that cover a unit, in merge order: the namespace, the
-// collection that holds the unit now, the unit, each by position.
+// The attachments that cover a live unit, in merge order: the namespace, the
+// collection that holds the unit now, the unit, each by position. One statement
+// reads all, because each start of a job makes this read. A unit with no
+// attachment gives one row with attached = false. No row means that the
+// namespace holds no such unit.
 // Defense in depth: the ID of a collection is unique in the database, so the
 // join on c.id finds one row. The namespace in that join stays so that a schema
 // without the constraint gives no name of another namespace.
 func (q *Queries) ListProfileAttachmentsForUnit(ctx context.Context, arg ListProfileAttachmentsForUnitParams) ([]ListProfileAttachmentsForUnitRow, error) {
-	rows, err := q.db.QueryContext(ctx, listProfileAttachmentsForUnit, arg.NamespaceID, arg.UnitID)
+	rows, err := q.db.QueryContext(ctx, listProfileAttachmentsForUnit, arg.Namespace, arg.UnitID)
 	if err != nil {
 		return nil, err
 	}
@@ -28596,6 +29266,7 @@ func (q *Queries) ListProfileAttachmentsForUnit(ctx context.Context, arg ListPro
 	for rows.Next() {
 		var i ListProfileAttachmentsForUnitRow
 		if err := rows.Scan(
+			&i.Attached,
 			&i.ID,
 			&i.ProfileID,
 			&i.ObjectKind,
@@ -30623,7 +31294,7 @@ SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
     username_claim, email_claim, cas_server_url, cas_subject_attribute,
     header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
-    header_client_id, header_trusted_proxies
+    header_client_id, header_trusted_proxies, directory_url, directory_settings
 FROM sign_in_providers
 ORDER BY provider_id
 `
@@ -30666,10 +31337,79 @@ func (q *Queries) ListSignInProviders(ctx context.Context) ([]SignInProvider, er
 			&i.HeaderSignerArn,
 			&i.HeaderClientID,
 			&i.HeaderTrustedProxies,
+			&i.DirectoryUrl,
+			&i.DirectorySettings,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSiteAdministratorsWithSignIn = `-- name: ListSiteAdministratorsWithSignIn :many
+SELECT p.id
+FROM principals p
+WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.role = CAST(?1 AS TEXT) AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+      AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+        OR (g.subject_kind = 'group' AND EXISTS (
+          SELECT 1 FROM group_members m
+          JOIN principal_groups pg ON pg.id = m.group_id
+          WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+            AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL))))
+  AND (
+    (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+      AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
+    OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
+      AND CAST(?2 AS INTEGER) = 1)
+    OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+      AND instr(p.subject, ':') > 1
+      AND instr(CAST(?3 AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0)
+  )
+ORDER BY p.id
+`
+
+type ListSiteAdministratorsWithSignInParams struct {
+	Role           string
+	PasswordSignIn int64
+	Providers      string
+}
+
+// The one rule for which holder of the role @role can sign in. The count of
+// CountSiteAdministrators and the warning of ListLastSiteAdministratorExpiries
+// take the answer of this query, so they cannot differ:
+//   - a break-glass account needs a passkey that is not suspended;
+//   - another local user needs such a passkey, or a password while
+//     @password_sign_in is true. The demo user never counts;
+//   - each other person needs an identity provider with the ID in front of the
+//     colon of the subject in @providers.
+//
+// @providers holds the IDs of the providers that can sign a person in, each
+// between two line feeds. SQL cannot tell a damaged provider from a sound one, so
+// the caller gives both values from the providers that it read in the same
+// transaction.
+func (q *Queries) ListSiteAdministratorsWithSignIn(ctx context.Context, arg ListSiteAdministratorsWithSignInParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listSiteAdministratorsWithSignIn, arg.Role, arg.PasswordSignIn, arg.Providers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -31575,6 +32315,54 @@ func (q *Queries) ListTempAdminsAwaitingReview(ctx context.Context) ([]TempAdmin
 			&i.Reason,
 			&i.EndedAtMs,
 			&i.ReviewOpenedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTombstoneTargets = `-- name: ListTombstoneTargets :many
+SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.last_error
+FROM tombstone_targets AS t
+WHERE t.tombstone_id = ?1
+ORDER BY t.ordinal
+`
+
+type ListTombstoneTargetsRow struct {
+	Ordinal     int64
+	Ref         string
+	State       string
+	DoneAtMs    int64
+	Attempts    int64
+	LastTryAtMs int64
+	LastError   string
+}
+
+func (q *Queries) ListTombstoneTargets(ctx context.Context, tombstoneID string) ([]ListTombstoneTargetsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTombstoneTargets, tombstoneID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTombstoneTargetsRow
+	for rows.Next() {
+		var i ListTombstoneTargetsRow
+		if err := rows.Scan(
+			&i.Ordinal,
+			&i.Ref,
+			&i.State,
+			&i.DoneAtMs,
+			&i.Attempts,
+			&i.LastTryAtMs,
+			&i.LastError,
 		); err != nil {
 			return nil, err
 		}
@@ -32941,6 +33729,24 @@ func (q *Queries) LockDueFollowsDelivery(ctx context.Context, arg LockDueFollows
 		&i.NotifiedAtMs,
 	)
 	return i, err
+}
+
+const lockInstallationState = `-- name: LockInstallationState :one
+UPDATE installation
+SET state = state
+WHERE id = 1
+RETURNING state
+`
+
+// The installation state, with the row locked for the rest of the transaction,
+// so a leave of maintenance mode waits for the end of the swap or restore end
+// that checked the state. SQLite takes the write lock of the database with a
+// no-op update of the row.
+func (q *Queries) LockInstallationState(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, lockInstallationState)
+	var state string
+	err := row.Scan(&state)
+	return state, err
 }
 
 const lockOIDCProviderIssuer = `-- name: LockOIDCProviderIssuer :one
@@ -34999,6 +35805,29 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 	return items, nil
 }
 
+const rebindSignInProvider = `-- name: RebindSignInProvider :execrows
+UPDATE sign_in_providers
+SET directory_url = ?1, updated_at_ms = CAST(?2 AS INTEGER), version = version + 1
+WHERE provider_id = ?3 AND mode = 'ldap'
+`
+
+type RebindSignInProviderParams struct {
+	DirectoryUrl string
+	UpdatedAtMs  int64
+	ProviderID   string
+}
+
+// Gives the stored LDAP provider the directory URL of a rebind. A provider of
+// another mode does not change. The new version refuses each change that read the
+// old URL.
+func (q *Queries) RebindSignInProvider(ctx context.Context, arg RebindSignInProviderParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rebindSignInProvider, arg.DirectoryUrl, arg.UpdatedAtMs, arg.ProviderID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const recordAcceptedChangeResult = `-- name: RecordAcceptedChangeResult :exec
 UPDATE change_holds SET accepted_outcome = ?1
 WHERE unit_id = ?2 AND cause = ?3 AND job_id = ?4 AND phase = ?5
@@ -35455,6 +36284,42 @@ func (q *Queries) RenameStack(ctx context.Context, arg RenameStackParams) (int64
 		arg.Namespace,
 		arg.Project,
 		arg.Name_2,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const renewSession = `-- name: RenewSession :execrows
+UPDATE sessions SET digest = ?1, generation = CAST(?2 AS INTEGER)
+WHERE sessions.id = ?3 AND sessions.principal_id = ?4
+  AND sessions.ended_at_ms IS NULL AND sessions.generation < CAST(?2 AS INTEGER)
+  AND NOT EXISTS (SELECT 1 FROM sessions x WHERE x.digest = ?1)
+  AND EXISTS (
+    SELECT 1 FROM principals p LEFT JOIN principal_session_generations g ON g.principal_id = p.id
+    WHERE p.id = ?4 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+      AND p.kind = 'person' AND COALESCE(g.generation, 1) = CAST(?2 AS INTEGER)
+  )
+`
+
+type RenewSessionParams struct {
+	Digest      string
+	Generation  int64
+	ID          string
+	PrincipalID string
+}
+
+// Gives a live session a new secret and the generation of the change of a
+// credential. The deadlines and the ID stay. An ended session, a generation
+// that is not the stored one, a generation that is not newer than the one of
+// the session, and a taken digest change nothing.
+func (q *Queries) RenewSession(ctx context.Context, arg RenewSessionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, renewSession,
+		arg.Digest,
+		arg.Generation,
+		arg.ID,
+		arg.PrincipalID,
 	)
 	if err != nil {
 		return 0, err
@@ -37161,6 +38026,35 @@ func (q *Queries) SetAgentEgressAllowlist(ctx context.Context, updatedAtMs int64
 	return err
 }
 
+const setClientEncrypted = `-- name: SetClientEncrypted :execrows
+UPDATE state_versions
+SET client_encrypted = ?1
+WHERE id = ?2 AND workspace_id = ?3 AND status = 'finalized' AND content_key = ?4 AND client_encrypted IS NULL
+`
+
+type SetClientEncryptedParams struct {
+	ClientEncrypted sql.NullInt64
+	ID              string
+	WorkspaceID     string
+	ContentKey      string
+}
+
+// Records the client-encryption bit of a finalized version whose bit is not known.
+// The content key ties the bit to the content that the server read. A version with a
+// bit matches no row, so a known bit never changes.
+func (q *Queries) SetClientEncrypted(ctx context.Context, arg SetClientEncryptedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setClientEncrypted,
+		arg.ClientEncrypted,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.ContentKey,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setDurableScheduleInterval = `-- name: SetDurableScheduleInterval :exec
 UPDATE durable_schedules
 SET interval_ms = ?1,
@@ -37395,40 +38289,47 @@ func (q *Queries) SetImportUnitTarget(ctx context.Context, arg SetImportUnitTarg
 
 const setInstallationState = `-- name: SetInstallationState :execrows
 UPDATE installation
-SET state = ?
+SET state = ?1,
+    maintenance_entries = maintenance_entries + CASE WHEN ?1 = 'maintenance' THEN 1 ELSE 0 END,
+    maintenance_leaves = maintenance_leaves + CASE WHEN state = 'maintenance' AND ?1 = 'normal' THEN 1 ELSE 0 END
 WHERE id = 1
 `
 
 // Stores the installation state in the seeded row. It changes nothing when
-// the row is missing.
-func (q *Queries) SetInstallationState(ctx context.Context, state string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setInstallationState, state)
+// the row is missing. It counts as SetInstallationStateIf does.
+func (q *Queries) SetInstallationState(ctx context.Context, next string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setInstallationState, next)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
 }
 
-const setInstallationStateIf = `-- name: SetInstallationStateIf :execrows
+const setInstallationStateIf = `-- name: SetInstallationStateIf :one
 UPDATE installation
-SET state = ?
-WHERE id = 1 AND state = ?
+SET state = ?1,
+    maintenance_entries = maintenance_entries + CASE WHEN ?1 = 'maintenance' THEN 1 ELSE 0 END,
+    maintenance_leaves = maintenance_leaves + CASE WHEN state = 'maintenance' AND ?1 = 'normal' THEN 1 ELSE 0 END
+WHERE id = 1 AND state = ?2
+RETURNING maintenance_entries
 `
 
 type SetInstallationStateIfParams struct {
-	State   string
-	State_2 string
+	Next     string
+	Expected string
 }
 
 // Stores next only when the stored state is expected: a compare-and-swap, so
 // enters on several instances of one database stay ordered. It changes
-// nothing when the stored state differs or the row is missing.
+// nothing and returns no row when the stored state differs or the row is
+// missing. It counts each entry, also one that finds maintenance mode on, and
+// each leave, and returns the count of the entries. The counts are here, so
+// that no write of the state can skip them.
 func (q *Queries) SetInstallationStateIf(ctx context.Context, arg SetInstallationStateIfParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setInstallationStateIf, arg.State, arg.State_2)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	row := q.db.QueryRowContext(ctx, setInstallationStateIf, arg.Next, arg.Expected)
+	var maintenance_entries int64
+	err := row.Scan(&maintenance_entries)
+	return maintenance_entries, err
 }
 
 const setJobArtifactSweepCursor = `-- name: SetJobArtifactSweepCursor :exec
@@ -37839,6 +38740,22 @@ func (q *Queries) SetQuotaSettled(ctx context.Context, arg SetQuotaSettledParams
 	return err
 }
 
+const setRegistrySweepCursor = `-- name: SetRegistrySweepCursor :exec
+INSERT INTO registry_sweep_cursor (id, after_key, updated_at_ms)
+VALUES (1, ?1, ?2)
+ON CONFLICT (id) DO UPDATE SET after_key = excluded.after_key, updated_at_ms = excluded.updated_at_ms
+`
+
+type SetRegistrySweepCursorParams struct {
+	AfterKey    string
+	UpdatedAtMs int64
+}
+
+func (q *Queries) SetRegistrySweepCursor(ctx context.Context, arg SetRegistrySweepCursorParams) error {
+	_, err := q.db.ExecContext(ctx, setRegistrySweepCursor, arg.AfterKey, arg.UpdatedAtMs)
+	return err
+}
+
 const setRestoreAuditEvents = `-- name: SetRestoreAuditEvents :execrows
 UPDATE restores
 SET audit_events = ?
@@ -37883,19 +38800,27 @@ func (q *Queries) SetRestoreDevReport(ctx context.Context, arg SetRestoreDevRepo
 
 const setRestoreMaintenanceEntered = `-- name: SetRestoreMaintenanceEntered :execrows
 UPDATE restores
-SET maintenance_entered = ?
+SET maintenance_entered = ?, maintenance_entry = ?, maintenance_leaves = ?
 WHERE id = ? AND state IN ('checking', 'applying')
 `
 
 type SetRestoreMaintenanceEnteredParams struct {
 	MaintenanceEntered int64
+	MaintenanceEntry   int64
+	MaintenanceLeaves  int64
 	ID                 string
 }
 
 // Sets whether one running restore holds the maintenance mode that it
-// entered. A restore that does not run matches no row.
+// entered, with the numbers of its entry and of its stay. A restore that does
+// not run matches no row.
 func (q *Queries) SetRestoreMaintenanceEntered(ctx context.Context, arg SetRestoreMaintenanceEnteredParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setRestoreMaintenanceEntered, arg.MaintenanceEntered, arg.ID)
+	result, err := q.db.ExecContext(ctx, setRestoreMaintenanceEntered,
+		arg.MaintenanceEntered,
+		arg.MaintenanceEntry,
+		arg.MaintenanceLeaves,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -39958,8 +40883,9 @@ SET issuer = ?1, display_name = ?2, client_id = ?3,
     header_issuer = ?18, header_audience = ?19,
     header_key_url = ?20, header_signer_arn = ?21,
     header_client_id = ?22, header_trusted_proxies = ?23,
-    updated_at_ms = ?24, version = ?25
-WHERE provider_id = ?26 AND version = ?25 - 1
+    directory_settings = ?24,
+    updated_at_ms = ?25, version = ?26
+WHERE provider_id = ?27 AND version = ?26 - 1
 `
 
 type UpdateSignInProviderParams struct {
@@ -39986,13 +40912,14 @@ type UpdateSignInProviderParams struct {
 	HeaderSignerArn      string
 	HeaderClientID       string
 	HeaderTrustedProxies string
+	DirectorySettings    string
 	UpdatedAtMs          int64
 	Version              int64
 	ProviderID           string
 }
 
 // The update applies only to the version that the change read. The mode
-// never changes.
+// never changes. A rebind alone changes the directory URL.
 func (q *Queries) UpdateSignInProvider(ctx context.Context, arg UpdateSignInProviderParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateSignInProvider,
 		arg.Issuer,
@@ -40018,6 +40945,7 @@ func (q *Queries) UpdateSignInProvider(ctx context.Context, arg UpdateSignInProv
 		arg.HeaderSignerArn,
 		arg.HeaderClientID,
 		arg.HeaderTrustedProxies,
+		arg.DirectorySettings,
 		arg.UpdatedAtMs,
 		arg.Version,
 		arg.ProviderID,
@@ -40144,17 +41072,20 @@ func (q *Queries) UpdateUnitDefaults(ctx context.Context, arg UpdateUnitDefaults
 
 const updateUnitSettings = `-- name: UpdateUnitSettings :execrows
 UPDATE unit_settings
-SET body = ?1, version = CAST(?2 AS INTEGER) + 1, updated_at_ms = ?3
-WHERE unit_id = ?4 AND version = CAST(?2 AS INTEGER)
-  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?5)
+SET body = ?1, version = CAST(?2 AS INTEGER) + 1, updated_at_ms = ?3,
+    approved_connection = ?4, approved_repository = ?5
+WHERE unit_id = ?6 AND version = CAST(?2 AS INTEGER)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?7)
 `
 
 type UpdateUnitSettingsParams struct {
-	Body        string
-	Expected    int64
-	UpdatedAtMs int64
-	UnitID      string
-	Namespace   string
+	Body               string
+	Expected           int64
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
+	UnitID             string
+	Namespace          string
 }
 
 // Replaces the row that the caller read: the version must be the one that the
@@ -40164,6 +41095,8 @@ func (q *Queries) UpdateUnitSettings(ctx context.Context, arg UpdateUnitSettings
 		arg.Body,
 		arg.Expected,
 		arg.UpdatedAtMs,
+		arg.ApprovedConnection,
+		arg.ApprovedRepository,
 		arg.UnitID,
 		arg.Namespace,
 	)
@@ -40730,6 +41663,27 @@ func (q *Queries) UseGateBreakGlassPass(ctx context.Context, arg UseGateBreakGla
 		&i.UnansweredGates,
 	)
 	return i, err
+}
+
+const useMFAEnrollmentCode = `-- name: UseMFAEnrollmentCode :execrows
+DELETE FROM mfa_enrollment_codes
+WHERE person_id = ?1 AND digest = ?2 AND expires_at_ms > ?3
+`
+
+type UseMFAEnrollmentCodeParams struct {
+	PersonID string
+	Digest   string
+	AtMs     int64
+}
+
+// A used code is deleted. A row count of 0 is a code that does not exist or
+// that expired.
+func (q *Queries) UseMFAEnrollmentCode(ctx context.Context, arg UseMFAEnrollmentCodeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, useMFAEnrollmentCode, arg.PersonID, arg.Digest, arg.AtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const useRunnerHandoffToken = `-- name: UseRunnerHandoffToken :exec

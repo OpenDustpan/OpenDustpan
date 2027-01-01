@@ -143,16 +143,25 @@ type Engine interface {
 	// false. It returns nil when it cannot tell, and ErrInvalid for a policy that
 	// Check refuses. The answer decides nothing: a save warns with it.
 	NeededGroups(ctx context.Context, schema Schema, p Policy) ([]Group, error)
-	// LimitPrincipals returns the stable IDs of the principals that the text of
-	// an access limit names, in its scope and in its clauses. The list is
-	// sorted and holds each ID once. The save uses it to ask whether the limit
-	// leaves a person who can manage the gates. It returns an error for a text
-	// that does not parse.
-	LimitPrincipals(ctx context.Context, text string) ([]string, error)
-	// LimitGroups is LimitPrincipals for the groups that the text names.
-	LimitGroups(ctx context.Context, text string) ([]string, error)
-	// LimitActions is LimitPrincipals for the actions that the text names.
-	LimitActions(ctx context.Context, text string) ([]string, error)
+	// Inspect the names in an access limit.
+	interface {
+		// LimitPrincipals returns the stable IDs of the principals that the text of
+		// an access limit names, in its scope and in its clauses. The list is
+		// sorted and holds each ID once. The save uses it to ask whether the limit
+		// leaves a person who can manage the gates. It returns an error for a text
+		// that does not parse.
+		LimitPrincipals(ctx context.Context, text string) ([]string, error)
+		// LimitGroups is LimitPrincipals for the groups that the text names.
+		LimitGroups(ctx context.Context, text string) ([]string, error)
+		// LimitActions is LimitPrincipals for the actions that the text names.
+		LimitActions(ctx context.Context, text string) ([]string, error)
+		// LimitNamesServer reports whether the text of an access limit holds the
+		// string "server", the credential kind CredentialServer, as a value. A
+		// pattern of like and an ID do not count. It returns an error for a text
+		// that does not parse.
+		LimitNamesServer(ctx context.Context, text string) (bool, error)
+	}
+
 	// Evaluate evaluates set for each request, and returns one answer for
 	// each request in request order. An error of one policy, also a policy
 	// that does not compile, is a diagnostic of each answer, never an error

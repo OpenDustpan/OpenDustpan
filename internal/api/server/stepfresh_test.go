@@ -70,11 +70,11 @@ func stepFixture(t *testing.T, passkeys apiserver.PasskeyService) accessFixture 
 			in.Providers = append(corpProviders(),
 				apiserver.SignInProvider{
 					Method: kindOnlyMethod{kind: session.MethodOAuth}, Header: nil, ID: "plain", DisplayName: "Plain",
-					Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false, Stored: false,
+					Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false, Stored: nil,
 				},
 				apiserver.SignInProvider{
 					Method: kindOnlyMethod{kind: session.MethodHeader}, Header: nil, ID: "proxy", DisplayName: "Proxy",
-					Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false, Stored: false,
+					Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false, Stored: nil,
 				})
 		})
 }

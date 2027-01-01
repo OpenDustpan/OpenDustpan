@@ -19,7 +19,8 @@ import (
 // gate.BreakGlassStore, and its Domain must implement Auditor, with Entries
 // that return the entries of the action gate.BreakGateErrorAction. The cases
 // check the issue with its audit entry, the single use, the window of 15
-// minutes, the match of the whole key and of the namespace, one winner of
+// minutes, the one pass and the age of 24 hours of a decision record, the match of the whole key and of the namespace,
+// one winner of
 // parallel uses, the rollback of a failed use, the fence and the refusal of a
 // pass that no constructor made.
 func RunBreakGlassStore(t *testing.T, newHarness Factory) {
@@ -44,6 +45,10 @@ func RunBreakGlassStore(t *testing.T, newHarness Factory) {
 		{"an issue whose key another request took stores no pass", bgIssueLostKey},
 		{"a pass for final or unanswered gates stays one", bgFinalGates},
 		{"a used pass ID is ErrConflict", bgUsedID},
+		{"a record gives one pass", bgOnePassOfRecord},
+		{"one winner of parallel issues for a record", bgParallelIssue},
+		{"a record gives no pass after 24 hours", bgOldRecord},
+		{"a record that the namespace does not hold gives no pass", bgNoRecord},
 		{"a pass that no constructor made is refused", bgZeroPass},
 		{"a pass ID that is not valid is refused", bgBadID},
 		{"a use with no check is refused", bgNoCheck},
@@ -127,11 +132,31 @@ func (e *bgEnv) key(ns namespace.Name) gate.BreakGlassKey {
 	return k
 }
 
-// pass returns a new pass of acme for bgHolder and the kind apply.
+// pass returns a new pass of acme for bgHolder and the kind apply. The store
+// holds the decision record that it names, of the time of the issue.
 func (e *bgEnv) pass() gate.BreakGlassPass {
 	e.t.Helper()
 
-	p, err := gate.NewBreakGlassPass("incident 42: the gate text is broken", e.key("acme"), gate.NewRecordID(), bgT0())
+	return e.passOf(e.refusal("acme", bgT0()))
+}
+
+// refusal stores a decision record in ns, of the time at, and returns its ID.
+func (e *bgEnv) refusal(ns namespace.Name, at time.Time) gate.RecordID {
+	e.t.Helper()
+
+	rec := stateWriteRecord(e.t, ns, at)
+	if err := e.h.Store.Records().Put(e.t.Context(), rec, e.fence(ns)); err != nil {
+		e.t.Fatalf("Records().Put = %v", err)
+	}
+
+	return rec.ID
+}
+
+// passOf returns a new pass of acme for the decision record id.
+func (e *bgEnv) passOf(id gate.RecordID) gate.BreakGlassPass {
+	e.t.Helper()
+
+	p, err := gate.NewBreakGlassPass("incident 42: the gate text is broken", e.key("acme"), id, bgT0())
 	if err != nil {
 		e.t.Fatalf("NewBreakGlassPass = %v", err)
 	}
@@ -619,14 +644,13 @@ func bgIssueLostKey(t *testing.T, e *bgEnv) {
 func bgStaleFence(t *testing.T, e *bgEnv) {
 	t.Helper()
 
-	stale := e.acme
+	stale, p := e.acme, e.pass()
 
 	bumped, err := e.h.Domain.BumpFence(t.Context(), stale)
 	if err != nil {
 		t.Fatalf("BumpFence = %v", err)
 	}
 
-	p := e.pass()
 	err = e.passes.IssueBreakGlassPass(t.Context(), p, stale, bgEntry("acme"))
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Errorf("issue with a stale fence = %v, want namespace.ErrFenced", err)
@@ -661,7 +685,13 @@ func bgUsedID(t *testing.T, e *bgEnv) {
 
 	p := e.issue()
 
-	if err := e.passes.IssueBreakGlassPass(t.Context(), p, e.acme, bgEntry("acme")); !errors.Is(err, gate.ErrConflict) {
+	again, err := gate.LoadBreakGlassPass(p.ID(), p.Reason(), p.Key(), e.refusal("acme", bgT0()), bgT0())
+	if err != nil {
+		t.Fatalf("LoadBreakGlassPass = %v", err)
+	}
+
+	err = e.passes.IssueBreakGlassPass(t.Context(), again, e.acme, bgEntry("acme"))
+	if !errors.Is(err, gate.ErrConflict) {
 		t.Errorf("issue of a used ID = %v, want ErrConflict", err)
 	}
 
@@ -718,4 +748,108 @@ func bgNoCheck(t *testing.T, e *bgEnv) {
 	if _, err := e.use("acme", p.ID(), p.Key(), bgT0()); err != nil {
 		t.Errorf("use with a check after the refusal = %v, want nil", err)
 	}
+}
+
+// wantNoIssue fails the case when the issue of a pass for the record id is not
+// refused with want, or when it writes an audit entry.
+func (e *bgEnv) wantNoIssue(what string, id gate.RecordID, want error) {
+	e.t.Helper()
+
+	before := e.steps()
+
+	err := e.passes.IssueBreakGlassPass(e.t.Context(), e.passOf(id), e.acme, bgEntry("acme"))
+	if !errors.Is(err, want) {
+		e.t.Errorf("issue for %s = %v, want %v", what, err, want)
+	}
+
+	if got := e.steps(); !slices.Equal(got, before) {
+		e.t.Errorf("entries after the refused issue for %s = %q, want %q", what, got, before)
+	}
+}
+
+// bgOnePassOfRecord checks that a record gives no second pass, before and after
+// the use of the first one, and that another record gives its own.
+func bgOnePassOfRecord(t *testing.T, e *bgEnv) {
+	t.Helper()
+
+	p := e.issue()
+	e.wantNoIssue("a record with an unused pass", p.Record(), gate.ErrPassIssued)
+
+	if _, err := e.use("acme", p.ID(), p.Key(), bgT0()); err != nil {
+		t.Fatalf("use of the first pass = %v, want nil", err)
+	}
+
+	e.wantNoIssue("a record with a used pass", p.Record(), gate.ErrPassIssued)
+	e.issue()
+}
+
+// bgParallelIssue checks that parallel issues for one record give one pass.
+func bgParallelIssue(t *testing.T, e *bgEnv) {
+	t.Helper()
+
+	const n = 8
+
+	var wg sync.WaitGroup
+
+	id, start, errs := e.refusal("acme", bgT0()), make(chan struct{}), make(chan error, n)
+
+	for range n {
+		p := e.passOf(id)
+
+		wg.Go(func() {
+			<-start
+
+			errs <- e.passes.IssueBreakGlassPass(t.Context(), p, e.acme, bgEntry("acme"))
+		})
+	}
+
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	wins := 0
+
+	for err := range errs {
+		if err == nil {
+			wins++
+		} else if !errors.Is(err, gate.ErrPassIssued) {
+			t.Errorf("a parallel issue failed with %v, want ErrPassIssued", err)
+		}
+	}
+
+	if got := e.steps(); wins != 1 || !slices.Equal(got, []string{"issue"}) {
+		t.Errorf("%d of %d parallel issues won with the entries %q, want 1 and one entry", wins, n, got)
+	}
+}
+
+// bgOldRecord checks the age of the record at the issue. A record of exactly 24
+// hours still gives a pass, and so does a record of a clock that is a little ahead.
+func bgOldRecord(t *testing.T, e *bgEnv) {
+	t.Helper()
+
+	last := bgT0().Add(-gate.BreakGlassRecordWindow)
+
+	e.wantNoIssue("a record that is too old", e.refusal("acme", last.Add(-time.Millisecond)), gate.ErrRecordTooOld)
+
+	p := e.passOf(e.refusal("acme", last))
+	if err := e.passes.IssueBreakGlassPass(t.Context(), p, e.acme, bgEntry("acme")); err != nil {
+		t.Errorf("issue for a record of 24 hours = %v, want nil", err)
+	}
+
+	ahead := bgT0().Add(gate.BreakGlassClockTolerance)
+
+	e.wantNoIssue("a record of the future", e.refusal("acme", ahead.Add(time.Millisecond)), gate.ErrRecordTooOld)
+
+	p = e.passOf(e.refusal("acme", ahead))
+	if err := e.passes.IssueBreakGlassPass(t.Context(), p, e.acme, bgEntry("acme")); err != nil {
+		t.Errorf("issue for a record of a clock that is 5 minutes ahead = %v, want nil", err)
+	}
+}
+
+// bgNoRecord checks that a pass names a record of its own namespace.
+func bgNoRecord(t *testing.T, e *bgEnv) {
+	t.Helper()
+
+	e.wantNoIssue("a record that does not exist", gate.NewRecordID(), gate.ErrNotFound)
+	e.wantNoIssue("a record of another namespace", e.refusal("globex", bgT0()), gate.ErrNotFound)
 }

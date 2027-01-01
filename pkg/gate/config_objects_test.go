@@ -99,9 +99,9 @@ func (r recordedLimits) Get(context.Context, gate.Scope, gate.ID) (gate.AccessLi
 func (r recordedLimits) List(_ context.Context, scope gate.Scope) ([]gate.AccessLimit, error) {
 	var out []gate.AccessLimit
 
-	for _, l := range r.store.limits {
-		if l.Scope.Key() == scope.Key() {
-			out = append(out, l)
+	for i := range r.store.limits {
+		if r.store.limits[i].Scope.Key() == scope.Key() {
+			out = append(out, r.store.limits[i])
 		}
 	}
 
@@ -136,6 +136,9 @@ func (*fakeEngine) LimitPrincipals(context.Context, string) ([]string, error) { 
 
 // LimitGroups names nothing, as LimitPrincipals.
 func (*fakeEngine) LimitGroups(context.Context, string) ([]string, error) { return nil, nil }
+
+// LimitNamesServer names nothing, as LimitPrincipals.
+func (*fakeEngine) LimitNamesServer(context.Context, string) (bool, error) { return false, nil }
 
 // LimitActions names nothing, as LimitPrincipals.
 func (*fakeEngine) LimitActions(context.Context, string) ([]string, error) { return nil, nil }

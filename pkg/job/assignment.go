@@ -7,7 +7,7 @@ import (
 
 // FileSetAssignmentVersion is the first version that requires the launcher
 // to download a file set or run variables before it starts a step.
-const FileSetAssignmentVersion = 3
+const FileSetAssignmentVersion = 4
 
 // FileSet identifies the uploaded files of a job. Sizes are in bytes
 // before sealing. The job holds no file contents.
@@ -89,7 +89,7 @@ func (s *Spec) checkInputs(kind PhaseKind) error {
 }
 
 // AssignmentVersion returns the version a launcher needs for this phase.
-// A phase without a time limit or run inputs still runs on version 1.
+// An assignment with profiles needs version 3 even without a time limit.
 func (s *Spec) AssignmentVersion(kind PhaseKind) (int, error) {
 	if err := s.checkInputs(kind); err != nil {
 		return 0, err
@@ -97,15 +97,19 @@ func (s *Spec) AssignmentVersion(kind PhaseKind) (int, error) {
 	if s.inputs != nil {
 		return FileSetAssignmentVersion, nil
 	}
+	if len(s.Profiles) != 0 {
+		return PhaseVersion, nil
+	}
 	execution := s.Execution()
 	if s.Executor == ExecutorWriteBack || execution.Timeout(kind) != 0 {
-		return PhaseVersion, nil
+		return 2, nil
 	}
 	return 1, nil
 }
 
 // AssignmentMatches reports whether the operation carries the fields of the
-// phase. An untimed phase can already be in the queue at version 2.
+// phase. Older servers queued every phase at version 2 or 3. Keep those
+// restrictions, but never claim inputs below their minimum version.
 func AssignmentMatches(stored, required int) bool {
-	return stored == required || (required == 1 && stored == PhaseVersion)
+	return required >= 1 && stored >= required && (stored <= PhaseVersion || stored == required && required == FileSetAssignmentVersion)
 }

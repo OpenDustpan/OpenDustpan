@@ -156,9 +156,10 @@ job that ended. The answer is `403`, or `409` with the code `claim.ended` when
 the claim of the job ended first.
 
 The same rule holds for a Pulumi stack. A phase that did not pass the apply
-decision can create, start and complete a preview. The server refuses the
-create and the start of an update, a refresh or a destroy. So such a phase gets
-no lease that writes a checkpoint.
+decision can create, start and complete a preview. The server refuses the create
+and the start of an update, a refresh or a destroy. So such a phase gets no
+lease that writes a checkpoint. The server also reads the job at each request
+with the lease of an update that a job started. The lease ends with the job.
 
 An apply job cannot restore an older version. It can import a deployment, and the
 content of this import can be old. The gates check the import as each other write.
@@ -397,7 +398,7 @@ with the `context.` prefix:
 | Fact | Meaning |
 | --- | --- |
 | `context.principal.kind` | `person` or `service`. A workload counts as `service`. The server refuses an unknown kind, an agent or a disabled principal before it checks the gates. The same refusal applies to every access-limit check of a unit, not only to `state.write`. The bootstrap token without a principal record counts as `person`. |
-| `context.principal.credential` | `session`, `access-token`, `job-token` or `trust-token`. |
+| `context.principal.credential` | `session`, `access-token`, `job-token`, `trust-token` or `server`. The value `server` is work that the server starts by itself. |
 | `context.source.kind` | `cli` for a write through the API of a tool: the TFE-compatible API, the OpenTofu HTTP backend or the Pulumi Cloud-compatible API. `api` for a call of the tool-neutral API. |
 | `context.unit.tool` | The tool code of the unit, `opentofu` or `pulumi`. |
 | `context.unit.collection` | The collection of the unit, or an empty text. |
@@ -405,9 +406,9 @@ with the `context.` prefix:
 | `context.operation.kind` | The operation kind in the table above. |
 | `context.document.truncated` | The fact paths that the server emptied to fit the facts into 256 KiB. At `state.write` the only path is `unit.labels`. An empty list means that the server emptied nothing. |
 | `context.plan.available` | Always `false`: the CLI sends no plan. |
-| `context.state.available` | `true` when the server read the current state and the new state for this write. Only the restore of a state version fills it. For each other write it is `false` (see the table below). |
-| `context.state.resources` | The count of resource instances in the new state. A resource with `count` or `for_each` counts once for each index key. `0` when `context.state.available` is `false`. |
-| `context.state.removed` | The instance addresses in the current state and not in the new state, sorted. An address has the index key of its instance, for example `aws_instance.web[1]` or `aws_instance.web["a"]`, so the removal of `web[1]` to `web[9]` shows when `web[0]` stays. An empty list when `context.state.available` is `false`. A resource block with no instance (`count = 0`) has no address. |
+| `context.state.available` | `true` when the server read the current state and the new state for this write. The table below shows which writes fill it. For each other write it is `false`. |
+| `context.state.resources` | The count of resource instances in the new state. A resource with `count` or `for_each` counts once for each index key. For a Pulumi stack, each entry in the resources of the state counts once. `0` when `context.state.available` is `false`. |
+| `context.state.removed` | The instance addresses in the current state and not in the new state, sorted. An address has the index key of its instance, for example `aws_instance.web[1]` or `aws_instance.web["a"]`, so the removal of `web[1]` to `web[9]` shows when `web[0]` stays. An empty list when `context.state.available` is `false`. A resource block with no instance (`count = 0`) has no address. For a Pulumi stack, the entries are URNs. |
 
 A gate that reads `context.state.resources` or `context.state.removed` must
 also read `context.state.available` on the branch that evaluates the read. When
@@ -441,7 +442,8 @@ rule holds for each fact group and for each gate, including `state.write`.
 | A state version with no lock when the client encrypted the current state or the state in the body | `false` | Zero value. The decision record warns: `state.* facts are not available: state is client-encrypted`. The write goes on under the gates that apply |
 | A state version with no lock through the TFE-compatible API (`unlocked-write`) | `false` | Zero value: this version does not read the state of this write for the gates |
 | The create of a Pulumi update (`apply`), refresh (`refresh`) or destroy (`destroy`) | `false` | Zero value: the new state does not exist yet |
-| A Pulumi stack import (`state-import`) or a restore of a Pulumi checkpoint (`rollback`) | `false` | Zero value: the server does not read the resources of a Pulumi state for the gates |
+| A Pulumi stack import (`state-import`). `pulumi state delete` and the other `pulumi state` commands of the table above are imports too | `true` | Filled from the current state and from the state in the body. For the first state of a stack, `state.removed` is empty |
+| A restore of a Pulumi checkpoint (`rollback`) | `true` | Filled from the current state and from the version that the restore brings back |
 | A Pulumi stack rename (`rename`), a `pulumi stack rm` (`delete`) or a `pulumi cancel` (`unlock`) | `false` | Zero value: the write holds no new state |
 
 The facts `context.plan.available` and `context.cost.available` are always
@@ -473,6 +475,65 @@ memory limit of the bodies in flight (`--max-body-bytes-in-flight`), as the
 body of any other write does. When that limit is full, the server answers
 `503` with a `Retry-After` time, and the push can be tried again. When one write
 needs more than the whole limit, the server answers `413`.
+
+A Pulumi stack import and a Pulumi restore work the same way:
+
+- **What the list holds.** `state.removed` holds each URN of which the new
+  state has fewer resources than the current state. A resource with the mark
+  `delete` or `pendingReplacement` is not a live resource. So a URN that keeps
+  only such a resource is in the list too.
+- **Bounds.** The size of one checkpoint, a depth of 100 and 100000 resources.
+  The body of an import follows the body budget below. `state.removed` can hold 10000 URNs,
+  with a total size of 131072 bytes and at most 1024 bytes for one URN. With URNs
+  of 100 bytes, that is about 1300 resources. The settings that start with
+  `gates.stateFacts.` show the bounds. They hold also when no gate reads the
+  facts.
+- **Refusals.** A body over the size bound gets `413`. A state over the bound of
+  depth or resources gets `403` with the code `gate.limit`. A body that arrives
+  too slowly follows the body budget below: `503` with `Retry-After` and no audit
+  entry. A state whose resources the server cannot count gets `403` with the code
+  `gate.unavailable`. One example is a state with the member `resources` two
+  times. The text names the state and the reason.
+- **A current state that the server cannot read.** The server refuses each import
+  and each restore, also when no gate reads the facts. What to do depends on the
+  reason in the text:
+  - *The server cannot get its content.* Try again first, because the store can be
+    down for a short time. If the error stays, the stored file is lost or damaged.
+    The server log has the entry `stored state not readable` with the field
+    `blob_key`. Copy that one file from `blobs/<key>` in a backup to `<key>` in the
+    blob store. [This section](backup-restore-upgrade.md#fix-live-files-with-wrong-bytes)
+    has the steps. If the copy has the same bytes, the file is good: check that
+    `--max-checkpoint-bytes` is not below the size of the state. Do not run
+    `opendustpan restore` for one stack: it takes every stack and workspace back to
+    the time of the backup. Without a copy of the file, the server cannot bring this
+    state back.
+  - *Any other reason.* The stored file is complete, but the state is over a bound
+    or the server cannot count its resources. A backup holds the same state, so it
+    does not help. An import or a restore cannot replace this state. A `pulumi up`
+    can, when its result is under the bound. Example: an output has more than 100
+    levels. Make the output flat, run `pulumi up`, and import again.
+  - Do not import the state into a stack with another name with `--force`. The next
+    `pulumi up` can then delete the resources of the first stack.
+- **A URN with a hidden character.** The server refuses a write that takes such a
+  URN out of the state, because no gate can compare it.
+- **A state that changed.** The server writes only over the state that the gates
+  read. When another update saved a state in between, the server refuses the
+  write with `409` and adds an audit entry. The text says to run the command again.
+- **Memory.** The stored states that the server reads count against
+  `--max-body-bytes-in-flight` too, until the write ends. When that limit is full,
+  the server answers `503`, and you can try again. A write that needs more than the
+  whole limit gets `413`. A restore reads two states, and each can need three times
+  its size. So a restore of very large states can need six times
+  `--max-checkpoint-bytes`.
+
+This condition stops an import or a restore whose new state lacks one resource:
+
+```text
+context.state.available && context.state.removed.contains("urn:pulumi:prod::shop::aws:rds/instance:Instance::orders")
+```
+
+The condition compares URNs only. It does not see a new state that keeps the URN
+and has another cloud resource behind it, for example another `id`.
 
 A state that the client encrypted is a known condition, not an error: the
 restore goes on, `context.state.available` is `false`, and the warning above is
@@ -551,25 +612,11 @@ covers every object of the server. A limit of a namespace covers the namespace
 and its profiles, collections and units. The server checks the limits after the
 grants, on each API that checks a grant.
 
-The server cannot evaluate a limit yet for a start that the server makes as a
-service principal of the namespace (the run-as principal of a trigger), and for
-an agent. A limit that covers the unit refuses both, with the code
-`gate.limit-principal`. The text of the limit does not matter. The message names
-the limit, and the refusal has a decision record. This stays so until a limit can
-name these principals. To let them continue, put the limit on a scope that does
-not hold their units.
-
-The housekeeping principals of the server are service principals with an access
-token as their credential. A limit of the installation that forbids an action to
-every service, or to every principal outside a group, also stops the housekeeping
-that needs the action. Each stopped run writes a `denied` entry in the audit log.
-To keep it going, let the limit name the principals or the actions that you mean.
-
-After its last look at a write-back job, the server does not repeat a cleanup that
-a limit stopped. The branch and its review request stay, also when the limit no
-longer exists. The `cleanup` object of the job then has the state `kept` and the
-reason. Close the review request, if there is one, and delete the branch on the
-Git host.
+The server cannot evaluate a limit yet for an agent. A limit that covers the unit
+refuses each agent, with the code `gate.limit-principal`. The text of the limit
+does not matter. The message names the limit, and the refusal has a decision
+record. To let agents continue, put the limit on a scope that does not hold their
+units.
 
 A job keeps the limits of the person who started it: the server checks them again
 before it gives the job its token. A session of a break-glass account can start a
@@ -581,9 +628,34 @@ exists. A unit that the inventory does not know yet, for example a unit that the
 request makes, has no collection. Only the limits of the installation and of the
 namespace cover it.
 
-A list can show an object that a limit forbids to read. A list of one namespace
-checks the limits for that namespace, and not for each object in it. A list across
-namespaces does not check the limits for each namespace.
+A list of namespaces leaves out each namespace whose read a limit forbids, and its
+total does not count it. This holds for `GET /api/server/namespaces` and for
+`GET /api/dustpan/v1/me/access/objects`. The second list also leaves out each
+collection and unit that it would name and whose read, or whose action in the
+request, a limit forbids. A limit on the read of a namespace does not hide its
+collections and units there, as it does not refuse their read. But the second list
+leaves out the namespace itself, also when you ask for units and your grant is on the
+namespace.
+
+When the second answer has `"all": true`, it shows what the grants give, and a limit
+can still refuse an object. `excluded.namespaces` can name a namespace in which a limit
+forbids the action of the request. It never names a namespace whose read a limit forbids.
+
+A namespace has no collection and no labels. So a limit on units with no collection
+also matches a namespace in the second list, and the list then leaves it out.
+
+The lists of the stacks and workspaces, of the deleted ones, of the collections and of
+the dependents of a unit leave out each object whose read a limit forbids. The answer
+for dependents still counts such a unit in `hidden`, as it does for a unit that you have
+no grant on. The list of the change orders leaves out each order with a stack or a
+workspace on which a limit forbids `changeorder:read`, and counts it in `leftOut`.
+
+The lists of the profiles, of the deleted profiles and of the label keys of the profiles
+leave out each profile on which a limit forbids `profile:read`.
+
+An access review shows each grant, also a grant on an object that a limit hides from the
+caller. The audit log shows each entry of its namespace, also an entry about such an
+object.
 
 The access-limit context also carries the token claims of the run when the
 request uses a job token: `context.ref`, `context.refProtected` and
@@ -620,6 +692,41 @@ checks each save of a limit, whatever the route. The save refuses a
 limit that names a group ID that no group has, with `422` and the code
 `gate.invalid`. A principal with no record, for example the bootstrap
 administrator, has no ID: its subject is the ID that a limit names.
+
+### Limits and the work of the server
+
+The server starts some work by itself. The policies read this work with the
+credential `server`, and no client can present that credential:
+
+- **Housekeeping.** A limit holds for a [housekeeping
+  principal](../explanation/housekeeping-principals.md) only when its text holds
+  the value `"server"`. A limit that forbids an action to every service does not
+  stop the housekeeping. Write the value with `==`: a pattern such as
+  `like "serv*"` does not count. The value counts in each comparison, also with
+  another fact such as `context.unit.collection`.
+- **A start that the server makes for a trigger.** It runs as the service
+  principal that the trigger names. Each limit holds for it, also a limit that does
+  not name `server`.
+
+For example, this limit of the installation stops the sweep of inactive access
+tokens, and each other call of the server for that action:
+
+```cedar
+forbid (principal, action == OpenDustpan::Action::"server:manage-token-policy", resource)
+when { context.principal.credential == "server" };
+```
+
+Each stopped run writes a `denied` entry in the audit log. The server refuses to
+save a limit that names a housekeeping principal by its ID and not the value
+`"server"`, with the code `gate.invalid`, because that limit would never hold. To
+leave the server out of a limit for machines, add
+`context.principal.credential != "server"` to `when`.
+
+After its last look at a write-back job, the server does not repeat a cleanup that
+a limit stopped. The branch and its review request stay, also when the limit no
+longer exists. The `cleanup` object of the job then has the state `kept` and the
+reason. Close the review request, if there is one, and delete the branch on the
+Git host.
 
 ### A limit must leave a person who can delete it
 

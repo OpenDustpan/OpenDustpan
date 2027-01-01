@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -190,6 +191,24 @@ func newBackupService(in backupInputs) (*backup.Service, error) {
 	return service, nil
 }
 
+// registerBackupMetrics adds the metrics of the backups to registry and counts
+// the failures of backups. A server with no backup target has no such metrics,
+// because it makes no backup.
+func registerBackupMetrics(registry *metrics.Registry, backups *backup.Service, now func() time.Time) {
+	if backups == nil {
+		return
+	}
+
+	causes := make([]string, 0, len(backup.FailureCauses()))
+	for _, cause := range backup.FailureCauses() {
+		causes = append(causes, string(cause))
+	}
+
+	failures := metrics.RegisterBackups(registry, causes, backups.LastGood, now)
+
+	backups.OnFailure(func(_ backup.ID, end backup.End) { failures.Inc(string(end.Failure.Cause())) })
+}
+
 // backupOperations returns the durable operations of the namespace store,
 // where the backup operations live next to the backup rows. With a watch,
 // its claims go through the claim recorder of the worker watch, so a worker
@@ -212,6 +231,13 @@ func backupOperations(store namespace.Store, watch *workerWatch) (durable.Store,
 	}
 
 	return ops, nil
+}
+
+// RestoreStagingStore is the staging port a namespace store must implement
+// when WithBackupTarget sets a non-nil target. Both built-in stores implement
+// this port. A server without a backup target does not need it.
+type RestoreStagingStore interface {
+	backup.RestoreStaging
 }
 
 // restoreInputs holds the values that newRestoreService reads. The assembly
@@ -397,7 +423,7 @@ func restoreLiveError(store any) error {
 	_, ok = store.(backup.RestoreOperations)
 	check("RestoreOperations", ok)
 
-	_, ok = store.(backup.RestoreStaging)
+	_, ok = store.(RestoreStagingStore)
 	check("RestoreStaging", ok)
 
 	return fmt.Errorf("%w: the store lacks %s", errRestoreNeedsLive, strings.Join(missing, ", "))
@@ -494,10 +520,10 @@ type damageReader struct {
 func (r damageReader) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
 
-	switch {
-	case err == nil:
+	switch err {
+	case nil:
 		return n, nil
-	case errors.Is(err, io.EOF):
+	case io.EOF:
 		return n, io.EOF
 	}
 

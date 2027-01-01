@@ -91,7 +91,9 @@ func TestTheLogMasksEachToken(t *testing.T) {
 	f := newFake(toolStep("true"))
 	f.credentials = func(string) *session.Response {
 		return answer(200, &protocol.CredentialsResponse{
-			Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
+			Withheld: nil,
+			Token:    stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
+			Variables: nil, Values: nil, Secrets: nil, Profiles: nil,
 			Git: &protocol.GitCredential{
 				Host:       "git.example.com",
 				Repository: "acme/infra",
@@ -145,7 +147,9 @@ func TestTheLogMasksTheCredentialsFileOfPulumi(t *testing.T) {
 	f.assignment.Tool, f.assignment.ServerURL = string(launcher.ToolPulumi), server
 	f.credentials = func(string) *session.Response {
 		return answer(200, &protocol.CredentialsResponse{
-			Token: jobToken, ExpiresAt: credentialExpiry(), Files: nil, Git: nil,
+			Withheld: nil,
+			Token:    jobToken, ExpiresAt: credentialExpiry(), Files: nil, Git: nil,
+			Variables: nil, Values: nil, Secrets: nil, Profiles: nil,
 		})
 	}
 
@@ -208,9 +212,16 @@ func TestAShortTokenIsRefused(t *testing.T) {
 	})
 
 	for name, creds := range map[string]protocol.CredentialsResponse{
-		"job token": {Token: short, ExpiresAt: credentialExpiry(), Files: nil, Git: nil},
+		"job token": {
+			Withheld: nil,
+			Token:    short, ExpiresAt: credentialExpiry(), Files: nil, Git: nil,
+			Variables: nil, Values: nil, Secrets: nil, Profiles: nil,
+		},
 		"git token": {
-			Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil, Git: &protocol.GitCredential{
+			Withheld: nil,
+			Token:    stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
+			Variables: nil, Values: nil, Secrets: nil, Profiles: nil,
+			Git: &protocol.GitCredential{
 				Host: "git.example.com", Repository: "acme/infra", Username: "x", Token: short, ExpiresAt: credentialExpiry(),
 			},
 		},

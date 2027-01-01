@@ -9,3 +9,7 @@
 ## 2. The encryption for the last write (one pull request)
 
 - [x] 2.1 SECURITY. The rule and the update service let a canceled apply encrypt for its own stack while a step runs. Removal tests: `TestRuleEncryptsForARunningApplyStep`, `TestUpdatesCheckEncrypt`, `TestCanceledApplyEncryptsForItsStack`. Denial entry test: `TestEncryptAsksAboutTheJob`.
+
+## 3. The update lease
+
+- [x] 3.1 SECURITY. The update service asks about the job at each request with a lease and again before the commit. Removal tests: `TestALeaseEndsWithItsJob`, `TestASaveThatOutlivesItsJobIsRefused`, `TestTheLeaseOfAPulumiUpdateEndsWithItsJob`. Denial entry test: `TestEachLeaseRouteAuditsTheRefusalOfAnEndedJob`.

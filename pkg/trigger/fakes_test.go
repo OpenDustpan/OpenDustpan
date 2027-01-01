@@ -76,10 +76,24 @@ type fakeAuthz struct {
 	allow map[string]bool
 	fail  map[string]error
 	asked []string
+	// refused holds each "no" of Authorize. A "no" of Probe is not in it, as an
+	// access limit writes no record for it.
+	refused []string
 }
 
 func newAuthz() *fakeAuthz {
-	return &fakeAuthz{mu: sync.Mutex{}, allow: map[string]bool{}, fail: map[string]error{}, asked: nil}
+	return &fakeAuthz{mu: sync.Mutex{}, allow: map[string]bool{}, fail: map[string]error{}, asked: nil, refused: nil}
+}
+
+// Probe gives the answer of Authorize and keeps no refusal.
+func (a *fakeAuthz) Probe(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	before := len(a.refused)
+	err := a.Authorize(ctx, p, action, obj)
+	a.refused = a.refused[:before]
+
+	return err
 }
 
 func (a *fakeAuthz) Authorize(_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
@@ -97,6 +111,8 @@ func (a *fakeAuthz) Authorize(_ context.Context, p identity.Principal, action id
 	if p.Admin || a.allow[key] {
 		return nil
 	}
+
+	a.refused = append(a.refused, key)
 
 	return fmt.Errorf("%w: %s", identity.ErrDenied, key)
 }
@@ -348,6 +364,8 @@ func (c *fakeSaverCheck) CheckSave(context.Context, trigger.Trigger) error {
 
 	return c.err
 }
+
+func (c *fakeSaverCheck) StillHolds(context.Context, trigger.Trigger) error { return c.err }
 
 func (c *fakeSaverCheck) CheckStart(context.Context, trigger.Trigger) error {
 	c.started++

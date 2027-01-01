@@ -51,7 +51,7 @@ func fullJob(t *testing.T) job.Job {
 					{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show", "-json", "tfplan"}},
 				},
 			}},
-			Pool: "pool-1", Profile: "prf-1", Defaulted: []string{"pool", "profile"},
+			Pool: "pool-1", Profiles: testPins(t), Defaulted: []string{"pool", "location"},
 			Edits:        []job.FileEdit{{Path: "a.json", Keys: map[string][]byte{"k": []byte(`"v"`)}}},
 			Delivery:     job.DeliveryReviewRequest,
 			RefProtected: false,
@@ -165,6 +165,7 @@ func fullJob(t *testing.T) job.Job {
 			MergedAt: at, DeliveredAt: at,
 		},
 		Intent:  &job.DeliveryIntent{Branch: "dustpan/job-1", Changes: "sha256:aa"},
+		NoPush:  nil,
 		Cleanup: &job.Cleanup{State: job.CleanupKept, Reason: "a person pushed", At: at},
 		Closed: &job.StateVersion{
 			Unit: unit, VersionID: "sv-2", Commit: "c0ffee", Job: "job-1", At: at, Final: true,
@@ -1025,15 +1026,15 @@ func TestDamageReasonNamesTheKindOnly(t *testing.T) {
 		},
 		"an intent with no digest": {
 			`{"spec":{` + unit + `},"source":"api","intent":{"branch":"` + stored + `","changes":""}}`,
-			"the body holds a delivery intent or a cleanup that is not valid",
+			"the body holds a delivery intent, a record of no push or a cleanup that is not valid",
 		},
 		"an intent with a line break": {
 			`{"spec":{` + unit + `},"source":"api","intent":{"branch":"` + stored + `\n","changes":"x"}}`,
-			"the body holds a delivery intent or a cleanup that is not valid",
+			"the body holds a delivery intent, a record of no push or a cleanup that is not valid",
 		},
 		"a cleanup state that this version does not know": {
 			`{"spec":{` + unit + `},"source":"api","cleanup":{"state":"` + stored + `"}}`,
-			"the body holds a delivery intent or a cleanup that is not valid",
+			"the body holds a delivery intent, a record of no push or a cleanup that is not valid",
 		},
 		"a verified job with a rule that this version does not know": {
 			`{"spec":{` + unit + `},"source":"api","verification":"verified","verificationNote":{"rule":"` + stored + `"}}`,
@@ -1064,6 +1065,106 @@ func TestDamageReasonNamesTheKindOnly(t *testing.T) {
 				t.Fatalf("the reason %q holds a value of the body", reason)
 			}
 		})
+	}
+}
+
+// TestBodyNoPush reads the record of a push that made no commit from a stored row. A row that a
+// person or a restore changed must not hide a push: a record that contradicts the job, or
+// that is not whole, makes the row damaged.
+func TestBodyNoPush(t *testing.T) {
+	t.Parallel()
+
+	const (
+		push     = `"executor":"write-back","delivery":"direct-push"`
+		intent   = `,"intent":{"branch":"main","changes":"sha256:aa"}`
+		delivery = `,"delivery":{"delivery":"direct-push","commit":"c0ffee","branch":"main"}`
+		record   = `,"noPush":{"cause":"refused","token":3,"at":"2026-12-27T08:00:00Z"}`
+		started  = `"startedAt":"2026-12-27T07:59:00Z"`
+	)
+
+	// deliver returns a deliver phase with one record of the commit step for each of steps.
+	deliver := func(steps ...string) string {
+		for i := range steps {
+			steps[i] = `{"name":"commit",` + steps[i] + `}`
+		}
+
+		return `,"phases":[{"kind":"deliver","steps":[` + strings.Join(steps, ",") + `]}]`
+	}
+	own := deliver(`"token":3,` + started)
+
+	for name, tc := range map[string]struct {
+		spec, rest string
+		state      job.State
+		damaged    bool
+	}{
+		"a whole record":                      {push, intent + record + own, job.StateCanceled, false},
+		"a failed job":                        {push, intent + record + own, job.StateFailed, false},
+		"a job that runs":                     {push, intent + record + own, job.StateRunning, true},
+		"a job that waits for its next claim": {push, intent + record + own, job.StateDispatched, true},
+		"no intent":                           {push, record + own, job.StateCanceled, true},
+		"a delivery too":                      {push, intent + delivery + record + own, job.StateCanceled, true},
+		"a review request": {
+			`"executor":"write-back","delivery":"review-request"`, intent + record + own, job.StateCanceled, true,
+		},
+		"a runner job": {
+			`"executor":"runner","delivery":"direct-push"`, intent + record + own, job.StateCanceled, true,
+		},
+		"no phase": {push, intent + record, job.StateCanceled, true},
+		"no step":  {push, intent + record + deliver(), job.StateCanceled, true},
+		"the step of another claim": {
+			push, intent + record + deliver(`"token":7,`+started), job.StateCanceled, true,
+		},
+		"a second claim": {
+			push, intent + record + deliver(`"token":3,`+started, `"token":7,`+started), job.StateCanceled, true,
+		},
+		"a commit step that ended": {
+			push, intent + record + deliver(`"token":3,`+started+`,"finishedAt":"2026-12-27T08:00:00Z"`),
+			job.StateCanceled, true,
+		},
+		"an unknown cause": {
+			push, intent + strings.Replace(record, "refused", "lost", 1) + own, job.StateCanceled, true,
+		},
+		"no token": {push, intent + strings.Replace(record, `"token":3,`, "", 1) + own, job.StateCanceled, true},
+		"no time": {
+			push, intent + strings.Replace(record, `,"at":"2026-12-27T08:00:00Z"`, "", 1) + own, job.StateCanceled, true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			body := `{"spec":{"unit":{"tool":"opentofu","namespace":"acme","name":"net","unitID":"u"},` + tc.spec +
+				`},"source":"api"` + tc.rest + `}`
+
+			var j job.Job
+
+			j.State = tc.state
+
+			err := jobstore.DecodeJobBody(body, &j)
+			if tc.damaged {
+				wantDamagedPush(t, err)
+
+				return
+			}
+
+			if err != nil || j.NoPush == nil {
+				t.Fatalf("DecodeJobBody = %v, record = %+v, want the record", err, j.NoPush)
+			}
+
+			again, err := jobstore.EncodeJobBody(&j)
+			if err != nil || !strings.Contains(again, record[1:]) {
+				t.Fatalf("EncodeJobBody = %s, %v, want the same record", again, err)
+			}
+		})
+	}
+}
+
+// wantDamagedPush fails t unless err makes the row damaged with the reason of its write-back records.
+func wantDamagedPush(t *testing.T, err error) {
+	t.Helper()
+
+	const want = "the body holds a delivery intent, a record of no push or a cleanup that is not valid"
+	if err == nil || jobstore.DamageReason(err) != want {
+		t.Fatalf("DecodeJobBody = %v, want the reason %q", err, want)
 	}
 }
 
@@ -1264,8 +1365,16 @@ func TestBodyRefusesAnUnitIDThatIsNotAStableID(t *testing.T) {
 
 			// The row column holds the same ID as the body, so that only the check
 			// of the ID can refuse the row.
+			// The job has no profile, because the pin of a unit holds the ID too.
 			j := fullJob(t)
-			body := damagedBody(t, `"unitID":"unt-1"`, `"unitID":`+string(idJSON))
+			j.Spec.Profiles = nil
+
+			body, err := jobstore.EncodeJobBody(&j)
+			if err != nil {
+				t.Fatalf("EncodeBody = %v", err)
+			}
+
+			body = strings.Replace(body, `"unitID":"unt-1"`, `"unitID":`+string(idJSON), 1)
 			r := jobstore.Row{
 				ID: j.ID, Namespace: "acme", NamespaceID: j.NamespaceID, UnitID: tt.id, Seq: 1, State: j.State,
 				Wait: j.Wait, Phase: j.Current, Changes: false, Operation: "", Key: j.IdempotencyKey,

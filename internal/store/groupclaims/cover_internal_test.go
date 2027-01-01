@@ -25,6 +25,7 @@ func TestCoverReasonRefusesAGroupWithNoCheck(t *testing.T) {
 	for name, checks := range cases {
 		r := &run{
 			tx: nil, e: entry, c: principal.GroupClaims{
+				SourceCheck: nil,
 				PrincipalID: "", Source: "", SourceID: "", Groups: nil, Present: false,
 			},
 			protected: nil, protectErr: nil, check: nil, member: "alice", checks: checks, res: nil, fullSync: false,

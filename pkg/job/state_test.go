@@ -34,13 +34,16 @@ var allowed = []edge{
 
 	{job.StateDispatched, job.EventClaim, job.StateRunning},
 	{job.StateDispatched, job.EventHold, job.StateQueued},
+	{job.StateDispatched, job.EventDefer, job.StateDispatched},
 	{job.StateDispatched, job.EventCancel, job.StateCanceled},
 	{job.StateDispatched, job.EventExpire, job.StateExpired},
 	{job.StateDispatched, job.EventPhaseFailed, job.StateFailed},
 	{job.StateDispatched, job.EventBlocked, job.StateBlocked},
+	{job.StateDispatched, job.EventHeld, job.StateDispatched},
 
 	{job.StateRunning, job.EventClaim, job.StateRunning},
 	{job.StateRunning, job.EventHold, job.StateQueued},
+	{job.StateRunning, job.EventDefer, job.StateDispatched},
 	{job.StateRunning, job.EventRelease, job.StateDispatched},
 	{job.StateRunning, job.EventPhaseDone, job.StateQueued},
 	{job.StateRunning, job.EventLastPhaseDone, job.StateSucceeded},
@@ -262,6 +265,39 @@ func TestHoldsUnit(t *testing.T) {
 
 		if s.Terminal() && s.HoldsUnit() {
 			t.Errorf("terminal state %s holds the unit", s)
+		}
+	}
+}
+
+// TestSetsReason proves which change replaces the reason of a job: the claim or the hold of
+// a phase that changes resources clears the text of a wait. A plan claim leaves the
+// reason alone after dispatch clears it.
+func TestSetsReason(t *testing.T) {
+	t.Parallel()
+
+	phases := make([]job.Phase, 2)
+	phases[0].Kind, phases[1].Kind = job.PhasePlan, job.PhaseApply
+
+	for _, tt := range []struct {
+		event   job.Event
+		to      job.State
+		current int
+		want    bool
+	}{
+		{job.EventDefer, job.StateDispatched, 1, true},
+		{job.EventReplan, job.StateQueued, 0, true},
+		{job.EventClaim, job.StateRunning, 1, true},
+		{job.EventClaim, job.StateRunning, 0, false},
+		{job.EventClaim, job.StateRunning, 2, false},
+		{job.EventHold, job.StateQueued, 1, true},
+		{job.EventPhaseDone, job.StateQueued, 1, false},
+		{job.EventPhaseFailed, job.StateFailed, 0, true},
+	} {
+		var c job.Change
+
+		c.Event = tt.event
+		if got := c.SetsReason(tt.to, phases, tt.current); got != tt.want {
+			t.Errorf("SetsReason of %s to %s at phase %d = %t, want %t", tt.event, tt.to, tt.current, got, tt.want)
 		}
 	}
 }

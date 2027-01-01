@@ -471,12 +471,12 @@ func (s *Store) CreateNamespaceRecording(ctx context.Context, ns namespace.Names
 		return err
 	}
 
-	return s.inTx(ctx, func(q *db.Queries) error {
-		if err := insertNamespaceRow(ctx, q, codec.ToNamespaceRow(ns)); err != nil {
+	return openTx(ctx, s.inTx, func(open auditlock.Open) error {
+		if err := insertNamespaceRow(ctx, open.Queries(), codec.ToNamespaceRow(ns)); err != nil {
 			return err
 		}
 
-		locked, err := auditlock.Fence(ctx, q, fence)
+		locked, err := auditlock.Fence(ctx, open, fence)
 		if err != nil {
 			return err
 		}
@@ -1532,7 +1532,7 @@ func (s *Store) runTx(ctx context.Context, fn func(q *db.Queries) error, before 
 func (s *Store) runTxHandle(
 	ctx context.Context, fn func(tx pgx.Tx, q *db.Queries) error, before func(tx pgx.Tx) error,
 ) error {
-	err := pgx.BeginTxFunc(ctx, s.txs, writeTxOptions(), func(tx pgx.Tx) error {
+	return s.runAttemptTx(ctx, nil, func(tx pgx.Tx) error {
 		if before != nil {
 			if err := before(tx); err != nil {
 				return err
@@ -1541,7 +1541,16 @@ func (s *Store) runTxHandle(
 
 		return fn(tx, s.queries.WithTx(tx))
 	})
+}
+
+// runAttemptTx distinguishes an item key deadline from the hold limit before
+// logging a timeout, including one at commit. A write without a key passes nil.
+func (s *Store) runAttemptTx(ctx context.Context, attempt *itemKeyAttempt, fn func(pgx.Tx) error) error {
+	err := pgx.BeginTxFunc(ctx, s.txs, writeTxOptions(), fn)
 	if err != nil {
+		err = attempt.attemptError(err)
+		s.logHoldLimit(ctx, err)
+
 		return fmt.Errorf("transaction: %w", err)
 	}
 
@@ -1568,8 +1577,9 @@ func readWritable(
 }
 
 // writableRead is what readWritableOrdered runs after it takes the write lock: the
-// statement order, which can be empty and which takes a lock, and then the read sql.
-// Each one takes fenceName, when it is set, as its only argument.
+// statement order, which can be empty and which takes a lock, then the shared form of the
+// write queue of fenceName, when it is set, and then the read sql. Each one takes
+// fenceName, when it is set, as its only argument.
 type writableRead struct {
 	fenceName *string
 	sql       string
@@ -1618,7 +1628,7 @@ func readStateCause(ctx context.Context, err error) error {
 
 	// A statement that did not run, or that took no lock, says nothing about the
 	// state either.
-	if errors.Is(err, errPlaceholders) || errors.Is(err, errNoOrderLock) {
+	if errors.Is(err, errPlaceholders) || errors.Is(err, errNoOrderLock) || errors.Is(err, auditlock.ErrNoQueue) {
 		return err
 	}
 
@@ -1633,16 +1643,16 @@ func readStateCause(ctx context.Context, err error) error {
 // appends of a namespace has no key there.
 var errNoOrderLock = errors.New("the connection has no search path, so the append has no lock")
 
-// takeOrderLock reads the answer of the statement writableRead.order. It fails when the
-// statement took no lock, so no write continues without it.
-func takeOrderLock(results pgx.BatchResults) error {
+// takeOrderLock reads the answer of a statement that takes a lock of a namespace. It
+// returns none when the statement took no lock, so no write continues without it.
+func takeOrderLock(results pgx.BatchResults, none error) error {
 	tag, err := results.Exec()
 	if err != nil {
-		return fmt.Errorf("lock the audit scope of the namespace: %w", err)
+		return fmt.Errorf("lock the namespace: %w", err)
 	}
 
 	if tag.RowsAffected() != 1 {
-		return errNoOrderLock
+		return none
 	}
 
 	return nil
@@ -1672,6 +1682,10 @@ func (r writableRead) send(ctx context.Context, tx pgx.Tx) (writableRow, error) 
 		err = errors.Join(err, statementOf(r.order).queue(&batch, args...))
 	}
 
+	if r.fenceName != nil {
+		err = errors.Join(err, statementOf(auditlock.SharedQueueSQL).queue(&batch, args...))
+	}
+
 	err = errors.Join(err, statementOf(r.sql).queue(&batch, args...))
 	if err != nil {
 		return out, err
@@ -1681,7 +1695,11 @@ func (r writableRead) send(ctx context.Context, tx pgx.Tx) (writableRow, error) 
 
 	_, lockErr := results.Exec()
 	if lockErr == nil && r.order != "" {
-		lockErr = takeOrderLock(results)
+		lockErr = takeOrderLock(results, errNoOrderLock)
+	}
+
+	if lockErr == nil && r.fenceName != nil {
+		lockErr = takeOrderLock(results, auditlock.ErrNoQueue)
 	}
 
 	var scanErr error
@@ -1821,9 +1839,16 @@ func readConflict(err error) error {
 // and it queues behind an enter that waits for the outer one: a deadlock.
 // Take the state check once, in the outermost transaction.
 func (s *Store) inFencedTx(ctx context.Context, fence namespace.Fence, fn func(q *db.Queries) error) error {
+	return s.inFencedAttemptTx(ctx, fence, nil, fn)
+}
+
+// inFencedAttemptTx is inFencedTx with the item key deadline of the write.
+func (s *Store) inFencedAttemptTx(
+	ctx context.Context, fence namespace.Fence, attempt *itemKeyAttempt, fn func(q *db.Queries) error,
+) error {
 	name := fence.Namespace.String()
 
-	return s.runTx(ctx, fn, func(tx pgx.Tx) error {
+	return s.runAttemptTx(ctx, attempt, func(tx pgx.Tx) error {
 		version, err := readWritable(ctx, tx, readStateAndFenceSQL, &name, s.binaryVersion)
 		if err != nil {
 			return err
@@ -1837,8 +1862,15 @@ func (s *Store) inFencedTx(ctx context.Context, fence namespace.Fence, fn func(q
 			return namespace.ErrFenced
 		}
 
-		return nil
+		return fn(s.queries.WithTx(tx))
 	})
+}
+
+// openTx runs fn in a transaction of run with the auditlock.Open that an exclusive lock
+// of a namespace needs. run is a runner that locks no namespace: inTx, inControlTx or
+// inMinimumTx.
+func openTx(ctx context.Context, run txRunner, fn func(open auditlock.Open) error) error {
+	return run(ctx, func(q *db.Queries) error { return fn(auditlock.NewOpen(q)) })
 }
 
 // inSharedAppendTx is inFencedTx for a write that appends audit entries, or can

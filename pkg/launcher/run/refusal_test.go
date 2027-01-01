@@ -1,7 +1,9 @@
 package run_test
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -394,6 +396,47 @@ func TestStopBeforeProcessStart(t *testing.T) {
 	}
 }
 
+// TestTheBeginOfAStepComesBeforeItsProcess proves that the server records the
+// begin of a step before the program starts. A restore reads a job with no begun
+// step as a job that changed nothing, so a program must never start first.
+func TestTheBeginOfAStepComesBeforeItsProcess(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		answer  *session.Response
+		started bool
+	}{
+		{"the server records the begin", nil, true},
+		{"the server does not record the begin", refusal(400, protocol.ErrorInvalid), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			marker := filepath.Join(t.TempDir(), "started")
+			f := newFake(step("apply", "touch", marker))
+
+			f.begin = func(string) *session.Response {
+				if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("the program ran before the begin of its step: stat = %v", err)
+				}
+
+				return tc.answer
+			}
+
+			wantExit(t, config(t, f), launcher.ExitOK)
+
+			if _, err := os.Stat(marker); (err == nil) != tc.started {
+				t.Errorf("the program started = %t, want %t", err == nil, tc.started)
+			}
+
+			if f.finish == nil || f.finish.Succeeded != tc.started {
+				t.Errorf("finish = %+v, want succeeded = %t", f.finish, tc.started)
+			}
+		})
+	}
+}
+
 // TestALinkOutOfTheCheckoutIsRefused checks the directory of a step through
 // a link that leaves the checkout.
 func TestALinkOutOfTheCheckoutIsRefused(t *testing.T) {
@@ -481,8 +524,9 @@ func TestUnsupportedAssignments(t *testing.T) {
 			"the phase changes resources, and the assignment has no source",
 		},
 		{
-			"file set", func(f *fakeServer) { f.assignment.FileSet = fileSet() }, launcher.ExitSource,
-			"cannot download a file set",
+			"a change with a file set", func(f *fakeServer) {
+				f.assignment.Phase, f.assignment.FileSet = "apply", fileSet()
+			}, launcher.ExitSource, "",
 		},
 		{
 			"source and file set", func(f *fakeServer) {

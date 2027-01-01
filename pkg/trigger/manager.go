@@ -174,9 +174,9 @@ func (m *Manager) Create(ctx context.Context, caller identity.Principal, info Re
 
 // SaverOK reports whether the last saver of t still holds the actions of a
 // start now. A trigger whose saver does not needs a new save, and the console
-// says so.
+// says so. It starts nothing, so a "no" gets no record.
 func (m *Manager) SaverOK(ctx context.Context, t *Trigger) bool {
-	return m.savers.CheckStart(ctx, *t) == nil
+	return m.savers.StillHolds(ctx, *t) == nil
 }
 
 // CanRead reports whether caller holds unit:read on unit. A refusal and a unit
@@ -184,6 +184,18 @@ func (m *Manager) SaverOK(ctx context.Context, t *Trigger) bool {
 // error, so that the caller of CanRead can log it.
 func (m *Manager) CanRead(ctx context.Context, caller identity.Principal, unit graph.Unit) (bool, error) {
 	_, err := m.readable(ctx, caller, unit)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+
+	return err == nil, err
+}
+
+// ShowsUnit gives the answer of CanRead for a part of an answer that the caller
+// did not ask for, for example the name of a source. It refuses nothing, so a
+// "no" gets no record.
+func (m *Manager) ShowsUnit(ctx context.Context, caller identity.Principal, unit graph.Unit) (bool, error) {
+	_, err := m.shown(ctx, caller, unit)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
@@ -621,12 +633,35 @@ func (m *Manager) authorizeUnit(ctx context.Context, caller identity.Principal, 
 // readable checks unit:read on unit for a read. Every refusal, and a unit that
 // is gone, is ErrNotFound.
 func (m *Manager) readable(ctx context.Context, caller identity.Principal, unit graph.Unit) (identity.Object, error) {
+	return m.readableBy(ctx, m.authorizer.Authorize, caller, unit)
+}
+
+// shown gives the answer of readable for a part of an answer that the caller did
+// not ask for. A "no" gets no record.
+func (m *Manager) shown(ctx context.Context, caller identity.Principal, unit graph.Unit) (identity.Object, error) {
+	return m.readableBy(ctx, m.probe, caller, unit)
+}
+
+// probe asks the authorizer a question that refuses nothing.
+func (m *Manager) probe(
+	ctx context.Context, caller identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	return identity.Probe(ctx, m.authorizer, caller, action, obj)
+}
+
+// ask is a question to the authorizer.
+type ask func(context.Context, identity.Principal, identity.Action, identity.Object) error
+
+// readableBy is readable with the question to the authorizer.
+func (m *Manager) readableBy(
+	ctx context.Context, may ask, caller identity.Principal, unit graph.Unit,
+) (identity.Object, error) {
 	obj, err := m.units.Object(ctx, unit)
 	if err != nil {
 		return identity.Object{}, notFound(err)
 	}
 
-	err = m.authorizer.Authorize(ctx, caller, identity.ActionUnitRead, obj)
+	err = may(ctx, caller, identity.ActionUnitRead, obj)
 
 	switch {
 	case err == nil:
@@ -663,7 +698,7 @@ func (m *Manager) named(ctx context.Context, caller identity.Principal, err erro
 	readable := make(map[graph.Unit]bool, len(cycle.Path))
 
 	for _, u := range cycle.Path {
-		obj, check := m.readable(ctx, caller, u)
+		obj, check := m.shown(ctx, caller, u)
 		if check != nil {
 			continue
 		}

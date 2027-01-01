@@ -69,6 +69,7 @@ func NewPair(ctx context.Context, tb testing.TB, cli Install, store Store) *Pair
 		issuer:                 nil,
 		ldap:                   nil,
 		ldapGroups:             false,
+		storedLDAP:             nil,
 	})
 	dst := newInprocessEnv(ctx, envInput{
 		disableJournaling:      false,
@@ -94,6 +95,7 @@ func NewPair(ctx context.Context, tb testing.TB, cli Install, store Store) *Pair
 		issuer:                 nil,
 		ldap:                   nil,
 		ldapGroups:             false,
+		storedLDAP:             nil,
 	})
 
 	return &Pair{Src: src, Dst: dst}

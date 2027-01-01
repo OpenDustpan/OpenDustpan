@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,14 +44,14 @@ type jobResponse struct {
 	Wait          string                  `json:"wait,omitempty"`
 	// WaitsFor is the ID of the job or of the change freeze that holds a queued
 	// job, or the kind of the object with the manual lock that holds it.
-	WaitsFor     string           `json:"waitsFor,omitempty"`
-	Reason       string           `json:"reason,omitempty"`
-	Location     locationResponse `json:"location"`
-	Pool         string           `json:"pool,omitempty"`
-	PoolID       string           `json:"poolID,omitempty"`
-	Profile      string           `json:"profile,omitempty"`
-	Defaulted    []string         `json:"defaulted,omitempty"`
-	RefProtected bool             `json:"refProtected"`
+	WaitsFor     string            `json:"waitsFor,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	Location     locationResponse  `json:"location"`
+	Pool         string            `json:"pool,omitempty"`
+	PoolID       string            `json:"poolID,omitempty"`
+	Profiles     []profileResponse `json:"profiles,omitempty"`
+	Defaulted    []string          `json:"defaulted,omitempty"`
+	RefProtected bool              `json:"refProtected"`
 	// Execution tells where the steps and the time limits of a runner job came
 	// from. A write-back job has none.
 	Execution *executionResponse `json:"execution,omitempty"`
@@ -77,6 +78,7 @@ type jobResponse struct {
 	WriteBack *writeBackResponse `json:"writeBack,omitempty"`
 	Notice    string             `json:"notice,omitempty"`
 	Delivery  *deliveryResponse  `json:"delivery,omitempty"`
+	Push      *pushResponse      `json:"push,omitempty"`
 	Cleanup   *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed    *closedResponse    `json:"closed,omitempty"`
 	// Restored is the mark of the restore that rolled the job back.
@@ -102,6 +104,43 @@ type restoredResponse struct {
 	At      time.Time `json:"at"`
 	// StateInBackup is the state of the job in the backup.
 	StateInBackup string `json:"stateInBackup"`
+	// Live is what the job did when the restore replaced the data. It is absent
+	// when no change of the job ran or had begun at that time.
+	Live *liveJobResponse `json:"live,omitempty"`
+}
+
+// liveStateUnknown is the state of a job whose stored record did not decode when
+// the restore replaced the data.
+const liveStateUnknown = "unknown"
+
+// liveJobResponse is what a job did when a restore replaced the data. The result of its
+// change is not known.
+type liveJobResponse struct {
+	// State is the state of the job, or "unknown".
+	State string `json:"state"`
+	// Step is the step that had begun and that makes a change. It is absent when
+	// the job had recorded no such step in the phase of the change.
+	Step string `json:"step,omitempty"`
+	// Branch is the branch of a write-back whose commit had begun. The commit can
+	// exist there.
+	Branch string `json:"branch,omitempty"`
+}
+
+// restoredOf returns the mark of the restore m, or nil for none.
+func restoredOf(m *job.RestoreMark) *restoredResponse {
+	if m == nil {
+		return nil
+	}
+
+	out := &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State), Live: nil}
+
+	if m.Live != nil {
+		out.Live = &liveJobResponse{
+			State: cmp.Or(string(m.Live.State), liveStateUnknown), Step: m.Live.Step, Branch: m.Live.Branch,
+		}
+	}
+
+	return out
 }
 
 // executionResponse is the evidence of the execution settings of a job.
@@ -381,6 +420,15 @@ type cleanupResponse struct {
 	Branch string    `json:"branch"`
 	Reason string    `json:"reason,omitempty"`
 	At     time.Time `json:"at"`
+}
+
+// pushResponse is what the server knows about the direct push of an ended job that has no
+// delivery. Cause and At are there only for a push that made no commit.
+type pushResponse struct {
+	Result string     `json:"result"`
+	Cause  string     `json:"cause,omitempty"`
+	Reason string     `json:"reason"`
+	At     *time.Time `json:"at,omitempty"`
 }
 
 type closedResponse struct {
@@ -696,7 +744,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Location:           answerLocation(&j.Spec),
 		Pool:               "",
 		PoolID:             j.Spec.Pool,
-		Profile:            j.Spec.Profile,
+		Profiles:           profilesOf(&j.Spec),
 		Defaulted:          slices.Clone(j.Spec.Defaulted),
 		RefProtected:       j.Spec.RefProtected,
 		RequiredLabels:     requiredLabelsOf(&j.Spec),
@@ -714,8 +762,9 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		WriteBack:          writeBackOf(j),
 		Notice:             "",
 		Delivery:           deliveryOf(j.Delivery),
+		Push:               pushOf(j),
 		Cleanup:            cleanupOf(j),
-		Closed:             nil,
+		Closed:             closedOf(j),
 		Verification:       string(j.Verification),
 		VerifiedBy:         string(note.Rule),
 		VerificationReason: note.Reason,
@@ -723,7 +772,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		CreatedAt:          j.CreatedAt,
 		UpdatedAt:          j.UpdatedAt,
 		TokenLimit:         tokenLimitOf(j),
-		Restored:           nil,
+		Restored:           restoredOf(j.Restored),
 		Execution:          executionOf(&j.Spec),
 	}
 
@@ -732,16 +781,6 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	}
 
 	fillStartAction(j, &out)
-
-	fillJobDetails(j, &out)
-
-	return out
-}
-
-func fillJobDetails(j *job.Job, out *jobResponse) {
-	if m := j.Restored; m != nil {
-		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}
-	}
 
 	if j.BreakGlass != nil {
 		bg := breakGlassBody(*j.BreakGlass)
@@ -752,9 +791,16 @@ func fillJobDetails(j *job.Job, out *jobResponse) {
 		out.Trigger = &triggerResponse{ID: j.Trigger.ID, Saver: j.Trigger.Saver}
 	}
 
-	if c := j.Closed; c != nil {
-		out.Closed = &closedResponse{VersionID: c.VersionID, Commit: c.Commit, At: c.At}
+	return out
+}
+
+// closedOf returns the version and commit that closed the job, if any.
+func closedOf(j *job.Job) *closedResponse {
+	if j.Closed == nil {
+		return nil
 	}
+
+	return &closedResponse{VersionID: j.Closed.VersionID, Commit: j.Closed.Commit, At: j.Closed.At}
 }
 
 // toRefusals returns the refusals of a phase, and an empty list for none.
@@ -800,6 +846,20 @@ func verificationNoteOf(j *job.Job) job.VerificationNote {
 	}
 
 	return *j.VerificationNote
+}
+
+func pushOf(j *job.Job) *pushResponse {
+	result, reason, ok := j.PushResult()
+	if !ok {
+		return nil
+	}
+
+	out := pushResponse{Result: string(result), Cause: "", Reason: reason, At: nil}
+	if n := j.NoPush; n != nil {
+		out.Cause, out.At = string(n.Cause), timeOrNil(n.At)
+	}
+
+	return &out
 }
 
 func cleanupOf(j *job.Job) *cleanupResponse {

@@ -250,6 +250,7 @@ func (s *Updates) builtCheckpoint(ref Ref, u Update, document []byte) (Checkpoin
 	}
 
 	return Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt:       s.clock(),
 		Features:      in.Features,
@@ -262,8 +263,8 @@ func (s *Updates) builtCheckpoint(ref Ref, u Update, document []byte) (Checkpoin
 		Digest:        sha256.Sum256(in.Deployment),
 		Invalid:       false,
 		BlobKey:       "",
-		BlobSize:      0,
-		BlobMD5:       [md5.Size]byte{},
+		BlobSize:      0, Size: 0,
+		BlobMD5: [md5.Size]byte{},
 
 		// The commit of the build sets the start of its attempt.
 		AttemptStartedAt: time.Time{}, Origin: identity.StateOrigin{Job: "", Commit: ""},
@@ -293,7 +294,7 @@ func (s *Updates) publishBuiltCheckpoint(
 // of the update. The blob has the key of its own attempt. A retry after a
 // first attempt whose commit never landed writes a new blob, and the sweep
 // collects the blob of the first attempt.
-func (s *Updates) stageBuiltCheckpoint(ctx context.Context, save builtSave, publish builtPublisher) error {
+func (s *Updates) stageBuiltCheckpoint(ctx context.Context, save *builtSave, publish builtPublisher) error {
 	key, err := checkpointBlobKey(save.blobs, save.stackID, save.id, 0)
 	if err != nil {
 		return fmt.Errorf("save built checkpoint of update %s: %w", save.id, err)
@@ -311,7 +312,7 @@ func (s *Updates) stageBuiltCheckpoint(ctx context.Context, save builtSave, publ
 
 // builtRow returns the checkpoint row write of save under key: the built
 // deployment with the lease that authorized it.
-func builtRow(save builtSave, key blob.Key) checkpointSave {
+func builtRow(save *builtSave, key blob.Key) checkpointSave {
 	return checkpointSave{
 		ref: save.ref, id: save.id, stackID: save.stackID, fence: save.fence, lease: save.built.Lease,
 		in: CheckpointInput{
@@ -321,7 +322,7 @@ func builtRow(save builtSave, key blob.Key) checkpointSave {
 			Sequence:      0,
 			Invalid:       false,
 		},
-		digest: save.built.Digest, key: key, origin: save.origin, blobs: save.blobs,
+		digest: save.built.Digest, key: key, origin: save.origin, blobs: save.blobs, current: nil,
 	}
 }
 
@@ -341,6 +342,7 @@ func (s *Updates) commitBuiltRow(
 	ctx context.Context, save checkpointSave, attempt builtAttempt, publish builtPublisher,
 ) error {
 	cp := Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt:       s.clock(),
 		Features:      save.in.Features,
@@ -353,9 +355,9 @@ func (s *Updates) commitBuiltRow(
 		Digest:        save.digest,
 		Invalid:       false,
 		BlobKey:       save.key,
-		BlobSize:      attempt.size,
-		BlobMD5:       attempt.sum,
-		Origin:        save.origin,
+		BlobSize:      attempt.size, Size: 0,
+		BlobMD5: attempt.sum,
+		Origin:  save.origin,
 
 		AttemptStartedAt: attempt.started,
 	}
@@ -474,7 +476,7 @@ func (s *Updates) buildBeforeEnd(ctx context.Context, ref Ref, id UpdateID, u Up
 	}
 
 	return s.stageBuiltCheckpoint(
-		ctx, builtSave{
+		ctx, &builtSave{
 			ref: ref, id: id, stackID: st.ID, fence: ns.Fence(),
 			built: built, origin: u.Origin(), blobs: bl,
 		}, s.publishBuiltCheckpoint,

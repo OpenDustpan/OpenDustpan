@@ -33,15 +33,21 @@ import (
 
 // subjectAuthenticator signs a token in as the subject the token names:
 // "admin" is the bootstrap administrator, and every other token is a
-// principal with no administrator flag.
+// principal with no administrator flag. The bootstrap administrator comes from
+// the real static token. "embedder" is an administrator with the same
+// exported fields that no static token made.
 type subjectAuthenticator struct{}
 
-func (subjectAuthenticator) AuthenticateToken(_ context.Context, token string) (identity.Principal, error) {
+func (subjectAuthenticator) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
+	if token == "admin" {
+		return staticAdmin(ctx, token)
+	}
+
 	return identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 		Subject:        token,
 		DisplayName:    token,
-		Admin:          token == "admin",
+		Admin:          token == "embedder",
 		TokenID:        "",
 		TokenExpiresAt: time.Time{},
 		Kind:           "",
@@ -305,6 +311,23 @@ func accessFixtureKeys(t *testing.T, st *sqlite.Store, signIn *apiserver.SignIn)
 	return newHostMiddleware(t, st)
 }
 
+// newAccessSessions returns the session service and the session policies of st.
+func newAccessSessions(t *testing.T, st *sqlite.Store) (*session.Sessions, *session.Policies) {
+	t.Helper()
+
+	sessions, err := session.NewSessions(session.SessionsConfig{Store: st, Providers: st, Inactivity: nil, Now: nil})
+	if err != nil {
+		t.Fatalf("sessions: %v", err)
+	}
+
+	policies, err := session.NewPolicies(session.PolicyConfig{Store: st, Now: nil})
+	if err != nil {
+		t.Fatalf("session policies: %v", err)
+	}
+
+	return sessions, policies
+}
+
 func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(access.Store) access.Store) accessFixture {
 	t.Helper()
 
@@ -413,14 +436,12 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		t.Fatalf("token service: %v", err)
 	}
 
-	sessions, err := session.NewSessions(session.SessionsConfig{Store: st, Providers: st, Inactivity: nil, Now: nil})
-	if err != nil {
-		t.Fatalf("sessions: %v", err)
-	}
+	sessions, policies := newAccessSessions(t, st)
 
 	passwords := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	signIn := &apiserver.SignIn{
+		Directories:         nil,
 		Rebind:              nil,
 		CASAllowedRanges:    nil,
 		HeaderAllowedRanges: nil,
@@ -445,7 +466,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		PasskeySignIn:       nil,
 		PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
 		PasskeyLimiter: nil,
-		SecondFactor:   nil, MFA: nil,
+		SecondFactor:   nil, MFA: nil, EnrollmentCodes: nil, TOTPEnrollment: nil,
 	}
 	if parts.tweak != nil {
 		parts.tweak(signIn, st)
@@ -494,7 +515,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		AuditSinks:         nil,
 		Gates:              nil,
 		UnitLocks:          nil,
-		SessionPolicy:      nil,
+		SessionPolicy:      policies,
 		SessionKeys:        nil,
 		SignIn:             consoleOf(parts, signIn),
 		ConsoleSignIn:      conditionOf(parts),

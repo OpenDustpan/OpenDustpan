@@ -35,7 +35,7 @@ func restoreOnto(t *testing.T, src, dst PortableRestoreStore) *portableSink {
 
 	sink, sum, files := exportPortable(t, src)
 
-	if _, err := dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, dst)); err != nil {
+	if _, err := dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, dst)); err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}
 

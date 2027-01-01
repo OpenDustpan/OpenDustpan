@@ -437,9 +437,6 @@ func TestRequestLogMissingHeaderWarnsOnce(t *testing.T) {
 func TestNewServerRefusesBadProxySettings(t *testing.T) {
 	t.Parallel()
 
-	st, blobs, authn := requireServerPorts(t)
-	full := fullServerOptions(t, st, blobs, authn)
-
 	cases := []struct {
 		name  string
 		extra dustpan.Option
@@ -466,7 +463,9 @@ func TestNewServerRefusesBadProxySettings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts := append(append([]dustpan.Option(nil), full...), tc.extra)
+			// Each server writes to its store at the start, so no two share one.
+			st, blobs, authn := requireServerPorts(t)
+			opts := append(fullServerOptions(t, st, blobs, authn), tc.extra)
 
 			if _, err := dustpan.NewServer(opts...); err == nil {
 				t.Fatalf("NewServer with %s succeeded", tc.name)

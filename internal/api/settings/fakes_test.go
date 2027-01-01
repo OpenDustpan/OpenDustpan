@@ -617,6 +617,7 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 		Authenticator: tokenAuthenticator{}, Authorizer: r.authz, Audit: r.audit, OnAuditFailure: nil,
 		DenialLimiter: nil, Sessions: nil, Logger: slog.New(slog.DiscardHandler),
 		Execution: executionOf(t, r.store),
+		Coverage:  nil,
 	}
 	if opts.withoutReplayRecords {
 		cfg.Idempotency, cfg.Records = nil, nil

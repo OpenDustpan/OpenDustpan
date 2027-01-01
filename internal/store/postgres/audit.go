@@ -164,6 +164,13 @@ func (s *Store) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, e
 // outside such a transaction.
 type serverAuditTx struct {
 	q *db.Queries
+	// open lets the transaction lock namespaces alone, after the lock of @server.
+	open auditlock.Open
+}
+
+// onQueries returns fn as a step of a transaction that holds the lock of @server.
+func onQueries(fn func(q *db.Queries) error) func(tx serverAuditTx) error {
+	return func(tx serverAuditTx) error { return fn(tx.q) }
 }
 
 // Queries implements lockedTx.
@@ -217,12 +224,14 @@ func takeServerAuditLock(ctx context.Context, q *db.Queries) error {
 // an append of an entry of @server that runs without the lock does not
 // compile.
 func runServerAuditTx(ctx context.Context, run txRunner, fn func(tx serverAuditTx) error) error {
-	return run(ctx, func(q *db.Queries) error {
+	return openTx(ctx, run, func(open auditlock.Open) error {
+		q := open.Queries()
+
 		if err := takeServerAuditLock(ctx, q); err != nil {
 			return err
 		}
 
-		return fn(serverAuditTx{q: q})
+		return fn(serverAuditTx{q: q, open: open.WithServerLock()})
 	})
 }
 
@@ -244,7 +253,7 @@ func (s *Store) inServerAuditTxHandle(
 			return err
 		}
 
-		return fn(tx, serverAuditTx{q: q})
+		return fn(tx, serverAuditTx{q: q, open: auditlock.NewOpen(q).WithServerLock()})
 	}, func(tx pgx.Tx) error {
 		_, err := readWritable(ctx, tx, readStateSQL, nil, s.binaryVersion)
 
@@ -379,11 +388,26 @@ func (s *Store) inLockedFencedAuditedTxOf(
 	return s.inLockedFencedAuditedTxThen(ctx, fence, e, fn, noLastStep)
 }
 
-// inLockedFencedAuditedTxThen is inLockedFencedAuditedTxOf with a last
-// step. last runs after the append, as the last step
-// of the transaction, for example to store the answer of a keyed request.
+// inLockedFencedAuditedTxThen is inLockedFencedAuditedTxOf with a last step.
+// last runs after the append, as the last step of the transaction, for example
+// to store the answer of a keyed request.
 func (s *Store) inLockedFencedAuditedTxThen(
 	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn, last func(q *db.Queries) error,
+) error {
+	return s.inLockedFencedAuditedTxOfEntry(
+		ctx,
+		fence,
+		e,
+		fn,
+		func(q *db.Queries, _ audit.Entry) error { return last(q) },
+	)
+}
+
+// inLockedFencedAuditedTxOfEntry is inLockedFencedAuditedTxThen whose last step also gets
+// the stored entry, with its hash.
+func (s *Store) inLockedFencedAuditedTxOfEntry(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(q *db.Queries) error,
+	last func(q *db.Queries, written audit.Entry) error,
 ) error {
 	return s.inLockedAuditedTx(ctx, fence, e, func(locked auditlock.Tx) error { return fn(locked.Queries()) }, last)
 }
@@ -393,34 +417,39 @@ func (s *Store) inLockedFencedAuditedTxThen(
 func (s *Store) inLockedFencedAuditedTxWith(
 	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(locked auditlock.Tx) error,
 ) error {
-	return s.inLockedAuditedTx(ctx, fence, e, fn, noLastStep)
+	return s.inLockedAuditedTx(ctx, fence, e, fn, nil)
 }
 
 // inLockedAuditedTx takes the locks of inLockedFencedAuditedTx. It runs fn, appends
-// the entry that e points to, and runs last.
+// the entry that e points to, and runs then if set.
 func (s *Store) inLockedAuditedTx(
 	ctx context.Context, fence namespace.Fence, e *audit.Entry,
-	fn func(locked auditlock.Tx) error, last func(q *db.Queries) error,
+	fn func(locked auditlock.Tx) error, then func(q *db.Queries, written audit.Entry) error,
 ) error {
 	if err := checkFencedEntry(fence, *e); err != nil {
 		return err
 	}
 
 	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
-		locked, err := auditlock.Fence(ctx, tx.q, fence)
-		if err != nil {
-			return err
+		locked, fenceErr := auditlock.Fence(ctx, tx.open, fence)
+		if fenceErr != nil {
+			return fenceErr
 		}
 
 		if err := fn(locked); err != nil {
 			return err
 		}
 
-		if _, err := appendAuditEntry(ctx, locked, *e); err != nil {
-			return fmt.Errorf("append audit entry: %w", err)
+		written, entryErr := appendAuditEntry(ctx, locked, *e)
+		if entryErr != nil {
+			return fmt.Errorf("append audit entry: %w", entryErr)
 		}
 
-		return last(tx.q)
+		if then == nil {
+			return nil
+		}
+
+		return then(tx.q, written)
 	})
 }
 
@@ -786,8 +815,8 @@ func insertPlacedEntry(
 func (s *Store) inFencedUpdateTx(
 	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
-	return s.inTx(ctx, func(q *db.Queries) error {
-		tx, err := auditlock.Fence(ctx, q, fence)
+	return openTx(ctx, s.inTx, func(open auditlock.Open) error {
+		tx, err := auditlock.Fence(ctx, open, fence)
 		if err != nil {
 			return err
 		}
@@ -802,8 +831,8 @@ func (s *Store) inFencedUpdateTx(
 func (s *Store) inControlFencedUpdateTx(
 	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
-	return s.inControlTx(ctx, func(q *db.Queries) error {
-		tx, err := auditlock.Fence(ctx, q, fence)
+	return openTx(ctx, s.inControlTx, func(open auditlock.Open) error {
+		tx, err := auditlock.Fence(ctx, open, fence)
 		if err != nil {
 			return err
 		}
@@ -819,8 +848,8 @@ func (s *Store) inControlFencedUpdateTx(
 func (s *Store) inMinimumFencedUpdateTx(
 	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
-	return s.inMinimumTx(ctx, func(q *db.Queries) error {
-		tx, err := auditlock.Fence(ctx, q, fence)
+	return openTx(ctx, s.inMinimumTx, func(open auditlock.Open) error {
+		tx, err := auditlock.Fence(ctx, open, fence)
 		if err != nil {
 			return err
 		}

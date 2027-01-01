@@ -22,7 +22,7 @@ func (s *Store) releaseStackWithWriter(ctx context.Context, in *changehold.Relea
 	var snapshot *changehold.StackReplay
 	err := s.inSharedAppendTx(ctx, in.Fence, func(tx auditlock.Tx) error {
 		q := tx.Queries()
-		p, err := prepareStackRelease(ctx, q, in)
+		p, err := prepareStackRelease(ctx, tx, in)
 		if err != nil {
 			return err
 		}

@@ -123,7 +123,7 @@ type CheckoutAnswer struct {
 // RunLimit returns the time after which the program of the child ends itself
 // for the argument list args.
 func RunLimit(args []string) time.Duration {
-	if len(args) != 0 && args[0] == opCheckout {
+	if len(args) != 0 && (args[0] == opCheckout || args[0] == opFiles) {
 		return MaxCheckout + MaxRun
 	}
 
@@ -159,15 +159,23 @@ func CheckoutResult(notes []string, err error) CheckoutAnswer {
 	switch {
 	case err == nil:
 		return CheckoutAnswer{Result: CheckoutOK, Reason: "", Notes: notes}
-	case errors.Is(err, checkout.ErrCorrupt):
+	case refusedFiles(err, false), errors.Is(err, checkout.ErrCorrupt):
 		return CheckoutAnswer{Result: CheckoutCorrupt, Reason: OneReason(err.Error()), Notes: nil}
-	case errors.Is(err, checkout.ErrTooLarge):
+	case refusedFiles(err, true), errors.Is(err, checkout.ErrTooLarge):
 		return CheckoutAnswer{Result: CheckoutTooLarge, Reason: OneReason(err.Error()), Notes: nil}
 	case errors.Is(err, checkout.ErrNotEmpty):
 		return CheckoutAnswer{Result: CheckoutNotEmpty, Reason: OneReason(err.Error()), Notes: nil}
 	default:
 		return CheckoutAnswer{Result: CheckoutFailed, Reason: OneReason(err.Error()), Notes: nil}
 	}
+}
+
+// refusedFiles reports whether err is the refusal of a file set, for a limit or for its
+// content.
+func refusedFiles(err error, tooLarge bool) bool {
+	refusal, ok := errors.AsType[*FileSetError](err)
+
+	return ok && refusal.TooLarge == tooLarge
 }
 
 // parseCheckout checks the arguments of a checkout: it has none.
@@ -195,11 +203,15 @@ func doCheckout(in *IO) error {
 	}
 
 	notes, err := timedCheckout(&input, pack, spool)
-	err = errors.Join(err, pack.Close(), spool.Close())
 
+	return answerCheckout(in.Stdout, notes, errors.Join(err, pack.Close(), spool.Close()))
+}
+
+// answerCheckout writes the answer for the notes and err to w, and returns err.
+func answerCheckout(w io.Writer, notes []string, err error) error {
 	raw, encodeErr := json.Marshal(CheckoutResult(notes, err))
 	if encodeErr == nil {
-		_, encodeErr = in.Stdout.Write(raw)
+		_, encodeErr = w.Write(raw)
 	}
 
 	if encodeErr != nil {
@@ -215,29 +227,12 @@ func doCheckout(in *IO) error {
 func readCheckoutInput(r io.Reader) (CheckoutInput, error) {
 	var none, input CheckoutInput
 
-	raw, err := io.ReadAll(io.LimitReader(r, maxCheckoutInput+1))
-	if err != nil {
-		return none, fmt.Errorf("read the input: %w", err)
+	if err := readInput(r, &input); err != nil {
+		return none, err
 	}
 
-	if len(raw) > maxCheckoutInput {
-		return none, fmt.Errorf("%w: it has more than %d bytes", ErrCheckout, maxCheckoutInput)
-	}
-
-	if err = decodeOne(raw, &input); err != nil {
-		return none, fmt.Errorf("%w: %w", ErrCheckout, err)
-	}
-
-	if input.Millis <= 0 || input.Millis > MaxCheckout.Milliseconds() {
-		return none, fmt.Errorf(
-			"%w: the time is not from 1 to %d milliseconds",
-			ErrCheckout,
-			MaxCheckout.Milliseconds(),
-		)
-	}
-
-	if !cleanAbs(input.Directory) {
-		return none, fmt.Errorf("%w: the directory is not a clean absolute path", ErrCheckout)
+	if err := checkInputPlace(input.Millis, input.Directory); err != nil {
+		return none, err
 	}
 
 	if err := checkCodePaths(&input); err != nil {
@@ -251,6 +246,38 @@ func readCheckoutInput(r io.Reader) (CheckoutInput, error) {
 	return input, nil
 }
 
+// readInput reads exactly one JSON document of at most maxCheckoutInput bytes from r into
+// out, with no unknown field.
+func readInput(r io.Reader, out any) error {
+	raw, err := io.ReadAll(io.LimitReader(r, maxCheckoutInput+1))
+	if err != nil {
+		return fmt.Errorf("read the input: %w", err)
+	}
+
+	if len(raw) > maxCheckoutInput {
+		return fmt.Errorf("%w: it has more than %d bytes", ErrCheckout, maxCheckoutInput)
+	}
+
+	if err = decodeOne(raw, out); err != nil {
+		return fmt.Errorf("%w: %w", ErrCheckout, err)
+	}
+
+	return nil
+}
+
+// checkInputPlace checks the time limit and the directory of an input.
+func checkInputPlace(millis int64, dir string) error {
+	if millis <= 0 || millis > MaxCheckout.Milliseconds() {
+		return fmt.Errorf("%w: the time is not from 1 to %d milliseconds", ErrCheckout, MaxCheckout.Milliseconds())
+	}
+
+	if !cleanAbs(dir) {
+		return fmt.Errorf("%w: the directory is not a clean absolute path", ErrCheckout)
+	}
+
+	return nil
+}
+
 // checkCodePaths checks the paths of input that are in the commit.
 //
 // Defense in depth: the server and the launcher check these paths too; this check stays so
@@ -260,7 +287,12 @@ func checkCodePaths(input *CheckoutInput) error {
 		return fmt.Errorf("%w: the directory of the code location is not a local path", ErrCheckout)
 	}
 
-	for _, path := range input.Outputs {
+	return checkOutputPaths(input.Outputs)
+}
+
+// checkOutputPaths checks the paths of the outputs of a plan phase.
+func checkOutputPaths(outputs []string) error {
+	for _, path := range outputs {
 		if !filepath.IsLocal(path) || filepath.Clean(path) != path {
 			return fmt.Errorf("%w: the path of an output is not a clean local path", ErrCheckout)
 		}

@@ -14,8 +14,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/holdername"
+	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/stackchange"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -149,7 +152,6 @@ func (h *Handler) storeCheckpointVerbatim(
 
 	if req.SequenceNumber < 1 {
 		h.writeError(ctx, w, fmt.Errorf("%w: checkpoint sequence %d", stack.ErrInvalidDelta, req.SequenceNumber))
-
 		return
 	}
 
@@ -235,15 +237,20 @@ type updateResultEvent struct{}
 // answers 409. The server always ends the update that it started. It records
 // the caller as the creator of the import update. The import meets the gates
 // of state.write with the operation kind state-import before the update starts.
+// The gates read what the import changes in the state, and the store saves the
+// state only over the state that the gates read.
 func (h *Handler) importStack(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ref, ok := h.updateRef(w, r)
 	if !ok {
 		return
 	}
 
-	serveBody(h, w, r, checkpointRoute(h, p.Subject, func(w http.ResponseWriter, req *importStackRequest) {
-		h.storeImport(w, r, importCall{principal: p, object: obj, ref: ref, req: req})
-	}))
+	var lease *bodygate.Lease
+	route := checkpointRoute(h, p.Subject, func(w http.ResponseWriter, req *importStackRequest) {
+		h.storeImport(w, r, importCall{principal: p, object: obj, ref: ref, req: req, lease: lease})
+	})
+	route.start = func(open *bodygate.Lease) { lease = open }
+	serveBody(h, w, r, route)
 }
 
 // importCall is one import with its decoded body.
@@ -252,15 +259,12 @@ type importCall struct {
 	object    identity.Object
 	ref       stack.Ref
 	req       *importStackRequest
+	lease     *bodygate.Lease
 }
 
 func (h *Handler) storeImport(w http.ResponseWriter, r *http.Request, call importCall) {
 	ctx := r.Context()
 	p, obj, req := call.principal, call.object, call.req
-
-	if !h.guardStateWrite(w, r, p, obj, checkImport()) {
-		return
-	}
 
 	features, err := stack.ParseFeatures(req.Features)
 	if err != nil {
@@ -277,7 +281,19 @@ func (h *Handler) storeImport(w http.ResponseWriter, r *http.Request, call impor
 		Invalid:       false,
 	}
 
-	u, err := h.updates.Import(ctx, call.ref, p.Subject, in)
+	admitted, ok := h.admitChange(w, r, p, obj, changeCheck{
+		check: checkImport(), lease: call.lease,
+		read: func(reserve func(int64) error) (stackchange.Change, error) {
+			return stackchange.Reader{States: h.updates, Ref: call.ref, Reserve: reserve}.Import(ctx, in)
+		},
+	})
+	if !ok {
+		return
+	}
+
+	defer admitted.release()
+
+	u, err := h.importAdmitted(ctx, call.ref, p.Subject, in, admitted.change)
 	if err != nil {
 		h.writeStateError(w, r, p, obj, err)
 
@@ -338,12 +354,26 @@ func (h *Handler) restoreStack(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 
-	admitted, ok := h.admitStateWrite(w, r, p, obj, checkRestore())
+	admitted, ok := h.admitChange(w, r, p, obj, changeCheck{
+		check: checkRestore(), lease: nil,
+		read: func(reserve func(int64) error) (stackchange.Change, error) {
+			return stackchange.Reader{States: h.updates, Ref: ref, Reserve: reserve}.Restore(ctx, version)
+		},
+	})
 	if !ok {
 		return
 	}
 
-	u, err := h.updates.Restore(ctx, ref, version, p.Subject, restoreEntry(r, p, obj, admitted.Record))
+	defer admitted.release()
+
+	entry := restoreEntry(r, p, obj, admitted.record)
+
+	u, err := h.restoreAdmitted(
+		ctx,
+		restoreCall{ref: ref, version: version, subject: p.Subject},
+		entry,
+		admitted.change,
+	)
 	if err != nil {
 		h.writeStateError(w, r, p, obj, err)
 
@@ -608,8 +638,12 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request, call LeaseC
 // events repeat their sequence and are stored once.
 func (h *Handler) recordEvents(w http.ResponseWriter, r *http.Request, call LeaseCall) {
 	serveBody(h, w, r, bodyRoute[[]stack.Event]{
-		owner: call.Starter, limit: maxEventBatchBytes, tooLarge: stack.ErrTooLarge, decode: decodeEvents,
-		use: func(w http.ResponseWriter, events []stack.Event) { h.storeEvents(w, r, call, events) },
+		owner:    call.Starter,
+		limit:    maxEventBatchBytes,
+		tooLarge: stack.ErrTooLarge,
+		decode:   decodeEvents,
+		use:      func(w http.ResponseWriter, events []stack.Event) { h.storeEvents(w, r, call, events) },
+		start:    nil,
 	})
 }
 
@@ -655,12 +689,7 @@ func (h *Handler) auditItemKeyRefusal(r *http.Request, call LeaseCall) {
 		return
 	}
 
-	p := identity.Principal{
-		Subject: u.CreatedBy, DisplayName: "", Admin: false, TokenID: u.TokenID, TokenExpiresAt: time.Time{},
-		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
-	}
-
-	entry := requestEntry(r, p, obj, auditDetail{
+	entry := requestEntry(r, leaseHolder(u), obj, auditDetail{
 		at:         time.Now().UTC(),
 		action:     string(identity.ActionUnitWrite),
 		version:    call.ID.String(),
@@ -674,6 +703,63 @@ func (h *Handler) auditItemKeyRefusal(r *http.Request, call LeaseCall) {
 	if err := h.appendEntry(ctx, entry); err != nil {
 		h.failAudit(ctx)
 	}
+}
+
+// leaseHolder returns the principal that an audit entry of a lease request names: the
+// creator, the access token and the job of the update. A lease request has no other
+// caller. The principal authorizes nothing.
+func leaseHolder(u stack.Update) identity.Principal {
+	p := identity.Principal{
+		Subject: u.CreatedBy, DisplayName: "", Admin: false, TokenID: u.TokenID, TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: u.JobID,
+	}
+
+	if u.JobID != "" {
+		p.Credential = identity.CredentialJobToken
+	}
+
+	return p
+}
+
+// auditJobLeaseRefusal writes the denied entry of a job that may not use the lease of
+// its update. The refusal stays when the entry is lost: a lost entry is logged and
+// counted.
+func (h *Handler) auditJobLeaseRefusal(r *http.Request, l leaseRefusal) {
+	call := l.call
+	ctx := r.Context()
+
+	obj, err := unitObject(call.Ref)
+	if err != nil {
+		h.failAudit(ctx)
+
+		return
+	}
+
+	// The recorder writes no entry without a subject, so an update with no creator is
+	// a lost entry too.
+	u, err := h.updates.Get(ctx, call.Ref, call.ID)
+	if err != nil || u.CreatedBy == "" {
+		h.failAudit(ctx)
+
+		return
+	}
+
+	// The update keeps its creator, and not the starter of the job. The two can differ,
+	// so the reason says what the subject is. The code keeps these refusals out of the
+	// window of the refusals that the creator causes.
+	// Each request kind has its own window so a renewal cannot hide a state write.
+	// The recorder logs and counts an entry that it cannot write.
+	h.guard.RecordVersion(ctx, r, leaseHolder(u), refusal.Denial{
+		Action: identity.ActionUnitWrite,
+		Object: obj,
+		Reason: "refused " + string(l.request) + " on the job lease. " +
+			"Here the subject is the creator of the update.",
+		ReasonWithin: nil,
+		Window:       0,
+	}, refusal.VersionKey{
+		Hint:    refusal.KeyHint{Code: "job_lease/" + string(l.request), ByClient: false},
+		Version: call.ID.String(),
+	})
 }
 
 // completeUpdate ends the update with the status its client reports.

@@ -226,11 +226,15 @@ Only `DELETE /api/server/principals/{id}/classification` SHALL change a classifi
 
 ### Requirement: No service token for an external service principal
 
-The server SHALL refuse a service token for an external service principal, because it cannot check that the account is active in its source.
+The server SHALL refuse a service token for an external service principal, because it cannot check that the account is active in its source. A token of an external service principal, a personal token whose owner is not a person, and another token whose owner is a person SHALL not authenticate. A removal of a classification SHALL revoke each live token of the principal. A restore SHALL refuse a backup in which an external service principal has a live token.
 
 #### Scenario: Service token
 - **WHEN** an administrator makes a service token for an external service principal
 - **THEN** the answer is 409 `principal.external-token`, no token exists, and the audit log has a denied entry
+
+#### Scenario: Live token that no write of the server made
+- **WHEN** the database has a live token of an external service principal, and a request uses the token
+- **THEN** the answer is the answer of an unknown token, and the audit log has a denied entry with the token and the reason
 
 ### Requirement: Owner and access review
 

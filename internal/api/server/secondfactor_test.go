@@ -451,6 +451,7 @@ func (e secondFactorEnv) checkCookies(t *testing.T, rec *httptest.ResponseRecord
 		}
 	}
 
+	// The sealer makes no access cookie for a session with the generation 0.
 	if !access {
 		t.Error("want an access cookie with the stored session generation")
 	}

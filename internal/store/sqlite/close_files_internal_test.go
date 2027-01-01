@@ -124,7 +124,7 @@ func fileCalls() map[string]func(t *testing.T, s *Store, inside func()) error {
 				inside()
 
 				return sink.read(path)
-			}, sum, files, storetest.StageAs(t, s))
+			}, backup.WantOf(sum), files, storetest.StageAs(t, s))
 
 			return err
 		},
@@ -262,7 +262,7 @@ func TestCallsAfterCloseAreRefused(t *testing.T) {
 	area := backup.StagingArea{Restore: "rst-3sacfrcenfmpuyb6hvys", Token: 1}
 
 	var (
-		want  backup.Summary
+		want  backup.StageWant
 		opts  backup.StageOptions
 		in    backup.RestoreStageInput
 		fence durable.StepFence

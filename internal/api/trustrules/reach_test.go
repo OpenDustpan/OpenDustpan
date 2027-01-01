@@ -103,6 +103,34 @@ func TestCreateNeedsTheReachOfThePrincipal(t *testing.T) {
 	}
 }
 
+// TestCreateNamesTheBreakGlassGrant proves that a site administrator who makes a
+// rule for a holder of the break-glass of a gate in error reads which grant to
+// revoke first.
+func TestCreateNamesTheBreakGlassGrant(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, allActions())
+
+	tm := e.principalWithSubject("tm", "", principal.KindPerson)
+	e.grant(
+		access.Subject{Kind: access.SubjectPrincipal, ID: tm},
+		access.RoleSiteAdministrator,
+		identity.ServerObject(),
+	)
+	e.grant(access.Subject{Kind: access.SubjectPrincipal, ID: e.worker}, access.RoleGateBreaker,
+		identity.NamespaceObject("acme"))
+
+	status, body := e.do(http.MethodPost, rulesURL, personToken, ruleBody("deploy", e.worker))
+	if status != http.StatusForbidden || errorCode(t, body) != errcode.TokenReachExceeded {
+		t.Fatalf("create = %d %s, want 403 %s", status, body, errcode.TokenReachExceeded)
+	}
+
+	if message := errorMessage(t, body); !strings.Contains(message, ": revoke the grant ") ||
+		!strings.Contains(message, `namespace:break-gate-error on "acme" first, then try again`) {
+		t.Errorf("message = %q, want the grant to revoke first", message)
+	}
+}
+
 // TestCreatePassesWhenTheReachCoversThePrincipal proves that a caller whose
 // reach covers the reach of the principal makes the rule.
 func TestCreatePassesWhenTheReachCoversThePrincipal(t *testing.T) {

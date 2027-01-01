@@ -110,6 +110,7 @@ func newRefusalHandler(
 		Audit: records, OnAuditFailure: nil,
 		DenialLimiter: limiter, Sessions: nil, Logger: slog.New(slog.DiscardHandler),
 		Execution: executionOf(t, store),
+		Coverage:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

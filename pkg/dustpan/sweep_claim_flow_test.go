@@ -2,6 +2,7 @@ package dustpan_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,18 +39,32 @@ func flowNow() time.Time {
 	return time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
 }
 
-// flowClock returns a clock that stands at the time of the store st. A server
-// and a runner that share it make proofs that the store accepts, because the
-// store compares the time of a proof with its own clock.
+// flowClock returns a clock that reads the time of the store st. A server and a
+// runner that share it make proofs that the store accepts for the whole test,
+// because the store compares the time of a proof with its own clock. After the
+// store closes, the clock stands.
 func flowClock(t *testing.T, st *sqlite.Store) func() time.Time {
 	t.Helper()
 
-	at, err := st.DatabaseNow(t.Context())
+	last, err := st.DatabaseNow(t.Context())
 	if err != nil {
 		t.Fatalf("read the clock of the store: %v", err)
 	}
 
-	return func() time.Time { return at }
+	ctx := context.WithoutCancel(t.Context())
+
+	var mu sync.Mutex
+
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if at, readErr := st.DatabaseNow(ctx); readErr == nil {
+			last = at
+		}
+
+		return last
+	}
 }
 
 // sweepFlowServer is a built-in server over SQLite with the runner stores and

@@ -2,6 +2,7 @@ package triggers_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -104,13 +105,17 @@ func seedFollows(r *rig, id string) {
 
 func TestHiddenRunAs(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, newAuthorizer(holdsAll()...))
+	auth := newAuthorizer(holdsAll()...)
+	r := newRig(t, auth)
 	seedFollows(r, "prn-private-canary")
 	for _, path := range []string{basePath, basePath + "/trg-follows"} {
 		code, body, _ := do(t, r, http.MethodGet, path, "")
 		if code != http.StatusOK || strings.Contains(body, "private-canary") ||
 			strings.Contains(body, "runAsPrincipal") {
 			t.Fatal("disclosed the run-as ID")
+		}
+		if len(auth.refused) != 0 {
+			t.Errorf("GET %s: refusals = %q, want none for a hidden part", path, auth.refused)
 		}
 	}
 }
@@ -164,13 +169,46 @@ type firstBindAuthorizer struct {
 func (a *firstBindAuthorizer) Authorize(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
+	err := a.Probe(ctx, p, action, obj)
+	if err != nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+
+		a.refused = append(a.refused, string(action)+" "+obj.String())
+	}
+
+	return err
+}
+
+func (a *firstBindAuthorizer) Probe(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
 	if action != identity.ActionPrincipalManageTokens {
-		return a.recordingAuthorizer.Authorize(ctx, p, action, obj)
+		return a.recordingAuthorizer.Probe(ctx, p, action, obj)
 	}
 	if a.binds.Add(1) > 1 {
 		return identity.ErrDenied
 	}
 	return nil
+}
+
+// TestFirstBindRefusals checks that only a real denial enters the refusal log.
+func TestFirstBindRefusals(t *testing.T) {
+	t.Parallel()
+
+	auth := &firstBindAuthorizer{recordingAuthorizer: newAuthorizer(), binds: atomic.Int64{}}
+	var caller identity.Principal
+
+	obj := identity.ServerObject()
+	if err := auth.Probe(t.Context(), caller, identity.ActionUnitRead, obj); !errors.Is(err, identity.ErrDenied) ||
+		len(auth.refused) != 0 {
+		t.Fatalf("probe = %v, refusals = %v, want a quiet denial", err, auth.refused)
+	}
+
+	if err := auth.Authorize(t.Context(), caller, identity.ActionUnitRead, obj); !errors.Is(err, identity.ErrDenied) ||
+		len(auth.refused) != 1 {
+		t.Fatalf("authorize = %v, refusals = %v, want one recorded denial", err, auth.refused)
+	}
 }
 
 // TestRunAsHiddenByHandler proves that the handler checks the action itself:
@@ -191,6 +229,9 @@ func TestRunAsHiddenByHandler(t *testing.T) {
 				"%s: status %d, %d checks of the action, or the ID is in the answer",
 				kind, code, auth.binds.Load(),
 			)
+		}
+		if len(auth.refused) != 0 {
+			t.Errorf("%s: refusals = %q, want none for a hidden part", kind, auth.refused)
 		}
 	}
 }

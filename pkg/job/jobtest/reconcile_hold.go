@@ -272,6 +272,7 @@ func testHoldHostile(t *testing.T, h Harness) {
 		"no wait":                    {Reason: job.WaitNone, For: ""},
 		"unknown reason":             {Reason: "coffee", For: ""},
 		"a wait of a dispatched job": {Reason: job.WaitGitHostBudget, For: ""},
+		"a wait for the gates":       {Reason: job.WaitGatesUnread, For: ""},
 		"a line break":               {Reason: job.WaitUnitBusy, For: "job-1\nlevel=error"},
 		"markup":                     {Reason: job.WaitUnitBusy, For: "<b>job-1</b>"},
 		"a long holder":              {Reason: job.WaitUnitBusy, For: strings.Repeat("a", tooLong)},

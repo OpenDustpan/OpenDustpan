@@ -112,7 +112,7 @@ func signInEntry() audit.Entry {
 func startInput(authTime time.Time) session.Start {
 	return session.Start{
 		AuthTime: authTime, PrincipalID: personID, Provider: "corp", SourceIP: "192.0.2.1", UserAgent: "test",
-		Generation: 0, Stored: false, Reason: "", Alert: nil,
+		Generation: 0, Stored: nil, Reason: "", Alert: nil,
 	}
 }
 
@@ -805,7 +805,7 @@ func TestStartStoredNeedsProviderSessions(t *testing.T) {
 
 	f := newSessionsFixture(t)
 	in := startInput(f.clock.Now())
-	in.Stored = true
+	in.Stored = new(session.ProviderConfig)
 
 	if _, _, err := f.svc.Start(t.Context(), signInEntry(), in); !errors.Is(err, session.ErrMissingDependency) {
 		t.Fatalf("stored start with no provider session store = %v, want ErrMissingDependency", err)

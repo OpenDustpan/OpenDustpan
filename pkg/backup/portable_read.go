@@ -35,13 +35,14 @@ type PortableOpener func(path string) (io.ReadCloser, error)
 type PortableStager interface {
 	// StagePortable loads the table files named by files into the staging
 	// area, reading each file with open. It checks each file against its
-	// descriptor, then the summary against want. It returns ErrCorrupt for a
+	// descriptor, then the summary against want.Summary and the blob
+	// references against want.Blobs with CompareBlobs. It returns ErrCorrupt for a
 	// file that does not match its descriptor, ErrSchemaMismatch for another
 	// schema version, and the check errors of Stager.
 	StagePortable(
 		ctx context.Context,
 		open PortableOpener,
-		want Summary,
+		want StageWant,
 		files []PortableFile,
 		opts StageOptions,
 	) (Summary, error)

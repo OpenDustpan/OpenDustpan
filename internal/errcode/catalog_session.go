@@ -4,6 +4,10 @@ package errcode
 // or with a reason longer than 500 characters.
 const SessionReasonRequired = "session.reason-required"
 
+// SessionEnded is a request whose session was valid at its start and ended
+// before the last byte of its body.
+const SessionEnded = "session.ended"
+
 // sessionSpecs are the codes of a request with the session cookie that the
 // session checks refuse, and of a rotation of the session key ring.
 func sessionSpecs() []Spec {
@@ -19,6 +23,7 @@ func sessionSpecs() []Spec {
 			Args:    nil,
 		},
 		{Code: SessionOtherSite, Meaning: "the request has the session cookie and comes from another site", Args: nil},
+		{Code: SessionEnded, Meaning: "the session ended before the server read the complete request", Args: nil},
 		{
 			Code:    SessionReasonRequired,
 			Meaning: "a rotation of the session key ring needs a reason of 1 to 500 characters",

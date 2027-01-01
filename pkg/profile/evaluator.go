@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"time"
 )
@@ -30,13 +31,24 @@ type Evaluator interface {
 	// a source that does not parse or that names $env, and ErrLimit for a
 	// source over the size limit.
 	Reads(source string) ([][]string, error)
+	// Check returns the error that Eval gives for source with any values:
+	// ErrLimit for its size, and ErrReference for a name other than values, a
+	// function that does not exist, and a source that does not compile. It
+	// computes nothing. A caller uses it when it does not have the values yet. It
+	// returns ErrUnfinished when it reaches the time limit or the end of ctx.
+	Check(ctx context.Context, source string) error
 	// Eval computes source against values. It returns ErrReference for a
 	// name other than values, and an error that names the failure for an
 	// expression that does not compute. It returns ErrUnfinished for an
 	// expression that reaches the time limit or the end of ctx, or that finds
-	// no free run. An expression never panics: a panic is an error.
+	// no free run. The error also wraps ErrEvaluatorBusy when no run is free
+	// and context.DeadlineExceeded on a timeout. An expression never panics: a panic is an error.
 	Eval(ctx context.Context, source string, values map[string]any) (Evaluation, error)
 }
+
+// ErrEvaluatorBusy reports an expression that did not run, because each run of the
+// server is in use. The same call can succeed later.
+var ErrEvaluatorBusy = errors.New("no run of an expression is free")
 
 // EvalKinds are the kinds of Evaluation.Kind.
 const (

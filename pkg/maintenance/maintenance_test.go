@@ -89,11 +89,14 @@ type fakeStateStore struct {
 	state    maintenance.State
 	onSet    func()
 	onSetIf  func()
+	getErr   error
 	setIfErr error
+	// entries counts the entries of maintenance mode.
+	entries int64
 }
 
 func (f *fakeStateStore) GetState(context.Context) (maintenance.State, error) {
-	return f.state, nil
+	return f.state, f.getErr
 }
 
 func (f *fakeStateStore) SetState(_ context.Context, state maintenance.State) error {
@@ -106,8 +109,25 @@ func (f *fakeStateStore) SetState(_ context.Context, state maintenance.State) er
 	}
 
 	f.state = state
+	f.count(state)
 
 	return nil
+}
+
+func (f *fakeStateStore) EnterMaintenance(ctx context.Context) (int64, error) {
+	if err := f.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance); err != nil {
+		return 0, err
+	}
+
+	return f.entries, nil
+}
+
+func (f *fakeStateStore) MoveBack(ctx context.Context, entry int64) error {
+	if f.entries != entry {
+		return fmt.Errorf("entry %d is not the last one: %w", entry, maintenance.ErrStateChanged)
+	}
+
+	return f.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }
 
 func (f *fakeStateStore) LeaveMaintenance(ctx context.Context) error {
@@ -140,8 +160,16 @@ func (f *fakeStateStore) SetStateIf(ctx context.Context, expected, next maintena
 	}
 
 	f.state = next
+	f.count(next)
 
 	return nil
+}
+
+// count counts an entry of maintenance mode.
+func (f *fakeStateStore) count(next maintenance.State) {
+	if next == maintenance.StateMaintenance {
+		f.entries++
+	}
 }
 
 // fakeNamespaces answers one namespace whose primary installation is the test installation.
@@ -558,6 +586,11 @@ func (fakeStates) SaveSensitiveMarks(
 	return nil
 }
 
+// RecordClientEncrypted implements workspace.StateStore.
+func (fakeStates) RecordClientEncrypted(context.Context, workspace.StateVersion, namespace.Fence) error {
+	return nil
+}
+
 func (fakeStates) DiscardStateVersion(context.Context, workspace.StateVersionID, namespace.Fence) error {
 	return nil
 }
@@ -649,7 +682,14 @@ func newFixtureWith(
 	}
 
 	f := &fixture{
-		state:        &fakeStateStore{state: maintenance.StateNormal, onSet: nil, onSetIf: nil, setIfErr: nil},
+		state: &fakeStateStore{
+			state:    maintenance.StateNormal,
+			onSet:    nil,
+			onSetIf:  nil,
+			getErr:   nil,
+			setIfErr: nil,
+			entries:  0,
+		},
 		updates:      &fakeUpdates{updates: map[stack.UpdateID]stack.Update{}},
 		workspaces:   &fakeWorkspaces{workspaces: map[workspace.ID]workspace.Workspace{}, released: nil},
 		stacks:       &fakeStacks{stacks: nil},
@@ -1290,6 +1330,10 @@ func (errStore) SetState(context.Context, maintenance.State) error {
 	return errTestUnavailable
 }
 
+func (errStore) EnterMaintenance(context.Context) (int64, error) { return 0, errTestUnavailable }
+
+func (errStore) MoveBack(context.Context, int64) error { return errTestUnavailable }
+
 func (s errStore) LeaveMaintenance(ctx context.Context) error {
 	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }
@@ -1314,6 +1358,14 @@ func (s *countStore) SetState(_ context.Context, state maintenance.State) error 
 	s.state = state
 
 	return nil
+}
+
+func (s *countStore) EnterMaintenance(ctx context.Context) (int64, error) {
+	return 1, s.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance)
+}
+
+func (s *countStore) MoveBack(ctx context.Context, _ int64) error {
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }
 
 func (s *countStore) LeaveMaintenance(ctx context.Context) error {
@@ -1380,6 +1432,14 @@ func (s *flakyStore) SetState(_ context.Context, state maintenance.State) error 
 	s.state = state
 
 	return nil
+}
+
+func (s *flakyStore) EnterMaintenance(ctx context.Context) (int64, error) {
+	return 1, s.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance)
+}
+
+func (s *flakyStore) MoveBack(ctx context.Context, _ int64) error {
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }
 
 func (s *flakyStore) LeaveMaintenance(ctx context.Context) error {
@@ -1503,6 +1563,28 @@ func TestEnterCatchesRacedStart(t *testing.T) {
 
 	if got, err := f.service.Get(ctx); err != nil || got != maintenance.StateNormal {
 		t.Fatalf("state after a raced refused enter = %q, %v, want normal without error", got, err)
+	}
+}
+
+func TestForceEnterReportsRacedWorkWhenStateReadFails(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.state.onSetIf = func() {
+		if f.state.state == maintenance.StateNormal {
+			seedRunningUpdate(t, f, mustRef(t))
+			return
+		}
+
+		f.state.setIfErr = maintenance.ErrStateChanged
+		f.state.getErr = errTestUnavailable
+	}
+
+	_, err := f.service.Enter(t.Context(), true)
+	blocked, ok := errors.AsType[*maintenance.ActiveWorkError](err)
+	if !ok || !errors.Is(err, errTestUnavailable) || !errors.Is(err, maintenance.ErrActiveWork) ||
+		len(blocked.Work) != 1 || blocked.Work[0] != "pulumi:acme/web/prod" {
+		t.Fatalf("forced enter = %v, want the raced update and the state read failure", err)
 	}
 }
 

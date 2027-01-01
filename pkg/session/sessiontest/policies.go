@@ -137,7 +137,7 @@ func (tokenAccountRule) AccountInactive(o session.Owner, p session.AccountPolicy
 
 	return policy.AccountInactiveAt(accesstoken.Owner{
 		ActiveAt: o.ActiveAt, DisabledAt: o.DisabledAt, ID: o.ID, Subject: o.Subject, DisplayName: o.DisplayName,
-		Kind: o.Kind, BreakGlass: o.BreakGlass,
+		Kind: o.Kind, BreakGlass: o.BreakGlass, External: false,
 	}, now)
 }
 
@@ -163,7 +163,7 @@ func testFreshAccountDisable(t *testing.T, a, b Store) {
 
 	_, secret, err := sessions.Start(t.Context(), entry("ses-1", now), session.Start{
 		AuthTime: now, PrincipalID: "prn-1", Provider: "corp-idp", SourceIP: "192.0.2.10", UserAgent: "sessiontest",
-		Generation: 0, Stored: false, Reason: "", Alert: nil,
+		Generation: 0, Stored: nil, Reason: "", Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start session: %v", err)

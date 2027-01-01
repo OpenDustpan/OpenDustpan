@@ -256,7 +256,7 @@ func checkWrapperIDs(ids []string, wrapper Wrapper) error {
 	}
 
 	for _, id := range ids {
-		if id != wrapper.ID() {
+		if !Holds(wrapper, id) {
 			return fmt.Errorf(
 				"server refuses to start: database holds keys wrapped by %q: server holds %q: "+
 					"set DUSTPAN_KEY_ENCRYPTION_KEY or DUSTPAN_KEY_ENCRYPTION_KEY_FILE to the key that wrapped the database "+
@@ -280,7 +280,7 @@ func OpenKey(ctx context.Context, wrapper Wrapper, k WrappedKey) ([]byte, error)
 		return nil, fmt.Errorf("open key of %s: %w", k.Scope, ErrKeyNotConfigured)
 	}
 
-	key, err := wrapper.Unwrap(ctx, k.Ciphertext, k.Scope.aad())
+	key, err := UnwrapStored(ctx, wrapper, k.WrapperID, k.Ciphertext, k.Scope.aad())
 	if err != nil {
 		return nil, fmt.Errorf("open key of %s: %w", k.Scope, err)
 	}

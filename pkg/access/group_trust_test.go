@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -135,6 +136,58 @@ func TestGroupTrustNeedsTheReachOfTheCaller(t *testing.T) {
 				f.grant(t, prn("svc-a"), access.RoleTokenManager, identity.PrincipalObject("prn-svc-b"))
 				f.grant(t, g, access.RoleTokenManager, identity.PrincipalObject("prn-svc-a"))
 				f.grant(t, prn("mia"), access.RoleTokenManager, identity.ServerObject())
+
+				return p
+			},
+		},
+		{
+			allow: true,
+			name:  "a site administrator and a group with the break-glass",
+			seed: func(t *testing.T, f *fixture, g access.Subject) identity.Principal {
+				t.Helper()
+				p := f.person(t, "site")
+				f.grant(t, prn("site"), access.RoleSiteAdministrator, identity.ServerObject())
+				f.grant(t, g, access.RoleGateBreaker, identity.NamespaceObject("acme"))
+
+				return p
+			},
+		},
+		{
+			allow: false,
+			name:  "a group that reaches the break-glass only as a service principal",
+			seed: func(t *testing.T, f *fixture, g access.Subject) identity.Principal {
+				t.Helper()
+				p := f.person(t, "site")
+				f.grant(t, prn("site"), access.RoleSiteAdministrator, identity.ServerObject())
+				f.installationService(t, "prn-svc", "svc")
+				f.grant(t, prn("svc"), access.RoleGateBreaker, identity.NamespaceObject("acme"))
+				f.grant(t, g, access.RoleTokenManager, identity.PrincipalObject("prn-svc"))
+
+				return p
+			},
+		},
+		{
+			allow: false,
+			name:  "a group with the break-glass that also reaches it as a service principal",
+			seed: func(t *testing.T, f *fixture, g access.Subject) identity.Principal {
+				t.Helper()
+				p := f.person(t, "site")
+				f.grant(t, prn("site"), access.RoleSiteAdministrator, identity.ServerObject())
+				f.installationService(t, "prn-svc", "svc")
+				f.grant(t, prn("svc"), access.RoleGateBreaker, identity.NamespaceObject("acme"))
+				f.grant(t, g, access.RoleGateBreaker, identity.NamespaceObject("acme"))
+				f.grant(t, g, access.RoleTokenManager, identity.PrincipalObject("prn-svc"))
+
+				return p
+			},
+		},
+		{
+			allow: false,
+			name:  "a group with the break-glass and a caller who cannot give it",
+			seed: func(t *testing.T, f *fixture, g access.Subject) identity.Principal {
+				t.Helper()
+				p, _ := f.signInManager(t)
+				f.grant(t, g, access.RoleGateBreaker, identity.NamespaceObject("acme"))
 
 				return p
 			},
@@ -587,5 +640,35 @@ func (f *fixture) closeGroup(t *testing.T, id string) {
 	err = f.store.UpdateGroup(t.Context(), g, storetest.ServerChange(time.Unix(1, 0), "group:"+id), nil)
 	if err != nil {
 		t.Fatalf("close the group: %v", err)
+	}
+}
+
+// TestGroupTrustRefusalNamesTheBreakGlass proves that the refusal carries each
+// action that the caller does not hold, also a break-glass action that the
+// caller can give, so the audit entry names it.
+func TestGroupTrustRefusalNamesTheBreakGlass(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	caller := f.person(t, "giver")
+	role := f.customRole(t, identity.ActionServerManageSignIn, identity.ActionInstallationGrantGateBreaker)
+	f.grant(t, prn("giver"), role.ID, identity.ServerObject())
+
+	group := f.group(t, "ops")
+	f.grant(t, group, access.RoleGateBreaker, identity.NamespaceObject("acme"))
+	f.grant(t, group, access.RoleViewer, identity.NamespaceObject("acme"))
+
+	err := trustService(t, f, f.svc, nil).TrustGroup(t.Context(), testEntry(), caller, group.ID)
+
+	refusal, ok := errors.AsType[access.ReachRefusal](err)
+	if !ok {
+		t.Fatalf("trust = %v, want a reach refusal", err)
+	}
+
+	pass := access.HeldAction{
+		Action: identity.ActionNamespaceBreakGateError, Object: identity.NamespaceObject("acme"),
+	}
+	if missing := refusal.MissingActions(); !slices.Contains(missing, pass) || len(missing) < 2 {
+		t.Errorf("missing actions = %+v, want the break-glass and the actions of the viewer", missing)
 	}
 }

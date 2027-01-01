@@ -37,6 +37,11 @@ func TestTombstoneValidate(t *testing.T) {
 		want error
 		name string
 	}{
+		{
+			name: "a blank actor",
+			edit: func(record *history.Tombstone) { record.By.Subject = " \t " },
+			want: history.ErrInvalidTombstone,
+		},
 		{name: "a valid tombstone", edit: func(*history.Tombstone) {}, want: nil},
 		{name: "a unit with no item", edit: func(tb *history.Tombstone) { tb.ItemKeys = nil }, want: nil},
 		{

@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -24,6 +25,15 @@ import (
 // and every SQL store adapter implement it.
 type NamespaceReader interface {
 	GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
+}
+
+// starterClasses tells whether a principal has a classification: a rule made it
+// a service principal after it signed in. The claimer reads it for the starter
+// of a job. The SQL store adapters implement it.
+type starterClasses interface {
+	// IsClassified reports whether the principal with the stable ID
+	// principalID has a classification. An unknown principal has none.
+	IsClassified(ctx context.Context, principalID string) (bool, error)
 }
 
 // ClaimObserver hears how many operations one Claim skipped past the bound
@@ -122,15 +132,22 @@ const ReasonNamespaceMissing = "the namespace of the job does not exist, so its 
 // Each claim meets the gates of the unit again, through the same GateGuard
 // that the start of the job meets. A gate that someone saved after the start
 // covers the job when a runner claims its phase. A claim that an enforced gate
-// covers, or whose gates the guard cannot read, fails the phase in the write
-// that ends the operation, with an audit entry of the refused claim. The
-// runner gets no phase. See gateRefusal.
+// covers fails the phase in the write that ends the operation, with an audit
+// entry of the refused claim. A job whose gates the guard cannot read waits, see
+// waitUnread. The runner gets no phase in both cases. See gateRefusal.
+//
+// The first claim of a dispatched phase also reads the classification of the
+// starter of the job. A starter with a classification fails the phase in the
+// same way. See starterRefusal.
 type DurableClaimer struct {
 	jobs       Store
 	operations durable.Store
 	namespaces NamespaceReader
 	gates      GateGuard
-	applyGate  ApplyClaimGate
+	// classes reads the classification of the starter of a job. A claimer with
+	// a nil reader refuses each dispatched phase of a job that has a starter.
+	classes   starterClasses
+	applyGate ApplyClaimGate
 	// revisions checks the profile revision that the execution settings of a
 	// job fixed. Nil refuses a job that fixed one.
 	revisions revisionCheck
@@ -141,11 +158,14 @@ type DurableClaimer struct {
 	giveBacks *giveBackAudit
 	// others finds another runner for a refused phase, or is nil: then every
 	// runner can take the phase at once.
-	others      otherRunners
-	observer    ClaimObserver
-	pollSkipped func(int64)
-	now         func() time.Time
-	log         *slog.Logger
+	others   otherRunners
+	observer ClaimObserver
+	// findEncryption fills the encryption record that a claim misses. A nil one
+	// leaves the record unknown, and the claim is refused.
+	findEncryption encryptionFinder
+	pollSkipped    func(int64)
+	now            func() time.Time
+	log            *slog.Logger
 }
 
 var _ Claimer = (*DurableClaimer)(nil)
@@ -157,6 +177,13 @@ type ClaimerOption func(*DurableClaimer)
 // audit entries. The default is time.Now.
 func WithClaimerClock(now func() time.Time) ClaimerOption {
 	return func(c *DurableClaimer) { c.now = now }
+}
+
+// WithStarterClasses gives the claimer the reader of the classification of the
+// starter of a job. A claimer that has no reader fails closed: it refuses each
+// dispatched phase of a job that has a starter.
+func WithStarterClasses(classes starterClasses) ClaimerOption {
+	return func(c *DurableClaimer) { c.classes = classes }
 }
 
 // WithClaimerLogger sets the logger that records the end of a phase whose
@@ -226,20 +253,22 @@ func NewClaimer(
 	jobs Store, operations durable.Store, namespaces NamespaceReader, gates GateGuard, opts ...ClaimerOption,
 ) *DurableClaimer {
 	c := &DurableClaimer{
-		jobs:        jobs,
-		operations:  operations,
-		namespaces:  namespaces,
-		gates:       gates,
-		applyGate:   nil,
-		revisions:   nil,
-		denialAudit: nil,
-		remaining:   nil,
-		giveBacks:   nil,
-		others:      nil,
-		now:         time.Now,
-		observer:    NoopClaimObserver{},
-		pollSkipped: nil,
-		log:         slog.New(slog.DiscardHandler),
+		jobs:           jobs,
+		operations:     operations,
+		namespaces:     namespaces,
+		gates:          gates,
+		classes:        nil,
+		applyGate:      nil,
+		revisions:      nil,
+		denialAudit:    nil,
+		remaining:      nil,
+		findEncryption: nil,
+		giveBacks:      nil,
+		others:         nil,
+		now:            time.Now,
+		observer:       NoopClaimObserver{},
+		pollSkipped:    nil,
+		log:            slog.New(slog.DiscardHandler),
 	}
 
 	for _, o := range opts {
@@ -262,6 +291,24 @@ func NewApplyClaimer(cfg ApplyClaimerConfig, opts ...ClaimerOption) (*DurableCla
 	}
 
 	return c, nil
+}
+
+// encryptionFinder finds out from the stored content whether the client encrypted the
+// current state of unit, and stores the answer under fence. An error stores nothing.
+type encryptionFinder func(ctx context.Context, unit identity.Object, fence namespace.Fence) error
+
+// UseEncryptionFinder gives c the function that fills a missing encryption record, for
+// example after a restore. It returns ErrInvalid, and leaves c as it was, for nil.
+func (c *DurableClaimer) UseEncryptionFinder(
+	find func(ctx context.Context, unit identity.Object, fence namespace.Fence) error,
+) error {
+	if find == nil {
+		return fmt.Errorf("%w: no encryption finder", ErrInvalid)
+	}
+
+	c.findEncryption = find
+
+	return nil
 }
 
 // UseApplyGate gives c the gate that denies the end of an apply phase without
@@ -397,6 +444,7 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 				Avoid:         nil,
 				Failure:       durable.Failure{Message: pe.reason, Final: true, RetryAfter: 0},
 				UnstoredState: nil,
+				NoPush:        "",
 			}
 
 			return pe, nil
@@ -455,6 +503,7 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 				Avoid:         nil,
 				Failure:       durable.Failure{Message: why, Final: true, RetryAfter: 0},
 				UnstoredState: nil,
+				NoPush:        "",
 			},
 		}
 	}
@@ -478,6 +527,7 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 			Avoid:         nil,
 			Failure:       noFailure(),
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 	}
 }
@@ -711,7 +761,7 @@ func (c *DurableClaimer) finishEnd(ctx context.Context, j *Job, pc PhaseClaim, o
 			operation: OperationEnd{
 				Claim:   pc.Claim,
 				Kind:    EndComplete,
-				Refusal: "", Reported: true, LeaseLost: o.LeaseLost,
+				Refusal: "", Reported: true, LeaseLost: o.LeaseLost, NoPush: "",
 				Delay:   0,
 				Avoid:   nil,
 				Failure: noFailure(), UnstoredState: o.UnstoredState,
@@ -731,7 +781,7 @@ func (c *DurableClaimer) finishEnd(ctx context.Context, j *Job, pc PhaseClaim, o
 		operation: OperationEnd{
 			Claim:   pc.Claim,
 			Kind:    EndFail,
-			Refusal: "", Reported: true, LeaseLost: o.LeaseLost,
+			Refusal: "", Reported: true, LeaseLost: o.LeaseLost, NoPush: "",
 			Delay:         0,
 			Avoid:         nil,
 			Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
@@ -1139,6 +1189,7 @@ func (c *DurableClaimer) claimOnce(
 				Avoid:         nil,
 				Failure:       durable.Failure{Message: why, Final: true, RetryAfter: 0},
 				UnstoredState: nil,
+				NoPush:        "",
 			},
 		}
 
@@ -1150,6 +1201,10 @@ func (c *DurableClaimer) claimOnce(
 		// The server could not read the gates or the profile revision. No claim
 		// runs without a read, and the phase stays unclaimed, so that a later
 		// poll reads them again.
+		if errors.Is(err, errGatesUnread) {
+			return none, false, holdUnread(op, &j, fence, err)
+		}
+
 		return none, false, hold(op.Claim, j.ID, unreadCode(err), err)
 	}
 
@@ -1158,6 +1213,78 @@ func (c *DurableClaimer) claimOnce(
 	}
 
 	return c.applyClaim(ctx, op, &j, fence)
+}
+
+const (
+	// reasonStarterClassified is the reason of a claim that is refused because
+	// the starter of the job has a classification.
+	reasonStarterClassified = "the claim is refused: the principal that started the job has a classification " +
+		"as a service principal"
+	// reasonNoStarterClasses is the reason of a claim on a claimer with no
+	// reader of the classifications.
+	reasonNoStarterClasses = "the claim is refused: the server cannot check the classification of the principal " +
+		"that started the job"
+	// reasonStarterUnread is the text of the log and of the error of a claim
+	// whose starter cannot be read.
+	reasonStarterUnread = "the claim is refused: the classification of the principal that started the job " +
+		"cannot be read"
+)
+
+// errStarterUnread is the error of a claim whose starter cannot be read. It
+// holds no text of the cause, which only the log shows.
+var errStarterUnread = errors.New(reasonStarterUnread)
+
+// starterRefusal checks the starter of j before the claim op runs a dispatched
+// phase. It returns true and the end of the phase, with the audit entry of the
+// refused claim, when the starter has a classification. A job that waited for a
+// runner, an approval or a state meets this check when its next phase is
+// claimed. The takeover of a running phase does not meet it: a phase that runs
+// goes on to its end. A job with no starter record has nothing to check.
+//
+// Defense in depth: a classification ends the sessions and the tokens of the
+// principal, and a trigger refuses a saver that has one. This check stays so
+// that a job that the principal started before starts no more phases, and it
+// does not rely on either of them.
+func (c *DurableClaimer) starterRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
+	if j.State != StateDispatched || j.StartedByID == "" {
+		return noPhaseEnd(op), false, nil
+	}
+
+	if c.classes == nil {
+		return c.refuseClaim(op, j, reasonNoStarterClasses), true, nil
+	}
+
+	classified, err := c.classes.IsClassified(ctx, j.StartedByID)
+	if err != nil {
+		// The log is the only place that holds the cause, as for the gates.
+		c.log.ErrorContext(ctx, reasonStarterUnread,
+			slog.String("job", logText(string(j.ID))), slog.String("unit", logText(j.Spec.Unit.String())),
+			slog.String("error", logText(err.Error())))
+
+		return noPhaseEnd(op), false, errStarterUnread
+	}
+
+	if classified {
+		return c.refuseClaim(op, j, reasonStarterClassified), true, nil
+	}
+
+	return noPhaseEnd(op), false, nil
+}
+
+// refuseClaim returns the end of the phase of j that the claim op does not run,
+// with the audit entry of the refused claim.
+func (c *DurableClaimer) refuseClaim(op *durable.Operation, j *Job, reason string) phaseEnd {
+	return phaseEnd{
+		event: EventPhaseFailed, reason: reason, delivery: nil,
+		operation: OperationEnd{
+			Claim:   op.Claim,
+			Kind:    EndFail,
+			Refusal: "", Avoid: nil,
+			Reported: false, LeaseLost: false, UnstoredState: nil,
+			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0}, Delay: 0, NoPush: "",
+		},
+		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)}, wait: "",
+	}
 }
 
 // The reasons of a claim that the gates refuse. Each is the reason of the
@@ -1186,6 +1313,10 @@ var errRevisionUnread = errors.New("the server cannot read the profile revision 
 
 // unreadCode returns the code of the give-back for err, an error of claimRefusal.
 func unreadCode(err error) string {
+	if errors.Is(err, errStarterUnread) {
+		return GiveBackStarterUnread
+	}
+
 	if errors.Is(err, errRevisionUnread) {
 		return GiveBackRevisionUnread
 	}
@@ -1202,7 +1333,12 @@ func (c *DurableClaimer) claimRefusal(ctx context.Context, op *durable.Operation
 		return pe, refused, err
 	}
 
-	return c.revisionRefusal(ctx, op, j)
+	pe, refused, err = c.revisionRefusal(ctx, op, j)
+	if err != nil || refused {
+		return pe, refused, err
+	}
+
+	return c.starterRefusal(ctx, op, j)
 }
 
 // noPhaseEnd is the answer of a check that does not refuse the claim op.
@@ -1223,6 +1359,7 @@ func noPhaseEnd(op *durable.Operation) phaseEnd {
 			Avoid:         nil,
 			Failure:       noFailure(),
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 	}
 }
@@ -1237,6 +1374,7 @@ func refusedPhase(op *durable.Operation, reason string, e audit.Entry) phaseEnd 
 			Reported: false, LeaseLost: false, Refusal: "", Delay: 0, Avoid: nil,
 			Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 		entries: []audit.Entry{e},
 	}
@@ -1244,8 +1382,8 @@ func refusedPhase(op *durable.Operation, reason string, e audit.Entry) phaseEnd 
 
 // gateRefusal checks the gates of the unit of j before the claim op runs its
 // phase. It returns true and the end of the phase, with the audit entry of
-// the refused claim, when an enforced gate covers the job, when the guard cannot answer, and when the claimer has no
-// guard.
+// the refused claim, when an enforced gate covers the job or when the claimer has no
+// guard. It returns an error when the guard cannot answer, and the caller then runs no phase.
 // The job token of the phase passes state.write with no evaluation, so this
 // check is the only one between a gate saved after the start and the run of
 // the phase. It fails closed: any answer but an empty list refuses.
@@ -1467,17 +1605,29 @@ func (c *DurableClaimer) applyClaim(
 
 	claim := op.Claim
 
-	claimed, err := c.jobs.Apply(ctx, Change{
+	change := Change{
 		Job: j.ID, Version: j.Version, Event: EventClaim, Wait: WaitNone, Reason: "", Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: op.Claim.Owner, Claim: &claim, Delivery: nil, MergedAt: time.Time{},
 		Approval: nil, End: nil,
-	}, fence, c.claimEntries(op, j))
+	}
+
+	claimed, err := c.jobs.Apply(ctx, change, fence, c.claimEntries(op, j))
+	if errors.Is(err, ErrStateEncryptionUnknown) && c.findEncryption != nil {
+		if err = c.fillEncryption(ctx, op, j, fence); err == nil {
+			// The refused write changed nothing. The second write reads the record again
+			// in its own transaction, so it never relies on the answer of the read.
+			claimed, err = c.jobs.Apply(ctx, change, fence, c.claimEntries(op, j))
+		}
+	}
 
 	switch {
 	case errors.Is(err, durable.ErrClaimLost):
 		// The lease of this claim expired before its event, and a later claim
 		// holds the operation. That claim applies its own event.
 		return none, false, nil
+	case errors.Is(err, ErrStarterClassified):
+		// The classification committed after starterRefusal read none.
+		return none, false, c.endPhase(ctx, claim, j, fence, c.refuseClaim(op, j, reasonStarterClassified))
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return none, false, fmt.Errorf("%w: %w", errRetryClaim, err)
 	case errors.Is(err, ErrChangeHold):
@@ -1489,6 +1639,68 @@ func (c *DurableClaimer) applyClaim(
 	default:
 		return assignmentOf(op, fence, &claimed), true, nil
 	}
+}
+
+// unreadError is the refusal of a claim whose stored state the server cannot read now.
+// It holds no text of the cause, which only the log shows. Tries counts the reads of
+// this dispatch that failed, with this one.
+type unreadError struct{ tries int }
+
+// Error implements error.
+func (e *unreadError) Error() string {
+	if e.last() {
+		return fmt.Sprintf("the claim is refused: %s after %d tries: check the storage, the database and the key "+
+			"service, then start a new job", reasonUnreadBit, e.tries)
+	}
+
+	return fmt.Sprintf("the claim waits: %s: check the storage, the database and the key service: "+
+		"try %d of %d failed, and the next one is in %s or later", reasonUnreadBit, e.tries, maxUnreadTries, e.pause())
+}
+
+// last reports whether the job ends, because no try is left.
+func (e *unreadError) last() bool { return e.tries >= maxUnreadTries }
+
+// pause returns the time to the next try. It doubles with each try.
+func (e *unreadError) pause() time.Duration { return firstUnreadPause << (e.tries - 1) }
+
+// The tries of a claim whose stored state the server cannot read. The pauses are 30
+// seconds, then 1, 2, 4 and 8 minutes, so the job passes an outage of the storage of
+// about 15 minutes.
+const (
+	maxUnreadTries   = 6
+	firstUnreadPause = 30 * time.Second
+)
+
+// fillEncryption fills the missing encryption record of the unit of j. It returns
+// ErrStateEncryptionUnknown, which ends the job, when the stored state cannot give the
+// answer, and namespace.ErrFenced for a fence that is out of date. It returns the error of
+// a canceled request, which gives the operation back. Each other cause, for example a
+// storage that does not answer, gives an unreadError: the phase waits for a pause, so that
+// the other jobs of the pool run, and the job fails after the last try. The record stays
+// unknown after each error.
+func (c *DurableClaimer) fillEncryption(
+	ctx context.Context, op *durable.Operation, j *Job, fence namespace.Fence,
+) error {
+	if err := c.findEncryption(ctx, j.Spec.Unit, fence); err != nil {
+		c.log.LogAttrs(ctx, slog.LevelWarn, "the server cannot find out whether the client encrypted the state",
+			slog.String("job", logText(string(j.ID))), slog.String("error", logText(err.Error())))
+
+		switch {
+		case errors.Is(err, ErrStateEncryptionUnknown):
+			return ErrStateEncryptionUnknown
+		case errors.Is(err, namespace.ErrFenced):
+			return namespace.ErrFenced
+		case ctx.Err() != nil:
+			return fmt.Errorf("find out whether the client encrypted the state: %w", ctx.Err())
+		default:
+			return &unreadError{tries: op.Failures + 1}
+		}
+	}
+
+	c.log.LogAttrs(ctx, slog.LevelInfo, "the server read the stored state to find out whether the client encrypted it",
+		slog.String("job", logText(string(j.ID))))
+
+	return nil
 }
 
 // holdRefusal returns the end of the phase of j whose claim a change hold
@@ -1522,24 +1734,33 @@ func holdReason(held changehold.HeldError) string {
 // stopsClaim reports whether err is a refusal of the store that ends the claim of
 // a phase and says what happens to the job.
 func stopsClaim(err error) bool {
-	for _, stop := range []error{ErrFrozen, ErrLocked, ErrUnitGone, ErrUnitHeld, ErrPlanStale, ErrPlanChanged} {
+	for _, stop := range []error{
+		ErrFrozen, ErrLocked, ErrUnitGone, ErrUnitHeld, ErrPlanStale, ErrPlanChanged, ErrStateEncryptionUnknown,
+	} {
 		if errors.Is(err, stop) {
 			return true
 		}
 	}
 
-	return false
+	_, unread := errors.AsType[*unreadError](err)
+
+	return unread
 }
 
 // The reasons of the audit entry of a claim that the store refused for a freeze,
-// a manual lock, a plan that is out of date, a unit that left or an approval of another plan. The
-// last two are also the reason of the job.
+// a manual lock, a plan that is out of date, a unit that left, an approval of another
+// plan or a stored state that the server cannot read. A reason that fails the job is
+// also the reason of the job.
 const (
 	reasonHeldFrozen = "the claim waits: a change freeze is active"
 	reasonHeldLocked = "the claim waits: a manual lock covers the unit"
 	reasonHeldStale  = "the claim waits for a new plan: the state changed after the dispatch"
+	reasonUnreadBit  = "the server cannot read the stored state to find out whether the client encrypted it"
 	reasonUnitGone   = "the claim is refused: the unit is not in the inventory"
 	reasonOtherPlan  = "the claim is refused: an approval names another plan than the plan of the job"
+	reasonUnknownBit = "the claim is refused: the server does not know whether the client encrypted the state, " +
+		"and the stored state is lost, damaged or sealed with another key: restore it or its key and start a new job, " +
+		"or store a changed state with the tool first"
 )
 
 // stoppedClaim returns the end of the phase of j after the store refused its
@@ -1548,8 +1769,10 @@ const (
 // next dispatch plans again. A workspace that another holder has blocks the job, and
 // the reason names the holder. A unit that left the inventory fails
 // the job, because nothing says that it comes back, and so does an approval of
-// another plan, because no new plan can make that approval right. The runner gets no phase in each case. The
-// write ends the operation, so that no runner claims it while the job waits, and
+// another plan, because no new plan can make that approval right. A state that the
+// server cannot read now leaves the phase dispatched with a pause, and fails the job
+// after the last try. The runner gets no phase in each case. The write ends the
+// operation or gives it the pause, so that no runner claims it while the job waits, and
 // it holds an audit entry of the refused claim.
 func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal error) phaseEnd {
 	pe := phaseEnd{
@@ -1566,6 +1789,7 @@ func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal err
 			Avoid:         nil,
 			Failure:       noFailure(),
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 	}
 	reason := reasonHeldFrozen
@@ -1578,11 +1802,10 @@ func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal err
 		pe.wait, reason = WaitNone, reasonHeldStale
 	case errors.Is(refusal, ErrUnitHeld):
 		return c.blockedClaim(op, j, refusal)
+	case waitsForRead(refusal):
+		return c.deferredClaim(op, j, refusal)
 	default:
-		reason = reasonUnitGone
-		if errors.Is(refusal, ErrPlanChanged) {
-			reason = reasonOtherPlan
-		}
+		reason = finalReason(refusal)
 
 		pe.event, pe.reason, pe.wait = EventPhaseFailed, reason, WaitNone
 		pe.operation.Kind = EndFail
@@ -1592,6 +1815,49 @@ func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal err
 	pe.entries = []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)}
 
 	return pe
+}
+
+// waitsForRead reports whether refusal is a state that the server cannot read now, with a
+// try left.
+func waitsForRead(refusal error) bool {
+	unread, ok := errors.AsType[*unreadError](refusal)
+
+	return ok && !unread.last()
+}
+
+// deferredClaim returns the end of the claim op of a phase that waits for its next try.
+// The operation keeps the count of its failures, and no poll takes it before the pause ends.
+func (c *DurableClaimer) deferredClaim(op *durable.Operation, j *Job, refusal error) phaseEnd {
+	reason, pause := reasonUnreadBit, firstUnreadPause
+	if unread, ok := errors.AsType[*unreadError](refusal); ok {
+		reason, pause = unread.Error(), unread.pause()
+	}
+
+	return phaseEnd{
+		event: EventDefer, reason: reason, wait: WaitNone, delivery: nil,
+		operation: OperationEnd{
+			Claim: op.Claim, Kind: EndFail, Refusal: "", Delay: 0, Avoid: nil, NoPush: "",
+			Reported: false, LeaseLost: false, UnstoredState: nil,
+			Failure: durable.Failure{Message: reason, Final: false, RetryAfter: pause},
+		},
+		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)},
+	}
+}
+
+// finalReason returns the reason of a job that a refused claim fails.
+func finalReason(refusal error) string {
+	if unread, ok := errors.AsType[*unreadError](refusal); ok {
+		return unread.Error()
+	}
+
+	switch {
+	case errors.Is(refusal, ErrPlanChanged):
+		return reasonOtherPlan
+	case errors.Is(refusal, ErrStateEncryptionUnknown):
+		return reasonUnknownBit
+	default:
+		return reasonUnitGone
+	}
 }
 
 // blockedClaim returns the end of the phase of j after the store refused its claim
@@ -1611,6 +1877,7 @@ func (c *DurableClaimer) blockedClaim(op *durable.Operation, j *Job, refusal err
 			Claim: op.Claim, Kind: EndFail, Reported: false, LeaseLost: false, Refusal: "", Delay: 0, Avoid: nil,
 			Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 		entries: []audit.Entry{c.blockEntry(j, reason)},
 	}
@@ -1636,11 +1903,16 @@ func claimEvent(j *Job) (Event, string, bool) {
 // assignmentOf returns the assignment of the claim of the operation op on
 // the current phase of j.
 func assignmentOf(op *durable.Operation, fence namespace.Fence, j *Job) Assignment {
+	if j == nil {
+		var none Assignment
+
+		return none
+	}
+
 	a := Assignment{
-		Claim:   PhaseClaim{Job: j.ID, Phase: j.Current, Claim: op.Claim, Fence: fence},
-		Job:     *j,
-		Plan:    nil,
-		Profile: j.Spec.Profile,
+		Claim: PhaseClaim{Job: j.ID, Phase: j.Current, Claim: op.Claim, Fence: fence},
+		Job:   *j,
+		Plan:  nil,
 	}
 
 	if j.Current > 0 && j.Phases[j.Current].Kind == PhaseApply && j.Phases[j.Current-1].Kind == PhasePlan {
@@ -1731,6 +2003,8 @@ type heldError struct {
 	// code is the code of the audit entry of the give-back.
 	code  string
 	cause error
+	// unread is set when the gates of the unit cannot be read.
+	unread *unreadGates
 }
 
 // Error implements error.
@@ -1740,7 +2014,7 @@ func (e *heldError) Error() string { return e.cause.Error() }
 func (e *heldError) Unwrap() error { return e.cause }
 
 func hold(claim durable.Claim, id ID, code string, cause error) error {
-	return &heldError{claim: claim, job: id, code: code, cause: cause}
+	return &heldError{claim: claim, job: id, code: code, cause: cause, unread: nil}
 }
 
 // giveBackAll gives back the claims of held, and returns the cause of the first
@@ -1793,6 +2067,10 @@ func (c *DurableClaimer) giveBackAll(ctx context.Context, held []*heldError) err
 // giveBack gives back the claim of h and logs the result. It returns no error
 // for a claim that is lost or has a requested cancel.
 func (c *DurableClaimer) giveBack(ctx context.Context, h *heldError) error {
+	if c.waitUnread(ctx, h) {
+		return nil
+	}
+
 	log := c.log.With(slog.String("operation", string(h.claim.Operation)), slog.String("job", logText(string(h.job))),
 		slog.String("cause", logText(h.cause.Error())))
 

@@ -197,7 +197,7 @@ func loadCheckPlan(ctx context.Context, target blob.Store, id ID, live CheckStor
 type stagePlan struct {
 	// attempt is the attempt directory that the manifest names.
 	attempt string
-	want    Summary
+	want    StageWant
 	files   []PortableFile
 	opts    StageOptions
 }
@@ -357,11 +357,11 @@ func (c backupKeyCheck) checkIDs(ctx context.Context, records []string) error {
 		return fmt.Errorf("restore backup %s: the staged records: %w", c.id, err)
 	}
 
-	notHeld := func(id string) bool { return c.key == nil || c.key.ID() != id }
+	held := func(id string) bool { return secret.Holds(c.key, id) }
 	listed := c.manifest.WrapperIDs
 
 	needed := records
-	if len(listed) > 0 && (c.key == nil || !slices.Contains(listed, c.key.ID())) {
+	if len(listed) > 0 && !slices.ContainsFunc(listed, held) {
 		needed = append(slices.Clone(listed), records...)
 	}
 
@@ -374,7 +374,7 @@ func (c backupKeyCheck) checkIDs(ctx context.Context, records []string) error {
 			return fmt.Errorf("restore backup %s: check the key-encryption key: %w", c.id, err)
 		}
 
-		if _, done := seen[id]; !done && notHeld(id) {
+		if _, done := seen[id]; !done && !held(id) {
 			missing = append(missing, id)
 		}
 

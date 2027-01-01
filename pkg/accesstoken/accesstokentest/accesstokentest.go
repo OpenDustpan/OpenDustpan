@@ -253,9 +253,19 @@ func mustPrincipal(t *testing.T, s Store, id, subject string, kind principal.Kin
 	}
 }
 
-// mustToken creates tok with the digest d.
+// mustToken creates tok with the digest d. The token of a person is a personal
+// token, because the store takes no other kind for a person.
 func mustToken(t *testing.T, s Store, tok accesstoken.Token, d accesstoken.Digest) {
 	t.Helper()
+
+	p, err := s.GetPrincipal(t.Context(), tok.PrincipalID)
+	if err != nil {
+		t.Fatalf("read the principal of the token %q: %v", tok.ID, err)
+	}
+
+	if p.Kind == principal.KindPerson {
+		tok.Kind = accesstoken.KindPersonal
+	}
 
 	if err := s.CreateToken(t.Context(), tok, d, entryAt(tok.ID, tok.CreatedAt), AllowFixture); err != nil {
 		t.Fatalf("create token %q: %v", tok.ID, err)
@@ -416,6 +426,7 @@ func testByDigest(t *testing.T, s Store) {
 		DisplayName: "Name of ci-deploy",
 		Kind:        principal.KindService,
 		BreakGlass:  false,
+		External:    false,
 	}
 	if m.Owner != want {
 		t.Fatalf("owner = %+v, want %+v", m.Owner, want)
@@ -1453,6 +1464,7 @@ func testSweepRefused(t *testing.T, s Store) {
 
 	mustPrincipalAt(t, s, "prn-1", principal.KindPerson, ts.old)
 	tok := relToken("tok-1", "prn-1", ts.old, ts)
+	tok.Kind = accesstoken.KindPersonal
 	mustToken(t, s, tok, digest(1))
 
 	refuse := func(_ time.Time, object string) audit.Entry {

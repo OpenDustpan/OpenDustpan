@@ -531,7 +531,12 @@ func keepDenied(err error) (problem.Problem, bool) {
 		// unwrapped, so this text is the text of the token route. It names
 		// the principal and the actions of the principal that the caller
 		// does not hold, and no object that the caller cannot read.
-		return problem.Built(http.StatusForbidden, err.Error(), errcode.Forbidden(err), errcode.Answer{}, nil), true
+		text := err.Error()
+		if hint := access.BreakGlassHint(err); hint != "" {
+			text += ": " + hint
+		}
+
+		return problem.Built(http.StatusForbidden, text, errcode.Forbidden(err), errcode.Answer{}, nil), true
 	}
 
 	return problem.Internal(), false

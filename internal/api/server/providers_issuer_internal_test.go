@@ -68,7 +68,7 @@ func TestStaticProviderOfHidesIssuerSecrets(t *testing.T) {
 		ClientID:    "",
 		Scopes:      nil,
 		AutoCreate:  false,
-		Stored:      false,
+		Stored:      nil,
 	}, ProviderOn)
 	if got.Issuer != "https://idp.example/r" {
 		t.Fatalf("issuer = %q, want %q", got.Issuer, "https://idp.example/r")

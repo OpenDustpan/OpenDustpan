@@ -59,6 +59,9 @@ const (
 	// JobRefNotFound means that the connection to the Git host does not find the
 	// ref of the code location.
 	JobRefNotFound = "job.ref-not-found"
+	// JobSecretsWithheld means that an attached profile covers the unit, and the
+	// code of the job is not a protected branch of the repository of the unit.
+	JobSecretsWithheld = "job.secrets-withheld"
 	// JobSelfApproval means that the person who started the job cannot approve it.
 	JobSelfApproval = "job.self-approval"
 	// JobSourceFilterUnavailable means that the source filter of the namespace
@@ -105,6 +108,10 @@ func jobSpecs() []Spec {
 		{JobPlanStale, "the stored plan is too old, or was redacted"},
 		{JobPolicyDenied, "the policy refuses the job"},
 		{JobRefNotFound, "the connection to the Git host does not find the ref of the code location"},
+		{
+			JobSecretsWithheld,
+			"a profile covers the unit, and the code is not a protected branch of the repository of the unit",
+		},
 		{JobSelfApproval, "the person who started the job cannot approve it"},
 		{
 			JobSourceFilterUnavailable,

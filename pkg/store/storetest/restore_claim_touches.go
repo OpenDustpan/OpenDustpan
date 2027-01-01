@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
@@ -55,8 +56,9 @@ func restoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory, kind
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
-		t.Fatalf("stage portable backup: %v", err)
+	_, stageErr := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
+	if stageErr != nil {
+		t.Fatalf("stage portable backup: %v", stageErr)
 	}
 
 	ApplyStagedAs(t, ps.dst, kind)
@@ -74,7 +76,8 @@ func restoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory, kind
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         claims,
-		Now:           nil,
+		Clock:         nil,
+		Now:           time.Now,
 		Lease:         0,
 	})
 	if err != nil {

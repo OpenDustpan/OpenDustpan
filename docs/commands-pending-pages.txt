@@ -36,6 +36,7 @@ docs/guides/jobs.md
 docs/guides/kubernetes.md
 docs/guides/launcher-credentials.md
 docs/guides/launcher-steps.md
+docs/guides/ldap-sign-in-providers.md
 docs/guides/ldap-sign-in.md
 docs/guides/load.md
 docs/guides/local-server.md

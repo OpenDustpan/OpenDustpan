@@ -167,7 +167,7 @@ func writeServerProviderConfig(ctx context.Context, s *postgres.Store, i int) er
 		ClientID:     "dustpan-" + id,
 		SealedSecret: []byte("sealed secret"),
 		Scopes:       []string{"profile"},
-		OAuth: session.OAuthSettings{
+		Directory:    nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
@@ -213,8 +213,14 @@ func setServerPasskeys(t *testing.T, s *postgres.Store) {
 			BackupEligible: false,
 		}
 
-		if err := s.AddPasskey(t.Context(), p, storetest.ServerChange(serverAuditAt(), "passkey:"+id)); err != nil {
-			t.Fatalf("add passkey %d: %v", i, err)
+		_, addErr := s.AddPasskey(
+			t.Context(),
+			p,
+			0,
+			storetest.ServerChange(serverAuditAt(), "passkey:"+id),
+		)
+		if addErr != nil {
+			t.Fatalf("add passkey %d: %v", i, addErr)
 		}
 	}
 }
@@ -505,8 +511,14 @@ func setServerFactorCase(t *testing.T, s *postgres.Store) {
 			BackupEligible: false,
 		}
 
-		if err := s.AddPasskey(t.Context(), p, storetest.ServerChange(serverAuditAt(), "passkey:"+id)); err != nil {
-			t.Fatalf("add passkey %s: %v", id, err)
+		_, addErr := s.AddPasskey(
+			t.Context(),
+			p,
+			0,
+			storetest.ServerChange(serverAuditAt(), "passkey:"+id),
+		)
+		if addErr != nil {
+			t.Fatalf("add passkey %s: %v", id, addErr)
 		}
 	}
 }
@@ -534,8 +546,10 @@ func writeServerFactorUseRound(ctx context.Context, s *postgres.Store, round int
 func writeServerFactorRemoveRound(ctx context.Context, s *postgres.Store, round int) error {
 	id := serverFactorCaseID(round)
 
-	return s.RemovePasskey(ctx, serverFactorCasePerson(round), id,
-		storetest.ServerChange(serverAuditAt(), "passkey:"+id))
+	_, err := s.RemovePasskey(ctx, serverFactorCasePerson(round), id,
+		0, storetest.ServerChange(serverAuditAt(), "passkey:"+id))
+
+	return err
 }
 
 // serverGenerationCasePerson is the person of the generation case of

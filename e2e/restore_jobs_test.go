@@ -83,17 +83,25 @@ func restoreDuringAnApply(t *testing.T, env *e2e.Env) {
 	insertRunningApply(t, env, unitID)
 	backupID := startBackupForCheck(ctx, t, env)
 
-	for _, restore := range []struct{ name, token string }{
-		{"a restore that replaces the access tables", env.TokenA()},
-		{"a restore that keeps the access tables", operator},
+	for _, restore := range []struct{ name, token, live string }{
+		// The job runs in the live data at the first restore only: that restore
+		// ends it.
+		{"a restore that replaces the access tables", env.TokenA(), `"live":{"state":"running","step":"apply"}`},
+		{"a restore that keeps the access tables", operator, ""},
 	} {
 		id := startRestoreAs(ctx, t, env, restore.token, backupID)
 		waitRestoreSucceeded(ctx, t, env, id)
 		wantAnswer(t, env, restore.name, "/api/dustpan/v1/restores/"+id,
 			`"jobs":{"canceled":0,"failed":1,"lockedWorkspaces":1}`)
 		leaveMaintenance(ctx, t, env)
-		wantAnswer(t, env, restore.name, jobPath(e2e.Namespace, restoredJobID),
+		answer := wantAnswer(t, env, restore.name, jobPath(e2e.Namespace, restoredJobID),
 			`"state":"failed"`, `"stateInBackup":"running"`, "the result is not known")
+		if restore.live == "" && strings.Contains(answer, `"live":`) {
+			t.Fatalf("%s: the second restore kept a live change: %s", restore.name, answer)
+		}
+		if restore.live != "" && !strings.Contains(answer, restore.live) {
+			t.Fatalf("%s: missing %s in %s", restore.name, restore.live, answer)
+		}
 
 		refused := step(restore.name+": apply under the lock", nil, apply...)
 		refused.Fail = true
@@ -115,7 +123,7 @@ func restoreDuringAnApply(t *testing.T, env *e2e.Env) {
 }
 
 // wantAnswer reads path and checks that the answer holds each text of wants.
-func wantAnswer(t *testing.T, env *e2e.Env, step, path string, wants ...string) {
+func wantAnswer(t *testing.T, env *e2e.Env, step, path string, wants ...string) string {
 	t.Helper()
 
 	status, body, err := env.ServerAPIStatus(t.Context(), http.MethodGet, path, "")
@@ -128,6 +136,8 @@ func wantAnswer(t *testing.T, env *e2e.Env, step, path string, wants ...string) 
 			t.Fatalf("%s: GET %s = %s, want %s", step, path, body, want)
 		}
 	}
+
+	return body
 }
 
 // runningApplyBody returns the stored body of an apply job on the workspace

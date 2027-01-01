@@ -84,7 +84,7 @@ func runLDAPSignInBinaryOnStore(t *testing.T, cli e2e.Install, store e2e.Store, 
 		Password: ldapE2EPassword,
 	})
 
-	env := e2e.NewEnvWithLDAPBinary(ctx, t, cli, store, dir)
+	env := e2e.NewEnvWithLDAPBinary(ctx, t, cli, store, e2e.LDAPDirectories{Static: dir, Stored: nil})
 	checkReady(ctx, t, env)
 
 	holds, err := env.ServerEnvironmentHolds(t, dir.ServicePassword())

@@ -129,6 +129,7 @@ func TestRevokedTokenEndsLeaseRequests(t *testing.T) {
 		allowAll(),
 		authn,
 		fixtureOptions{
+			gate:   nil,
 			manual: nil, jobs: nil,
 			checker:   authn,
 			limit:     0,
@@ -185,6 +186,7 @@ func TestBootstrapTokenUpdateSkipsTokenCheck(t *testing.T) {
 		allowAll(),
 		authn,
 		fixtureOptions{
+			gate:   nil,
 			manual: nil, jobs: nil,
 			checker:   authn,
 			limit:     0,

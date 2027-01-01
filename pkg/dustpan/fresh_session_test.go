@@ -48,10 +48,10 @@ func signInOptions(t *testing.T, st consoleBackend) []dustpan.Option {
 
 	bound := []session.Provider{
 		{
-			ID:                  "corp",
-			Issuer:              idp.Issuer(),
-			UserinfoURL:         "",
-			DirectoryURL:        "",
+			ID:           "corp",
+			Issuer:       idp.Issuer(),
+			UserinfoURL:  "",
+			DirectoryURL: "", DirectorySubject: "",
 			CASServerURL:        "",
 			CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 		},
@@ -196,7 +196,7 @@ func loginWithReason(
 
 	_, secret, err := sessions.Start(t.Context(), entry, session.Start{
 		AuthTime: at, PrincipalID: person, Provider: "corp", SourceIP: "192.0.2.1",
-		UserAgent: "test", Generation: 0, Stored: false, Reason: reason, Alert: nil,
+		UserAgent: "test", Generation: 0, Stored: nil, Reason: reason, Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start the console session: %v", err)

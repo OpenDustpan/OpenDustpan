@@ -61,6 +61,8 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"ldap-group-name-attribute":       "ldapProviders",
 	"ldap-allowed-ranges":             "ldapProviders",
 	"ldap-no-auto-create":             "ldapProviders",
+	"stored-ldap-allowed-ranges":      "storedLDAP",
+	"stored-ldap-password-refs":       "storedLDAP",
 	"blob-cache-bytes":                "blobCacheBytes",
 	"password-hash-memory-budget-kib": "passwordHashBudgetKiB",
 	"max-checkpoint-bytes":            "maxCheckpointBytes",
@@ -131,8 +133,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// last three.
 	"gitHost": {
 		"newReviewEnded":    "all",
-		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
-		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "all",
+		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api",
+		"baseJobPlanner": "api", "unitSettingsPlanner": "api",
+		"newUnitSettingsHandler": "api", "hasUnitSettingsPorts": "api", "sourceGitConfig": "all", "gitHostRules": "all",
 	},
 	"oidcProviders": {
 		"staticBinding":         "api",
@@ -168,10 +171,22 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// not get one with no facts: a password then counts beside a
 		// provider of the configuration.
 		"setSignInFacts": "api",
+		// The check of a new provider of the API, and the start of its rules.
+		"checkStatic": "api",
+	},
+	// The rules of the LDAP providers of the API. Only the sign-in and the changes
+	// of a provider use them.
+	"storedLDAP": {
+		"newDirectories": "api",
+		"checkPassword":  "api",
+		"config":         "api",
+		"method":         "api",
+		"rules":          "api",
+		"shown":          "api",
 	},
 	// The cache wraps the blob store that the purge of deleted objects also uses.
 	"blobCacheBytes":          {"wrapBlobCache": "all"},
-	"maxCheckpointBytes":      {"journalWriter": "api", "newUpdateService": "api"},
+	"maxCheckpointBytes":      {"journalWriter": "api", "newUpdateService": "api", "settingDeclarations": "api"},
 	"checkpointDeltaCutoff":   {"newPulumiHandler": "api"},
 	"disablePulumiJournaling": {"newPulumiHandler": "api"},
 	"maxSecretBatchBytes":     {"newServices": "api"},
@@ -187,8 +202,12 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {
-		"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all", "newProfileAPIs": "api",
-		"newProfilePurger": "worker",
+		"checkSettings":        "all",
+		"newServices":          "all",
+		"newWorkspaceService":  "all",
+		"newProfileAPIs":       "api",
+		"sharedProfileService": "api",
+		"newProfilePurger":     "worker",
 	},
 	// The api component lists the sinks. The worker component ships to them.
 	"auditSinks": {
@@ -212,7 +231,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"newNotifyDispatcher":        "worker",
 		"newNotifyWorker":            "worker",
 		"newSubscriptionService":     "api",
-		"newProfileAPIs":             "api",
+		"takeOutbox":                 "api",
 		"removalAlertServiceOf":      "api",
 		"sinkSenders":                "api",
 		"lockWatchOf":                "worker",

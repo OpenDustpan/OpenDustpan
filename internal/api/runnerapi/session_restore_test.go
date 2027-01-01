@@ -52,7 +52,7 @@ func (f *restoredJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Spec.Unit, j.Spec.Operation, j.Spec.Executor = unit, job.OperationApply, job.ExecutorRunner
 	j.Spec.Steps = []job.Step{testStep("init", job.PhasePlan, false), testStep("plan", job.PhasePlan, false)}
 	j.State = job.StateFailed
-	j.Restored = &job.RestoreMark{Restore: "rst-1", At: time.UnixMilli(1), State: job.StateRunning}
+	j.Restored = &job.RestoreMark{Restore: "rst-1", At: time.UnixMilli(1), State: job.StateRunning, Live: nil}
 
 	return j, nil
 }

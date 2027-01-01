@@ -46,7 +46,7 @@ func testPortableItemKeyWrapperIDs(t *testing.T, newStore PortableFactory) {
 
 	dst := newStore(t)
 
-	staged, err := dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, dst))
+	staged, err := dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, dst))
 	if err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}

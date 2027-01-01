@@ -58,7 +58,8 @@ func (s *Updates) writeCheckpoint(ctx context.Context, w checkpointWrite) error 
 	case known:
 		s.discardAfterReplay(ctx, w)
 	case errors.Is(err, ErrCheckpointConflict), errors.Is(err, ErrStaleCheckpoint),
-		errors.Is(err, blob.ErrAttemptExpired):
+		errors.Is(err, blob.ErrAttemptExpired), errors.Is(err, ErrJobWrite),
+		errors.Is(err, ErrStateChanged):
 		s.discardOwnBlob(ctx, w)
 	default:
 	}

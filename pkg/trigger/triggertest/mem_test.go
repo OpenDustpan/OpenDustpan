@@ -43,6 +43,8 @@ type mem struct {
 	// removed holds the source units that a delete took away. Every other
 	// source is live.
 	removed map[graph.Unit]bool
+	// classified holds the IDs of the principals with a classification.
+	classified map[string]bool
 	// now is the clock of the store. The harness injects a fixed clock, and
 	// Harness.Now reads the same one. A mem without a clock fails its writes.
 	now func() time.Time
@@ -60,6 +62,8 @@ func newMem() *mem {
 		removed:  map[graph.Unit]bool{},
 		now:      nil,
 		mu:       sync.Mutex{},
+
+		classified: map[string]bool{},
 	}
 }
 
@@ -483,6 +487,12 @@ func TestConformance(t *testing.T) {
 
 				m.removed[u] = true
 			},
+			Classify: func(_ *testing.T, principalID string) {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+
+				m.classified[principalID] = true
+			},
 			Limits: m,
 			SetLimit: func(_ *testing.T, k, value string) {
 				m.mu.Lock()
@@ -514,7 +524,12 @@ func TestConformance(t *testing.T) {
 	})
 }
 
+// checkCaps checks the author, the stored trigger and the limits.
 func (m *mem) checkCaps(k key, tr trigger.Trigger) error {
+	if m.classified[tr.LastSaverID] {
+		return fmt.Errorf("put: %w", trigger.ErrSaverClassified)
+	}
+
 	old, found := m.triggers[k]
 	if found && (old.Unit != tr.Unit || old.Kind != tr.Kind) {
 		return fmt.Errorf("%w: a trigger keeps its unit and its kind", trigger.ErrInvalid)

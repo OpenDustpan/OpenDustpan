@@ -151,6 +151,7 @@ func TestServeClaimBase_ReturnsNamedBase(t *testing.T) {
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         f.claims,
+		Clock:         nil,
 		Now:           func() time.Time { return *f.now },
 		Lease:         0,
 	})
@@ -222,6 +223,7 @@ func TestReadWithoutClaim_ReturnsLatest(t *testing.T) {
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         f.claims,
+		Clock:         nil,
 		Now:           func() time.Time { return *f.now },
 		Lease:         0,
 	})
@@ -287,6 +289,7 @@ func tryRegister(
 		Plans:         planned.plans,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         f.claims,
+		Clock:         nil,
 		Now:           func() time.Time { return *f.now },
 		Lease:         0,
 	})
@@ -810,6 +813,7 @@ func checkExpiryRefused(t *testing.T, baseContent, up string) {
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         ef.claims,
+		Clock:         nil,
 		Now:           func() time.Time { return *ef.now },
 		Lease:         0,
 	})
@@ -931,6 +935,7 @@ func registerForeignClaim(
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         ff.claims,
+		Clock:         nil,
 		Now:           func() time.Time { return *ff.now },
 		Lease:         0,
 	})
@@ -1190,6 +1195,7 @@ func registerWrapperClaim(lctx context.Context, t *testing.T, lf fixture, lbase 
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         lf.claims,
+		Clock:         nil,
 		Now:           func() time.Time { return *lf.now },
 		Lease:         0,
 	})
@@ -1895,7 +1901,7 @@ func endClaimOfJobA(ctx context.Context, t *testing.T, f fixture) {
 		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil,
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
-		Store:         f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
+		Store:         f.claims, Clock: nil, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -2091,7 +2097,7 @@ func registerForeignUploadClaim(
 		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil,
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
-		Store:         f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
+		Store:         f.claims, Clock: nil, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

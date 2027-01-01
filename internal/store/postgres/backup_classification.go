@@ -45,7 +45,7 @@ func checkStagedClassifications(
 		return err
 	}
 
-	principals := fmt.Sprintf(classificationstore.StagedPrincipalQuery,
+	principals := fmt.Sprintf(classificationstore.StagedPrincipalQuery, stagingTable(staging, backup.TableAccessTokens),
 		stagingTable(staging, backup.TableExternalPrincipals), stagingTable(staging, backup.TablePrincipals))
 
 	check := classificationstore.PrincipalCheck{DevDataGoes: live == installation.KindProduction}

@@ -883,6 +883,14 @@ func (dl *pluginDownload) event(req *PluginRequest) pluginEvent {
 func (s *Service) recordPlugin(
 	ctx context.Context, c *Caller, ev pluginEvent, outcome audit.Outcome, reason string,
 ) bool {
+	// Defense in depth: do not rely on the caller check of the route.
+	// An anonymous request cannot have a successful download entry.
+	if c == nil {
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonUnauthenticated)
+
+		return false
+	}
+
 	rec, req, arch := ev.rec, ev.req, ev.arch
 
 	e := s.entry(c, rec.Name, identity.ActionRegistryRead, rec.Name.String())

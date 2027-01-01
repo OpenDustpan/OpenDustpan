@@ -148,3 +148,19 @@ func TestRecordPlugin_EntryHoldsNoHostileText(t *testing.T) {
 		t.Fatalf("version = %q, want empty", got.Version)
 	}
 }
+
+func TestRecordPlugin_NoCaller(t *testing.T) {
+	t.Parallel()
+
+	e := dlNew(t, nil)
+	rec := namespaceOf(acme, e.ids[acme], e.now)
+	var caller *service.Caller
+	if service.RecordPluginEntry(t.Context(), e.svc, caller, rec, dlRequest(acme)) {
+		t.Fatal("recorded a successful download with no caller")
+	}
+
+	entries := e.aud.serverEntries()
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied || entries[0].Subject != "anonymous" {
+		t.Fatal("want one denial for an anonymous caller")
+	}
+}

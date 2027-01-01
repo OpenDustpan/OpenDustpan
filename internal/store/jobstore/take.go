@@ -31,6 +31,7 @@ func takePhase(ctx context.Context, tx Tx, cur *job.Job, t transition, req apply
 //
 // It returns a job.UnitHeldError for a workspace that another holder claims or
 // locks, job.ErrPlanStale when the state is not the state that the plan read,
+// job.ErrStateEncryptionUnknown when the state needs an encryption check,
 // and job.ErrUnitGone for a workspace that is gone.
 //
 // Defense in depth: the dispatch checks the plan too. A state version can commit
@@ -79,7 +80,7 @@ func wholeClaimOf(ctx context.Context, tx workspace.ClaimTx, t transition) (whol
 
 		req.PlanID, req.Base = plan.ID, workspace.StateVersionID(plan.StateVersion)
 	} else {
-		current, err := tx.CurrentVersion(ctx)
+		current, _, err := tx.CurrentVersion(ctx)
 		if err != nil {
 			return req, fmt.Errorf("read the current state version: %w", err)
 		}
@@ -106,6 +107,8 @@ func takeError(err error) error {
 	switch {
 	case errors.Is(err, workspace.ErrClaimTouchedBase):
 		return fmt.Errorf("%w: %w", job.ErrPlanStale, err)
+	case errors.Is(err, wholeclaim.ErrEncryptionUnknown):
+		return fmt.Errorf("%w: %w", job.ErrStateEncryptionUnknown, err)
 	case errors.Is(err, workspace.ErrNotFound):
 		return fmt.Errorf("%w: %w", job.ErrUnitGone, err)
 	default:

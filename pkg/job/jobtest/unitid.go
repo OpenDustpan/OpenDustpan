@@ -146,7 +146,7 @@ func testParallelNamespaces(t *testing.T, h Harness) {
 	fixtures := make([]fixture, namespaces)
 
 	for i := range fixtures {
-		fence, err := h.Domain.CreateNamespace(t.Context(), nsName(i))
+		fence, err := createNamespace(t, h, nsName(i))
 		if err != nil {
 			t.Fatalf("CreateNamespace = %v", err)
 		}

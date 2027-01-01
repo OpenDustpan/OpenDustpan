@@ -68,6 +68,7 @@ func passkeyService(t *testing.T, w *world, st *stateWorld) *signinsvc.Service {
 	svc, err := signinsvc.New(signinsvc.Config{
 		Bindings:       w,
 		Principals:     w,
+		Accounts:       w,
 		Disabler:       w,
 		Generations:    w,
 		Sessions:       w,
@@ -141,7 +142,7 @@ func checkLocalPasskeyStart(t *testing.T, got *session.Start) {
 	t.Helper()
 
 	if got.Generation != 9 || got.PrincipalID != "prn-1" || got.Provider != session.LocalProviderID ||
-		got.Alert != nil || got.Stored {
+		got.Alert != nil || got.Stored != nil {
 		t.Errorf("start = %+v, want the local session of prn-1 with generation 9 and no alert", *got)
 	}
 }
@@ -258,9 +259,22 @@ func TestCompletePasskeyFailsClosedWithoutStates(t *testing.T) {
 	w := newWorld()
 
 	svc, err := signinsvc.New(signinsvc.Config{
-		Bindings:   w,
-		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil, Removals: nil,
-		States: nil, SecondFactor: nil, NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
+		Bindings:       w,
+		Principals:     w,
+		Accounts:       w,
+		Disabler:       w,
+		Generations:    w,
+		Sessions:       w,
+		Audit:          w,
+		TempAdmins:     w,
+		Groups:         nil,
+		Removals:       nil,
+		States:         nil,
+		SecondFactor:   nil,
+		NextToSSO:      nil,
+		Locks:          nil,
+		NameKeys:       nil,
+		Logger:         slog.New(w.logs),
 		OnAuditFailure: nil,
 	})
 	if err != nil {

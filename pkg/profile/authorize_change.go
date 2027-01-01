@@ -48,13 +48,11 @@ func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChang
 				kind: audit.KindChange, reason: refusalReason(err),
 			})
 			e.Outcome = audit.OutcomeFailure
-			s.recordRefusal(ctx, e)
-
 			if c.stored {
 				err = s.hideNames(ctx, a, c.p.Namespace, c.p.ID, err)
 			}
 
-			return nil, err
+			return nil, s.refused(ctx, e, err)
 		}
 
 		return toggles(c.before, c.after), nil

@@ -46,6 +46,12 @@ func (f *fakeSessions) AuthenticateSignOut(
 	return m, err
 }
 
+func (f *fakeSessions) AuthenticateAgain(ctx context.Context, k session.Secret) (session.Match, error) {
+	var none audit.Entry
+
+	return f.Authenticate(ctx, k, none)
+}
+
 func aliceMatch() session.Match {
 	return session.Match{
 		Session: session.Session{

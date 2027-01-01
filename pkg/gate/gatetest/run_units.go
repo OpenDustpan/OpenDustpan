@@ -25,22 +25,27 @@ type Lifecycle interface {
 	// MoveUnit moves the unit name of tool in ns from the collection that
 	// holds it to the collection to.
 	MoveUnit(ctx context.Context, ns namespace.Name, tool, name string, to collection.Name) error
+	// DeleteCollection deletes the collection name of ns, which holds no unit.
+	DeleteCollection(ctx context.Context, ns namespace.Name, name collection.Name) error
 }
 
 // unitRunners returns the runners of the cases of the configuration of a
 // unit.
 func unitRunners() map[string]runner {
 	return map[string]runner{
-		"unit-reused-name-starts-clean":         eachKind(caseReusedNameClean),
-		"unit-deleted-scope-not-found":          eachKind(caseDeletedScopeNotFound),
-		"unit-rename-keeps-objects":             eachKind(caseRenameKeeps),
-		"unit-move-keeps-objects":               eachKind(caseMoveKeeps),
-		"unit-settings-reused-name-start-clean": once(caseSettingsReusedName),
-		"snapshot-reused-name-starts-clean":     once(caseSnapshotReusedName),
-		"unit-id-scope-reads-the-deleted-unit":  eachKind(caseIDScopeReadsDeleted),
-		"unit-id-scope-refused":                 eachKind(caseIDScopeRefused),
-		"deleted-unit-reader-label":             once(caseDeletedReaderLabel),
-		"snapshot-deleted-unit-by-id":           once(caseSnapshotDeletedByID),
+		"unit-reused-name-starts-clean":             eachKind(caseReusedNameClean),
+		"unit-deleted-scope-not-found":              eachKind(caseDeletedScopeNotFound),
+		"unit-rename-keeps-objects":                 eachKind(caseRenameKeeps),
+		"unit-move-keeps-objects":                   eachKind(caseMoveKeeps),
+		"unit-settings-reused-name-start-clean":     once(caseSettingsReusedName),
+		"snapshot-reused-name-starts-clean":         once(caseSnapshotReusedName),
+		"unit-id-scope-reads-the-deleted-unit":      eachKind(caseIDScopeReadsDeleted),
+		"unit-id-scope-refused":                     eachKind(caseIDScopeRefused),
+		"deleted-unit-reader-label":                 once(caseDeletedReaderLabel),
+		"expected-id-of-the-live-object":            once(caseExpectedIDLive),
+		"expected-id-refuses-a-new-object":          eachKind(caseExpectedIDNewObject),
+		"settings-expected-id-refuses-a-new-object": once(caseSettingsExpectedID),
+		"snapshot-deleted-unit-by-id":               once(caseSnapshotDeletedByID),
 	}
 }
 

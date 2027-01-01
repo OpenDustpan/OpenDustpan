@@ -490,12 +490,15 @@ func devReport(n int64) backup.DevStripReport {
 		PreBackupFound:  nil,
 		NotHeld:         nil,
 		UnprovenKey:     nil,
-		HeldUnits:       nil,
-		MoreHeldUnits:   false,
-		Runners:         nil,
-		ErrorCode:       "",
-		Jobs:            nil,
-		Classes:         map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: n},
+		HeldUnits:       nil, MoreHeldUnits: false,
+		Runners:       nil,
+		Shreds:        nil,
+		IssuerKeys:    nil,
+		Notifications: nil,
+		Retractions:   nil,
+		ErrorCode:     "",
+		Jobs:          nil,
+		Classes:       map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: n},
 	}
 }
 
@@ -912,8 +915,8 @@ func testRestoreOpEnter(t *testing.T, newStore RestoreFactory) {
 
 	enterByRestore(t, ops, held, id)
 
-	if entered, err := ops.RestoreMaintenanceEntered(ctx, id); err != nil || !entered {
-		t.Fatalf("maintenance flag after the enter = %t, %v, want true", entered, err)
+	if holds, err := ops.HoldsRestoreMaintenance(ctx, id); err != nil || !holds {
+		t.Fatalf("maintenance flag after the enter = %t, %v, want true", holds, err)
 	}
 
 	_, err := ops.RestoreMaintenanceEntered(
@@ -1051,8 +1054,8 @@ func testRestoreOpHeldLeave(t *testing.T, newStore RestoreFactory) {
 		t.Errorf("leave while a change waits: %v, want ErrHeld", err)
 	}
 
-	if entered, err := ops.RestoreMaintenanceEntered(t.Context(), id); err != nil || !entered {
-		t.Errorf("maintenance flag after the refused leave = %t, %v, want true", entered, err)
+	if holds, err := ops.HoldsRestoreMaintenance(t.Context(), id); err != nil || !holds {
+		t.Errorf("maintenance flag after the refused leave = %t, %v, want true", holds, err)
 	}
 
 	mustState(t, s, maintenance.StateMaintenance)

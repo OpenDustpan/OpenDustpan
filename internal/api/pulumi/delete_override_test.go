@@ -37,6 +37,7 @@ type overrideState struct {
 
 func (s overrideState) Export(_ context.Context, ref stack.Ref) (stack.Checkpoint, error) {
 	return stack.Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt:       time.Unix(0, 0).UTC(),
 		Features:      nil,
@@ -49,8 +50,8 @@ func (s overrideState) Export(_ context.Context, ref stack.Ref) (stack.Checkpoin
 		Digest:        sha256.Sum256([]byte(s.deployment)),
 		Invalid:       false,
 		BlobKey:       "",
-		BlobSize:      0,
-		BlobMD5:       [16]byte{},
+		BlobSize:      0, Size: 0,
+		BlobMD5: [16]byte{},
 
 		AttemptStartedAt: time.Time{}, Origin: identity.StateOrigin{Job: "", Commit: ""},
 	}, nil

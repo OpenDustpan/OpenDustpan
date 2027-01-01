@@ -25,8 +25,9 @@ suffix" for each reason that gets this text.
 
 - The route `POST /api/server/first-administrator` accepts only the static
   bootstrap administrator, and only while the marker "first administrator
-  made" is not stored. A personal token, a temporary administrator and a
-  console session get a refusal. After the marker, the route answers 409 with
+  made" is not stored. A personal token, a temporary administrator, a
+  console session and an administrator of an embedder's own authenticator get
+  a refusal. After the marker, the route answers 409 with
   the code `first-administrator.already-made`.
 - The code is 32 bytes from the system random source. The server stores a
   digest only, compares it in constant time, and never writes the code to a
@@ -162,6 +163,70 @@ suffix" for each reason that gets this text.
   `restored-runners-active` and one audit entry
   ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
 
+## Keys of the OIDC issuer after a restore
+
+- A restore never makes a signing key active that was not active immediately
+  before it. The keys of each namespace from before the restore replace the
+  keys of the backup, with their states. When the installation did not hold the
+  namespace, when the namespace had another primary installation, or when the
+  server cannot read the keys, every key of the backup is deleted, and the
+  namespace gets new keys. The server writes an audit entry for each changed
+  namespace, in the scope `@server`, which names the keys.
+- One restore is an exception: a restore into an installation that holds no
+  namespace and that no earlier restore filled. It keeps the keys as the backup
+  holds them, and it answers with the warning `restored-issuer-keys-active`
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
+
+## Purged and redacted content after a restore
+
+- A restore does not bring back a stack or a workspace that was purged after the
+  backup, or a plan or a log version that was redacted after it. The server
+  keeps a record of each purge and each redaction. The restore keeps these
+  records and applies each of them to the restored data in the transaction of
+  the swap. It asks no lock and no gate. The server writes one audit entry for
+  each, in the scope `@server`, which names the record.
+- Two restores are an exception
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md#purged-and-redacted-content-after-a-restore)).
+  A restore into another installation finds no record of a later purge or
+  redaction. A purge from before the server kept these records has no record in
+  the same installation.
+- A record of a backup can name content that nobody purged or redacted here.
+  When the content was live immediately before the restore, the restore keeps
+  such a record without its shred targets, and no restore acts on a record
+  without targets. When the content was not live then, the server cannot tell
+  whose record it is, and applies it. The server writes one audit entry for each,
+  `restore:stop-shred`. A real purge or redaction of the content takes the place
+  of the record.
+
+## Notifications after a restore
+
+- A restore ends each notification that waited in the backup, in both kinds of
+  restore. The server skips the deliveries that waited, and makes no delivery
+  for a notification that had none. It writes one audit entry with the two
+  counts, in the scope `@server`, when one of them is above 0.
+- A person can send a skipped delivery again
+  ([Send a delivery again](../guides/notification-destinations.md#send-a-delivery-again)).
+  The server does not do it by itself
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
+
+## Profile revisions after a restore
+
+- A profile revision that somebody retracted after the backup stays retracted,
+  in both kinds of restore. The server compares the backup with the data before
+  the restore, by the ID of the profile and the document or its digest. When
+  the backup holds the document under another number, the revision with that
+  number is retracted. When the number names another document in the backup, that
+  document is not retracted, and the answer of the restore names it. A revision
+  that has the same number and the same document on both sides stays open when
+  it was open before the restore.
+- A restore can store a retraction with no replacement, when each revision of
+  the profile is retracted. A person always names a replacement or gets the
+  newest earlier revision.
+- A restore moves no tag. The server refuses a tag that names a retracted
+  revision until a person moves it. It writes one audit entry for each revision,
+  in the scope `@server`
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
+
 ## Site administrators
 
 <!-- code-rule: access.ErrLastSiteAdministrator -->
@@ -184,7 +249,7 @@ suffix" for each reason that gets this text.
     never counts.
   - The person of the dev sign-in of `opendustpan dev` never counts.
   - Each other person needs the identity provider that the subject names: a
-    provider of the configuration, or an enabled stored provider.
+    provider of the configuration, or an enabled stored provider with no damage.
   This rule also covers a change that takes only the way to sign in: the
   create, the change and the disable of a stored provider, the removal of a
   passkey, and a change of the installation settings. For these changes, the
@@ -296,6 +361,11 @@ suffix" for each reason that gets this text.
   the list of the principals and for each change to a principal of a
   namespace ([Grants on the installation and
   namespaces](../guides/roles-and-grants.md#grants-on-the-installation-and-namespaces)).
+- An access limit holds for a housekeeping principal only when the text of the
+  limit holds the value `"server"`, or when the server cannot use the text. Each
+  other access limit does not hold for it
+  ([Limits and the work of the
+  server](../guides/state-write-gates.md#limits-and-the-work-of-the-server)).
 - A revoked housekeeping grant stays revoked. The server writes these grants
   only at the install and when it creates a namespace, and never writes them
   again for that namespace.
@@ -320,6 +390,20 @@ suffix" for each reason that gets this text.
   is at most 5 minutes older than the token (`HostFirstTokenWindow`), a
   temporary administrator record covers the expiry of the token, and the
   person holds no token of any status. Any other host token gets the same denial.
+
+## Damaged sign-in providers
+
+<!-- code-rule: signinpath.ErrOnlyDamagedLeft -->
+- The server refuses to disable or delete the last identity provider that can
+  sign a person in while an enabled provider with damaged settings stays.
+  The server answers 409 with `local-user.no-sign-in-path` and writes a
+  `denied` audit entry. The password setting alone cannot make this safe.
+  Fix, disable or delete the damaged provider first, or add another
+  provider that can sign a person in.
+- A temporary administrator with a live token can disable the last sound
+  provider if the request changes nothing else and
+  `signIn.localPassword.enabled` is not `false`.
+  [Recover access](../guides/nobody-can-sign-in.md).
 
 ## Local passwords and passkeys
 
@@ -497,6 +581,14 @@ records `unit:write` with outcome `denied` in the audit log.
   answers 403 with the code `access.denied`, or
   `gate.denied` for a state write of a plan phase, and writes an audit entry with
   the outcome `denied`. A write under the lock of another caller gets 409 or 423.
+<!-- code-rule: stack.ErrJobWrite -->
+- The lease of a Pulumi update that a job started works only while the job is live
+  and holds the stack. It ends when the job ends, at the latest 12 minutes after
+  the cancel. For an update that changes the stack, the phase also needs the apply
+  decision. The reason: a lease needs no job token, so a stopped job could renew
+  it and write state without an end. An ended phase claim gives 401. With a
+  live claim, a job that fails this rule gets 403 with the code `access.denied`.
+  Both refusals write an audit entry with the outcome `denied`.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. For an approval with an access token, `allowSelf` has no
@@ -550,6 +642,36 @@ records `unit:write` with outcome `denied` in the audit log.
   applies of other jobs. The server answers 403, stores no claim and writes a
   denied audit entry. The rule does not apply to the local wrapper, which acts
   for a person and names no job.
+<!-- code-rule: job.ErrSecretsWithheld -->
+- A job of a workspace with an attached profile starts only from a protected
+  branch of the connection and the repository in the settings of the workspace.
+  The defaults of the namespace count too. A start that names a commit, another
+  branch, another connection or another repository starts no job, also when the
+  caller holds each action. The reason: a person who may start a job could run
+  their own code with the secrets of the workspace. The server compares the ID
+  of the connection and the exact path of the repository. It answers 409 with
+  the code `job.secrets-withheld`, and the message names what differs. The
+  start also needs an approved code location that is this connection and this
+  repository, as the next rule says. The audit
+  entry has the outcome `denied` and the reason `the code is not a protected
+  branch of the repository of the unit, and a profile covers the unit`, with
+  the route suffix.
+- A change of the code location of a workspace that a profile covers needs
+  `profile:attach` and `profile:open` on each profile that covers it, and
+  `profile:open` on each profile that these import. The profile can cover the
+  workspace through its collection or its namespace. `unit:manage` is not
+  enough. The code location is the effective Git host connection and the
+  repository. The first location of a workspace needs the same actions. Only
+  for a profile that is attached to the collection of the workspace,
+  `collection:create-unit` on the collection is also enough: this action
+  already lets a person make a workspace in the collection with any location.
+  The reason: a person who may change the settings could point the workspace at
+  their own repository, and its jobs would get the profile. The server stores
+  the approved location with the settings. A new default connection of the
+  namespace changes the location with no approval, so the jobs do not start
+  until a person with these actions saves the settings and names the connection
+  in them. A save that does not name it approves nothing. The server
+  answers 403 with the code `access.denied`, and writes a denied audit entry.
 <!-- code-rule: workspace.ErrClaimRequired -->
 - A write of an apply phase needs an accepted claim of the job on the
   workspace. The writes are: start a step, add a log chunk, end a step and
@@ -676,6 +798,18 @@ records `unit:write` with outcome `denied` in the audit log.
   `the request body arrived too slowly`. The answer writes no audit entry. The
   Pulumi CLI tries a 503 again for about 7 seconds.
 - Only the size of the budget is a setting. The other values are fixed.
+
+## Time limit of a write in a namespace
+
+- On PostgreSQL, a write keeps its namespace for at most 20 seconds, from the moment
+  that it holds the namespace. Then the database ends the transaction. Nothing of the
+  write is stored, and the server answers 503 with `Retry-After`. The log names the
+  operation. No grant, setting or administrator makes the limit longer. A smaller
+  `transaction_timeout` of the database or of its role stays.
+- The limit does not include the wait of a commit for a synchronous standby.
+- A backup, the restore swap and the migrations have their own limits.
+- The settings of the installation show the limit as
+  `database.postgres.fencedWriteTimeout`.
 
 ## Background operations
 

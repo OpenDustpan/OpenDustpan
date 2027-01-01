@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 )
 
@@ -74,7 +75,8 @@ func TestKeepControlTablesCopiesTheChangesOfTheFirstPass(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 
-	if keepErr := s.keepControlTables(ctx, tx, serverAuditTx{q: db.New(tx)}, live, previous); keepErr != nil {
+	srv := serverAuditTx{q: db.New(tx), open: auditlock.Open{}}
+	if keepErr := s.keepControlTables(ctx, tx, srv, live, previous); keepErr != nil {
 		if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
 			t.Errorf("roll back: %v", rollbackErr)
 		}

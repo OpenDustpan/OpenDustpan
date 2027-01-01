@@ -6,7 +6,7 @@
 ## 2. Implementation
 
 - [x] 2.1 Seal the request at the start and open it at the callback, in internal/api/server/signin.go, pkg/session/service.go and pkg/dustpan/signin.go.
-- [x] 2.2 Remove the table, the store methods, the backup and dev-data code and the prune schedule. Check: both store suites pass and `sqlc diff` is clean.
+- [x] 2.2 Remove the table, the store methods, and the backup and dev-data code. The schedule `signin-prune` prunes the used sign-in responses. Check: both store suites pass and `sqlc diff` is clean.
 
 ## 3. Definition of done
 

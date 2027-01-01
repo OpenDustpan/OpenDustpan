@@ -193,7 +193,8 @@ The rules:
   sign in as that person.
 - The same rule applies to a `PATCH` that can change who signs in. These
   changes are a new `issuer`, `clientID`, `clientSecret`, `scopes`,
-  `authorizationURL`, `tokenURL` or `userinfoURL`, and `enabled` or
+  `authorizationURL`, `tokenURL` or `userinfoURL`, a change in `cas`,
+  `ldap` or `header`, the correction of a damaged setting, and `enabled` or
   `autoCreate` from `false` to `true`. A change of `displayName` or `claims`,
   and a change of `enabled` or `autoCreate` to `false`, need
   `server:manage-sign-in` only.
@@ -224,6 +225,12 @@ The rules:
   and names a list that the server cannot read in `unreadable`: `scopes` or
   `header.trustedProxies`. Set the wrong setting again with a `PATCH`, or
   disable or delete the provider.
+- A stored LDAP provider can have settings that this version of the server
+  cannot read, for example after a restore of another version. The answer
+  shows `settingsRefused: true` and no `ldap` field. That provider cannot
+  sign a person in, and it does not count as a sign-in path when you turn off
+  the password sign-in. Disable it with `"enabled": false`, or restore a backup
+  that this version can read.
 - Disable a provider with `"enabled": false`. A disabled provider answers
   404 at the start of a sign-in. The disable also ends every active
   session of a person with a subject of the provider, and its audit entry
@@ -240,6 +247,10 @@ The rules:
   or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
+- The server gives the same 409 when an enabled
+  [damaged provider](trusted-header-sign-in.md#a-damaged-provider) stays and no
+  sound one does. The value of `signIn.localPassword.enabled` does not matter
+  here. First correct, disable or delete the damaged provider.
 - A rebind is for LDAP providers only. See
   [Move to another directory](ldap-sign-in.md#move-to-another-directory).
 - The server refuses a change after which no site administrator whose role has
@@ -387,6 +398,17 @@ refuses the sign-in. Restore a backup with the original record or use
 a new provider ID. When the backup has another issuer, the server
 refuses each sign-in of the provider until you correct the setting or
 restore another backup.
+
+The server also stops at the start when people signed in with the provider ID
+before and the database has no recorded issuer for it. The record was lost, for
+example by a manual change of the database. No route writes the issuer of such a
+provider again. You have two ways back:
+
+- Restore a backup that has the record. Each person keeps the grants of that
+  backup.
+- Set a new provider ID. Each person then gets a new principal with no grant,
+  and an administrator gives the roles again. When no administrator can sign in,
+  make a temporary one with [the host command](host-recovery.md).
 
 If the issuer changed by mistake, set `--oidc-issuer` back to the
 recorded issuer. Set a new provider ID only when you move to another
@@ -596,7 +618,7 @@ record in the fields `freshKind` and `freshAt`.
 | A new authentication at an OpenID Connect, SAML or CAS provider | Yes. |
 | A password alone, local or LDAP | Only for a person with no factor. A configured or enabled identity provider or a policy that requires a factor for all users rules this out. A damaged provider still counts. The policy requires a factor when both `mfa.enabled` and `mfa.requireForAll` are on. |
 | A plain OAuth 2.0 provider or the trusted header of a proxy | No. Make the change as a local user with a passkey. |
-| A dev sign-in, or a session renewed after a password change | No. |
+| A dev sign-in, or a session with a new cookie after a change of a credential | No. |
 
 An agent never does a fresh step.
 
@@ -682,6 +704,9 @@ the keys `reason`, `provider` and `method`. The reason is one of these:
   issuer or directory URL for the provider, for example after a restore or a
   rebind. Or the record is gone and people signed in before. The server log has the
   values and says what to do.
+- `sign-in provider changed during the sign-in`: an administrator changed or
+  rebound the provider after the sign-in started to use it. The person signs in
+  again.
 - `assertion names another provider than the route` and `assertion method is
   not the method of the provider`: the method returned a person of another
   provider or of another kind than the provider of the route.
@@ -694,7 +719,8 @@ Each sign-in writes entries with the action `session:sign-in` in the
 installation audit log: one for a new principal, and one for the new
 session. A refused sign-in writes one entry with the reason, and counts in
 the failure limit of its address. A sign-out writes an entry with the
-action `session:sign-out`. No entry holds a code, a token, a state or a
+action `session:sign-out`. A change of a credential gives the browser a new
+session cookie, with an entry of the action `session:renew`. No entry holds a code, a token, a state or a
 cookie value.
 
 A refusal of a client that no credential verified uses a limited room of the

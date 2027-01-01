@@ -212,6 +212,9 @@ func (d *Doubles) CheckStart(_ context.Context, t trigger.Trigger) error {
 	return d.check(t)
 }
 
+// StillHolds implements trigger.SaverCheck.
+func (d *Doubles) StillHolds(_ context.Context, t trigger.Trigger) error { return d.check(t) }
+
 // Object implements trigger.Units. The name of a unit is its ID.
 func (*Doubles) Object(_ context.Context, u graph.Unit) (identity.Object, error) {
 	obj, err := identity.UnitObject(u.Tool, u.Namespace, u.ID)

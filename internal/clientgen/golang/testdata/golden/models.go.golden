@@ -209,6 +209,8 @@ const (
 	ErrorCodeGateNotFound                           ErrorCode = "gate.not-found"
 	ErrorCodeGateNotInError                         ErrorCode = "gate.not-in-error"
 	ErrorCodeGateObjectExists                       ErrorCode = "gate.object-exists"
+	ErrorCodeGatePassIssued                         ErrorCode = "gate.pass-issued"
+	ErrorCodeGateRecordTooOld                       ErrorCode = "gate.record-too-old"
 	ErrorCodeGateRuleFailed                         ErrorCode = "gate.rule-failed"
 	ErrorCodeGateUnavailable                        ErrorCode = "gate.unavailable"
 	ErrorCodeGateVersionConflict                    ErrorCode = "gate.version-conflict"
@@ -273,6 +275,7 @@ const (
 	ErrorCodeJobPolicyDenied                        ErrorCode = "job.policy-denied"
 	ErrorCodeJobRecordsReadStopped                  ErrorCode = "job.records-read-stopped"
 	ErrorCodeJobRefNotFound                         ErrorCode = "job.ref-not-found"
+	ErrorCodeJobSecretsWithheld                     ErrorCode = "job.secrets-withheld"
 	ErrorCodeJobSelfApproval                        ErrorCode = "job.self-approval"
 	ErrorCodeJobSourceFilterUnavailable             ErrorCode = "job.source-filter-unavailable"
 	ErrorCodeJobSourceLimit                         ErrorCode = "job.source-limit"
@@ -329,7 +332,12 @@ const (
 	ErrorCodeMfaCeremonyFailed                      ErrorCode = "mfa.ceremony-failed"
 	ErrorCodeMfaCeremonyNotOpen                     ErrorCode = "mfa.ceremony-not-open"
 	ErrorCodeMfaCeremonyWrongPerson                 ErrorCode = "mfa.ceremony-wrong-person"
+	ErrorCodeMfaEnrollmentCodeInvalid               ErrorCode = "mfa.enrollment-code-invalid"
+	ErrorCodeMfaEnrollmentCodeNotFound              ErrorCode = "mfa.enrollment-code-not-found"
+	ErrorCodeMfaFactorInvalid                       ErrorCode = "mfa.factor-invalid"
+	ErrorCodeMfaFactorNotFound                      ErrorCode = "mfa.factor-not-found"
 	ErrorCodeMfaFreshStepRequired                   ErrorCode = "mfa.fresh-step-required"
+	ErrorCodeMfaOff                                 ErrorCode = "mfa.off"
 	ErrorCodeMfaPasskeyExists                       ErrorCode = "mfa.passkey-exists"
 	ErrorCodeMfaPasskeyInvalid                      ErrorCode = "mfa.passkey-invalid"
 	ErrorCodeMfaPasskeyLimit                        ErrorCode = "mfa.passkey-limit"
@@ -394,6 +402,7 @@ const (
 	ErrorCodePrincipalBreakGlassNoticeUnavailable   ErrorCode = "principal.break-glass-notice-unavailable"
 	ErrorCodePrincipalBreakGlassPassword            ErrorCode = "principal.break-glass-password"
 	ErrorCodePrincipalDisabled                      ErrorCode = "principal.disabled"
+	ErrorCodePrincipalExternalToken                 ErrorCode = "principal.external-token"
 	ErrorCodePrincipalHousekeeping                  ErrorCode = "principal.housekeeping"
 	ErrorCodePrincipalInvalid                       ErrorCode = "principal.invalid"
 	ErrorCodePrincipalManagedByDirectory            ErrorCode = "principal.managed-by-directory"
@@ -419,13 +428,26 @@ const (
 	ErrorCodeProfileObjectNotFound                  ErrorCode = "profile.object-not-found"
 	ErrorCodeProfileProvider                        ErrorCode = "profile.provider"
 	ErrorCodeProfileReference                       ErrorCode = "profile.reference"
+	ErrorCodeProfileRetracted                       ErrorCode = "profile.retracted"
 	ErrorCodeProfileRoutingChangeNeedsOpen          ErrorCode = "profile.routing-change-needs-open"
 	ErrorCodeProfileSchemaVersion                   ErrorCode = "profile.schema-version"
+	ErrorCodeProfileSecretVariable                  ErrorCode = "profile.secret-variable"
 	ErrorCodeProfileUnfinished                      ErrorCode = "profile.unfinished"
+	ErrorCodeProviderChanged                        ErrorCode = "provider.changed"
+	ErrorCodeProviderDirectoryFixed                 ErrorCode = "provider.directory-fixed"
+	ErrorCodeProviderDirectoryInUse                 ErrorCode = "provider.directory-in-use"
 	ErrorCodeProviderDirectoryUrlInvalid            ErrorCode = "provider.directory-url-invalid"
+	ErrorCodeProviderExists                         ErrorCode = "provider.exists"
 	ErrorCodeProviderHasPeople                      ErrorCode = "provider.has-people"
+	ErrorCodeProviderInUse                          ErrorCode = "provider.in-use"
+	ErrorCodeProviderInvalid                        ErrorCode = "provider.invalid"
+	ErrorCodeProviderIssuerChanged                  ErrorCode = "provider.issuer-changed"
 	ErrorCodeProviderNotDirectory                   ErrorCode = "provider.not-directory"
+	ErrorCodeProviderNotFound                       ErrorCode = "provider.not-found"
+	ErrorCodeProviderPasswordOtherDirectory         ErrorCode = "provider.password-other-directory"
 	ErrorCodeProviderRebindInvalid                  ErrorCode = "provider.rebind-invalid"
+	ErrorCodeProviderStatic                         ErrorCode = "provider.static"
+	ErrorCodeProviderSubjectFixed                   ErrorCode = "provider.subject-fixed"
 	ErrorCodeRegistryArchiveCorrupt                 ErrorCode = "registry.archive-corrupt"
 	ErrorCodeRegistryArchiveSetRefused              ErrorCode = "registry.archive-set-refused"
 	ErrorCodeRegistryBadArchive                     ErrorCode = "registry.bad-archive"
@@ -473,6 +495,7 @@ const (
 	ErrorCodeRestoreEnded                           ErrorCode = "restore.ended"
 	ErrorCodeRestoreLiveBlobsDamaged                ErrorCode = "restore.live-blobs-damaged"
 	ErrorCodeRestoreLiveBlobsMissing                ErrorCode = "restore.live-blobs-missing"
+	ErrorCodeRestorePreBackupFailed                 ErrorCode = "restore.pre-backup-failed"
 	ErrorCodeRestorePreBackupForeign                ErrorCode = "restore.pre-backup-foreign"
 	ErrorCodeRestoreStuckStep                       ErrorCode = "restore.stuck-step"
 	ErrorCodeRestoreSwapped                         ErrorCode = "restore.swapped"
@@ -510,6 +533,7 @@ const (
 	ErrorCodeServerMethodNotAllowed                 ErrorCode = "server.method-not-allowed"
 	ErrorCodeServerRouteNotFound                    ErrorCode = "server.route-not-found"
 	ErrorCodeSessionCsrf                            ErrorCode = "session.csrf"
+	ErrorCodeSessionEnded                          ErrorCode = "session.ended"
 	ErrorCodeSessionEndedByTime                     ErrorCode = "session.ended-by-time"
 	ErrorCodeSessionOtherSite                       ErrorCode = "session.other-site"
 	ErrorCodeSessionReasonRequired                  ErrorCode = "session.reason-required"
@@ -869,11 +893,11 @@ func (v *Profile) UnmarshalJSON(data []byte) error {
 
 // ProfileEntry is a schema of the API description.
 type ProfileEntry struct {
-	// Who can get the secret: read, write or read+write (default). An expression can also have none or unknown. No job opens a profile yet, so today this is a record only and protects nothing.
+	// Who can get the secret: read, write or read+write (default). An expression can also have none or unknown. A plan gets no secret with write, and an apply gets none with read.
 	Access *string `json:"access,omitempty"`
-	// The applies of a review unit get the secret. No job opens a profile yet, so today this is a record only and protects nothing.
+	// The applies of a review unit get the secret. Today this is a record only: no such job opens a profile.
 	AllowReviewUnitApplies bool `json:"allowReviewUnitApplies"`
-	// The plan of an untrusted ref gets the secret. No job opens a profile yet, so today this is a record only and protects nothing.
+	// The plan of an untrusted ref gets the secret. Today this is a record only: no such job opens a profile.
 	AllowUntrustedPreviews bool    `json:"allowUntrustedPreviews"`
 	Description            *string `json:"description,omitempty"`
 	Final                  *bool   `json:"final,omitempty"`
@@ -900,7 +924,7 @@ func (v *ProfileEntry) UnmarshalJSON(data []byte) error {
 
 // ProfileLoginBlock is a schema of the API description.
 type ProfileLoginBlock struct {
-	// The plan of an untrusted ref uses the login. No job opens a profile yet, so today this is a record only and protects nothing.
+	// The plan of an untrusted ref uses the login. Today this is a record only: no such job opens a profile.
 	AllowUntrustedPreviews bool    `json:"allowUntrustedPreviews"`
 	Id                     *string `json:"id,omitempty"`
 	Name                   string  `json:"name"`
@@ -965,14 +989,14 @@ func (v *PutGitHostAppRequest) UnmarshalJSON(data []byte) error {
 // RetractionEntry is a schema of the API description.
 type RetractionEntry struct {
 	Reason      string `json:"reason"`
-	Replacement int64  `json:"replacement"`
+	Replacement *int64 `json:"replacement,omitempty"`
 	RetractedAt string `json:"retractedAt"`
 	RetractedBy string `json:"retractedBy"`
 }
 
 // UnmarshalJSON checks that the required members are there.
 func (v *RetractionEntry) UnmarshalJSON(data []byte) error {
-	if err := requireFields(data, []string{"reason", "replacement", "retractedAt", "retractedBy"}, []string{"reason", "replacement", "retractedAt", "retractedBy"}); err != nil {
+	if err := requireFields(data, []string{"reason", "retractedAt", "retractedBy"}, []string{"reason", "retractedAt", "retractedBy"}); err != nil {
 		return fmt.Errorf("RetractionEntry: %w", err)
 	}
 

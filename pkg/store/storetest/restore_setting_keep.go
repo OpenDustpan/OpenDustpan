@@ -12,7 +12,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -251,9 +250,7 @@ func runSettingKeepCase(t *testing.T, newStore RestoreFactory, tc *settingKeepCa
 
 	area := r.stage(t, r.held.Claim.Token)
 
-	if err := r.dst.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	r.enterForSwap(t, r.held.Claim)
 
 	swap := r.held.Claim.Step(backup.RestoreStepSwap)
 	_, err := r.staging.ApplyRestoreArea(t.Context(), swap, area, tc.decision)
@@ -386,9 +383,7 @@ func swapStaged(t *testing.T, r *stagedRestore, decision backup.SwapDecision) {
 
 	area := r.stage(t, r.held.Claim.Token)
 
-	if err := r.dst.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	r.enterForSwap(t, r.held.Claim)
 
 	swap := r.held.Claim.Step(backup.RestoreStepSwap)
 	if _, err := r.staging.ApplyRestoreArea(t.Context(), swap, area, decision); err != nil {
@@ -439,19 +434,12 @@ func CheckSwapRetryAfterKeep(
 	// the retry tells which attempt the data follows.
 	setRestoreAccessSetting(t, settings, "true")
 
-	staged := StageRestoreArea(t, s)
+	staged := stageInNormal(t, s)
 
 	// The settings API refuses a change in maintenance mode, so the live row
 	// changes in normal operation, before the swap.
-	if err := s.SetState(t.Context(), maintenance.StateNormal); err != nil {
-		t.Fatalf("leave maintenance mode: %v", err)
-	}
-
 	setRestoreAccessSetting(t, settings, "false")
-
-	if err := s.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	enterForSwap(t, s, staged.Swap, staged.ID)
 
 	failed := false
 

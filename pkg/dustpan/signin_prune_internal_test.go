@@ -78,6 +78,28 @@ func TestNewServerPrunesTheUsedSignInResponses(t *testing.T) {
 		t.Fatalf("use of a response: %v", err)
 	}
 
+	scheduled := false
+
+	for _, spec := range w.srv.jobSchedules() {
+		if spec.Name == signInPruneScheduleName {
+			scheduled = spec.Kind == kindSignInPrune && spec.Interval == usedTicketPruneEvery
+		}
+	}
+
+	if !scheduled {
+		t.Fatalf("no schedule %q with the period %s", signInPruneScheduleName, usedTicketPruneEvery)
+	}
+
+	ran := false
+
+	for _, kind := range w.srv.jobKinds() {
+		ran = ran || kind.Kind == kindSignInPrune
+	}
+
+	if !ran {
+		t.Fatalf("no job of the kind %q", kindSignInPrune)
+	}
+
 	w.srv.pruneUsedTicketsOnce(t.Context())
 
 	n, err := w.store.PruneTickets(t.Context(), w.clock.Now())

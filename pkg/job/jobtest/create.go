@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -33,7 +35,7 @@ func testCreateGet(t *testing.T, h Harness) {
 	}
 
 	if got.ID != stored.ID || got.Spec.Unit.String() != f.unit.String() || len(got.Phases) != 1 ||
-		got.Spec.Steps[0].Args[0] != "tofu" || got.Spec.Profile != "prf-default" || got.Source != job.SourceAPI {
+		got.Spec.Steps[0].Args[0] != "tofu" || !reflect.DeepEqual(got.Spec.Profiles, testPins(f.unit)) || got.Source != job.SourceAPI {
 		t.Fatalf("Get = %+v, want the stored job with source %s", got, job.SourceAPI)
 	}
 }
@@ -82,7 +84,7 @@ func testCreateDefaulted(t *testing.T, h Harness) {
 	}{
 		{"nothing defaulted", nil},
 		{"the pool", []string{"pool"}},
-		{"all three", []string{"pool", "location", "profile"}},
+		{"both", []string{"pool", "location"}},
 	} {
 		j := newJob(f.unit, job.OperationPlan, "")
 		j.Spec.Defaulted = tt.list
@@ -179,6 +181,68 @@ func testCreateKeyOtherLabels(t *testing.T, h Harness) {
 			[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
 		if !errors.Is(err, job.ErrKeyConflict) {
 			t.Fatalf("Create with %s = %v, want ErrKeyConflict", name, err)
+		}
+	}
+}
+
+// testCreateKeyOtherPins proves that a retry of a start after a new revision of
+// a profile gives the first job with its first pins.
+func testCreateKeyOtherPins(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	first := newJob(f.unit, job.OperationPlan, "start-1")
+	first.RequestHash = hashA
+	stored := create(t, h, f, first, nil)
+
+	next := newJob(f.unit, job.OperationPlan, "start-1")
+	next.RequestHash = hashA
+	next.Spec.Profiles = next.Spec.Profiles[:1]
+
+	again, created, err := h.Jobs.Create(t.Context(), *next, nil, f.fence,
+		[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
+	if err != nil || created || again.ID != stored.ID || !reflect.DeepEqual(again.Spec.Profiles, testPins(f.unit)) {
+		t.Fatalf("Create with other pins = %s, created %v, error %v; want the first job %s with its pins",
+			again.ID, created, err, stored.ID)
+	}
+}
+
+// testCreateForeignPins proves that the store refuses pins that no start makes:
+// a stored job with such a pin could open a profile of another unit, and no
+// read would accept the row.
+func testCreateForeignPins(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	if f.unit.UnitID() == "" {
+		t.Fatal("the unit of the harness has no stable ID")
+	}
+
+	pin := func(object identity.Object) job.ProfilePin {
+		return mustPin(&job.ProfilePinParams{
+			Attachment: "pat-9", Authority: "prn-base", Object: object,
+			Root: job.ProfileRevision{ID: baseProfile, Name: "base", Revision: 1}, Reads: nil,
+		})
+	}
+
+	for name, pins := range map[string][]job.ProfilePin{
+		"the namespace victim":  {pin(identity.NamespaceObject("victim"))},
+		"the unit ws-victim":    {pin(f.unit.WithUnitID("ws-victim"))},
+		"a pin with no content": make([]job.ProfilePin, 1),
+		"one attachment twice":  {pin(f.unit), pin(f.unit)},
+	} {
+		j := newJob(f.unit, job.OperationPlan, "")
+		j.Spec.Profiles = pins
+
+		_, created, err := h.Jobs.Create(t.Context(), *j, nil, f.fence,
+			[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
+		if created || !errors.Is(err, job.ErrInvalid) {
+			t.Errorf("Create with %s = created %v, error %v; want ErrInvalid", name, created, err)
+		}
+
+		if _, getErr := h.Jobs.Get(t.Context(), j.ID); !errors.Is(getErr, job.ErrNotFound) {
+			t.Errorf("Get after a refused create with %s = %v, want ErrNotFound", name, getErr)
 		}
 	}
 }

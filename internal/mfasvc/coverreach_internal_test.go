@@ -128,14 +128,11 @@ func TestCoverReachRefusesAnEmptyID(t *testing.T) {
 
 			reads := new(atomic.Int32)
 			spy := readSpy{reads: reads}
-			s := &Service{
-				store: nil, used: nil, rp: nil, audit: nil, now: nil, log: nil, authz: nil,
-				reach: &access.ReachConfig{
-					Grants: spy, Roles: spy, Callers: spy, Principals: spy, Collections: nil, Units: nil,
-					Settings: access.FixedSettings(true),
-					Now:      nil,
-				},
-				freshWindow: nil, watch: nil, principals: nil, lanes: nil, glass: nil, failures: nil, decoy: nil,
+			var s Service
+			s.reach = &access.ReachConfig{
+				Grants: spy, Roles: spy, Callers: spy, Principals: spy, Collections: nil, Units: nil,
+				Settings: access.FixedSettings(true),
+				Now:      nil,
 			}
 
 			err := s.coverReach(t.Context(), row.holder, row.target)

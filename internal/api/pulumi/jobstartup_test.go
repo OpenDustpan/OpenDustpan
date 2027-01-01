@@ -38,6 +38,7 @@ func startupFixture(t *testing.T, authz identity.Authorizer, authn identity.Auth
 	t.Helper()
 
 	return newUpdateFixtureWithAuthenticator(t, authz, authn, fixtureOptions{
+		gate:   nil,
 		manual: nil, jobs: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil,
 		guard: newStateGuard(gate.ResultAllow, nil), placer: nil, placement: nil,
 	})

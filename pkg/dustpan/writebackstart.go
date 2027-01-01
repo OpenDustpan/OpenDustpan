@@ -67,6 +67,11 @@ func newWriteBackExecutor(svc services, cfg *settings) (*writebacksvc.Service, b
 		return nil, false, err
 	}
 
+	claimer, ok := claiming.claimer.(writebacksvc.Claimer)
+	if !ok {
+		return nil, false, errWriteBackClaimer
+	}
+
 	logger := cfg.logger
 	if logger == nil {
 		logger = slog.Default()
@@ -78,7 +83,7 @@ func newWriteBackExecutor(svc services, cfg *settings) (*writebacksvc.Service, b
 	}
 
 	executor, err := writebacksvc.New(writebacksvc.Config{
-		Claimer: claiming.claimer, Recorder: deps.recorder,
+		Claimer: claimer, Recorder: deps.recorder,
 		OpenHost: func(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (writebacksvc.Host, error) {
 			return svc.forgeSvc.Open(ctx, e, ns, id)
 		},
@@ -340,7 +345,7 @@ func (p editPlanner) fromSettings(
 
 	return job.Spec{
 		Unit: unit, Operation: req.Operation, Purpose: req.Purpose, Executor: job.ExecutorWriteBack,
-		Location: loc, LocationSource: source, Steps: nil, Pool: "", Profile: "", Edits: req.Edits,
+		Location: loc, LocationSource: source, Steps: nil, Pool: "", Profiles: nil, Edits: req.Edits,
 		Delivery: eff.Delivery.Value, Defaulted: nil, RefProtected: false,
 	}, nil
 }
@@ -369,6 +374,9 @@ func checkEditRequest(req *job.StartRequest) error {
 
 var errWriteBackPorts = errors.New("write-back: the namespace store has no audit log, no principals or no state " +
 	"of the installation")
+
+// errWriteBackClaimer reports a claimer that cannot record that a push made no commit.
+var errWriteBackClaimer = errors.New("write-back: the claimer of the jobs cannot end a push that made no commit")
 
 // newEditViewer returns the viewer of the edits of a job. The access limits of the
 // unit hold for a view as for an approval. It returns false on a server with no

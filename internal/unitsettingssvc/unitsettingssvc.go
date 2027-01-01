@@ -365,6 +365,20 @@ func CheckExecution(cur *View, next *unitsettings.Settings) error {
 	return nil
 }
 
+// LocationNow returns the effective code location of the view, with the
+// connection that the unit uses.
+func (v *View) LocationNow() unitsettings.ApprovedLocation {
+	return unitsettings.LocationOf(v.Effective.Connection.Value, v.Effective.Repository.Value)
+}
+
+// LocationAfter returns the effective code location of the unit after a write of
+// next over the view.
+func (v *View) LocationAfter(next *unitsettings.Settings) unitsettings.ApprovedLocation {
+	after := v.Updated(next, &v.Levels)
+
+	return after.LocationNow()
+}
+
 // NeedsKeyed returns the actions that a write with an Idempotency-Key needs.
 // A replay answers from the stored answer and does not run the write, so the
 // server cannot compare the body with the record that the first request
@@ -467,6 +481,12 @@ func (s *Service) Put(
 
 	if refErr := s.checkReferences(ctx, in, &cur); refErr != nil {
 		return View{}, refErr
+	}
+
+	// The default connection of the namespace can change after the check of the
+	// caller. An approval of the old one is stale.
+	if approvalStale(in, &cur) {
+		return View{}, fmt.Errorf("%w: the code location of the unit changed", unitsettings.ErrConflict)
 	}
 
 	fence, err := s.fences.Fence(ctx, in.Unit.Namespace())
@@ -645,6 +665,12 @@ func (s *Service) SetCollectionDefaults(
 	}
 
 	return levels, nil
+}
+
+// approvalStale reports whether the approval of in names another code
+// location than the one of cur with the code location of in.
+func approvalStale(in *unitsettings.Settings, cur *View) bool {
+	return in.Approval != nil && in.Approval.Location != cur.LocationAfter(in)
 }
 
 // checkTiming returns ErrPreMergeUnavailable for a timing that the server cannot use.

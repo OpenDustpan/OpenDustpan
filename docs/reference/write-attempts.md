@@ -66,6 +66,7 @@ the log. This write has the same deadline of 30 minutes, with these differences:
 | Plans and log chunks of a job | the schedule `job.artifact-sweep` | one time each hour, on one instance |
 | Item keys | the schedule `secret.item-key-cleanup`, see [item key blobs and clocks](../guides/s3-blobs.md#item-key-blobs-and-clocks) | one time each 6 hours, on one instance |
 | The code of the runner jobs | the schedule `source.sweep` | one time each hour, on one instance |
+| Staged files and content blobs of the private registry | the schedule `registry.blob-sweep` | one time each hour, on one instance |
 
 The schedule `stack.superseded-checkpoint-sweep` deletes the checkpoint blob
 that a later save of the same update replaced. It deletes a marked blob only
@@ -164,6 +165,62 @@ Each run of `source.sweep` keeps a record of what it did:
 | Audit entries for each deleted snapshot ID, in its namespace | The action `source:sweep` and the snapshot ID. The server writes the entry before the first delete. If it then cannot delete all blobs or the record, it writes a second entry with the outcome `failure`. The next run tries again and writes a new entry. |
 | One audit entry in the scope `@server` | The action `source:sweep`, the object `source.sweep` and the counts. The outcome is `failure` when `failed` is not 0. |
 | One log line, `source sweep` | The same counts. |
+
+The schedule `registry.blob-sweep` deletes the files of the private registry
+that nothing uses. It covers providers, modules and Pulumi plugins, in each
+namespace:
+
+- a staged file that is 24 hours old,
+- a content blob that is 24 hours old and that no release names, for example
+  the copy of a publish that failed.
+
+The age is the time since the blob store wrote the file, on the clock of the
+database. No setting changes the 24 hours. The grace period of 1 hour of the
+other sweeps does not apply.
+
+The sweep keeps these files:
+
+- each file that a release names, also a release that is deprecated, yanked or
+  revoked, and a release whose row is damaged,
+- each content blob that a publish holds, for at most 30 minutes,
+- each file younger than 24 hours,
+- each file for which the blob store gives no modification time, and each file
+  with a key that the registry does not write. These files count as unknown.
+
+One read gives the names of the releases for each page of files. Before each
+delete, one transaction checks the names and the holds again and writes the
+audit entry of the delete. It also takes a hold on the content blob, so that no
+publish uses the blob while it goes away. The hold ends when the blob store
+reports the delete. When the blob store does not report it, the hold ends after
+1 hour, and a later run tries again. A publish of the same content waits up to
+5 seconds for the delete, and then answers 503 `registry.publish-busy`.
+
+A run stops at the next file or the next namespace after 30 minutes. It stores
+the last file that it read, or the end of the last namespace that it left, and
+the next run continues after this place. When another instance takes over the
+run, the first instance deletes nothing more. A run deletes nothing while a
+backup or a restore runs, and nothing in maintenance mode. An error in
+one namespace does not stop the sweep of the others. The run ends with that
+error, and the server tries it again. It tries a run up to 5 times, and each try
+after a complete walk starts at the first namespace.
+
+The principal `housekeeping:registry-sweep` needs `server:sweep-registry` on
+the installation. A refusal gives a server audit entry with the outcome
+`denied` and deletes no file.
+
+Each run of `registry.blob-sweep` keeps a record of what it did:
+
+| Record | Content |
+| --- | --- |
+| The output of the step of its durable operation | The counts `namespaces`, `stagedDeleted`, `contentDeleted`, `inUse`, `unknown` and `failed`. `deletedKeys` lists at most 1,000 keys, and `truncated` is `true` when the run deleted more. `skipped` gives the reason of a run that stopped early. `held` is `true` when a backup, a restore or the maintenance mode stopped the run. `bounded` is `true` when the run used its 30 minutes. `from` and `next` are the places where the run started and stopped. `principal` names the caller. `stopped` marks an error. `restarted` means that the stored place was damaged and the walk started again at the first namespace. |
+| One audit entry in the scope `@server` | The action `registry:sweep`, the object `registry.blob-sweep` and the counts. The outcome is `failure` when the run ended with an error. It is `failure` when the two clocks did not agree, or when the server could not read the clock of the database. It is also `failure` when a namespace failed before a hold or the time bound stopped the run. |
+| One audit entry in the namespace for each delete | The action `registry:sweep-delete`, the key of the file and the reason. The entry records permission to delete the file. The delete can still fail. Check the failed count of the run. |
+| One log line, `registry sweep: deleted the files that no release names` | The same counts. |
+| The metrics `dustpan_registry_sweep_deleted_total` and `dustpan_registry_sweep_last_run_time_seconds` | The number of deleted files by kind, and the time of the last completed run on this instance. |
+
+To find why a file stays, read the last audit entry with the action
+`registry:sweep`. It gives the reason when a run stopped early, and the number
+of files that the run kept as unknown or could not delete.
 
 ## The answer of the Pulumi Cloud-compatible API
 

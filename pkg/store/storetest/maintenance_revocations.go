@@ -400,7 +400,7 @@ func revMustProviderConfig(t *testing.T, s RevocationStore, id string) {
 		CreatedAt: revAt(0), UpdatedAt: revAt(0), ID: id, Mode: session.ModeOIDC,
 		Issuer: "https://" + id + ".idp.example", DisplayName: "Corporate", ClientID: "dustpan-" + id,
 		SealedSecret: []byte("sealed secret"), Scopes: []string{"profile", "email"},
-		OAuth: session.OAuthSettings{
+		Directory: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
@@ -1516,8 +1516,15 @@ func revStageAndApply(t *testing.T, s RevocationStore, export revExport) {
 func revStageAndApplyAs(t *testing.T, s RevocationStore, export revExport, kind RestoreKind) {
 	t.Helper()
 
-	if _, err := s.StagePortable(t.Context(), export.sink.read, export.sum, export.files, StageAs(t, s)); err != nil {
-		t.Fatalf("stage the export: %v", err)
+	_, stageErr := s.StagePortable(
+		t.Context(),
+		export.sink.read,
+		backup.WantOf(export.sum),
+		export.files,
+		StageAs(t, s),
+	)
+	if stageErr != nil {
+		t.Fatalf("stage the export: %v", stageErr)
 	}
 
 	ApplyStagedAs(t, s, kind)

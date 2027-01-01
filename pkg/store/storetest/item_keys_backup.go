@@ -109,7 +109,7 @@ func RunItemKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 	in := ItemKeyBackupInput{Key: wrapper, Target: target}
 	source := newRig(t, in)
 	seed := seedItemKeyBackup(t, source, wrapper, seedDataAndItemKeys)
-	redaction := seedShredTries(t, source, seed.shreddedBlob)
+	redaction := seedShredTries(t, source, seed.shreddedKey.ID, seed.shreddedBlob)
 	backupID := backup.ID(ident.NewID("bkp-"))
 
 	if _, err = source.Backups.Run(t.Context(), backupID); err != nil {
@@ -142,7 +142,7 @@ func RunItemKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 	}
 
 	waitItemKeyRestore(t, dest.Restores, restoreID)
-	checkRestoredItemKeys(t, dest, wrapper, seed)
+	checkRestoredItemKeys(t, dest, wrapper, &seed)
 	checkRestoredTries(t, dest, redaction)
 }
 
@@ -150,6 +150,7 @@ func RunItemKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 // content of the live item, and the blob keys of both item keys.
 type itemKeyBackupSeed struct {
 	liveRef, shreddedRef         secret.ItemRef
+	liveKey, shreddedKey         secret.ItemKey
 	liveBlob, shreddedBlob       blob.Key
 	binding, plain, sealedOfLive []byte
 }
@@ -192,14 +193,14 @@ func seedItemKeyBackup(
 	}
 
 	sealer, blobs := itemKeySealerOf(t, source, wrapper)
-	seed := itemKeyBackupSeed{
-		liveRef: mustItemRef(t, scope, "pln-live"), shreddedRef: mustItemRef(t, scope, "pln-shredded"),
-		binding: []byte("pln-live"), plain: []byte("content that must open after the restore"),
-		liveBlob: "", shreddedBlob: "", sealedOfLive: nil,
-	}
 
-	liveKey := newItemKeyIn(t, source, sealer, ns, seed.liveRef)
-	shreddedKey := newItemKeyIn(t, source, sealer, ns, seed.shreddedRef)
+	var seed itemKeyBackupSeed
+
+	seed.liveRef, seed.shreddedRef = mustItemRef(t, scope, "pln-live"), mustItemRef(t, scope, "pln-shredded")
+	seed.binding, seed.plain = []byte("pln-live"), []byte("content that must open after the restore")
+
+	seed.liveKey = newItemKeyIn(t, source, sealer, ns, seed.liveRef)
+	seed.shreddedKey = newItemKeyIn(t, source, sealer, ns, seed.shreddedRef)
 	seed.sealedOfLive = readAllSealed(t, sealer, seed.liveRef, seed.binding, seed.plain)
 
 	// A redaction shreds the record and then deletes the blob.
@@ -207,8 +208,8 @@ func seedItemKeyBackup(
 		t.Fatalf("shred: %v", err)
 	}
 
-	seed.liveBlob = itemKeyBlobKey(t, blobs, ns.ID, liveKey)
-	seed.shreddedBlob = itemKeyBlobKey(t, blobs, ns.ID, shreddedKey)
+	seed.liveBlob = itemKeyBlobKey(t, blobs, ns.ID, seed.liveKey)
+	seed.shreddedBlob = itemKeyBlobKey(t, blobs, ns.ID, seed.shreddedKey)
 
 	if err = source.Live.Delete(ctx, seed.shreddedBlob); err != nil {
 		t.Fatalf("delete the blob of the shredded key: %v", err)
@@ -220,7 +221,9 @@ func seedItemKeyBackup(
 // seedShredTries writes the record of a redaction after a try that failed and a
 // second try that still runs. So each column of the target and the key blobs of
 // the record hold a value that is not the default.
-func seedShredTries(t *testing.T, rig *ItemKeyBackupRig, key blob.Key) history.Redaction {
+func seedShredTries(
+	t *testing.T, rig *ItemKeyBackupRig, itemKey secret.ItemKeyID, key blob.Key,
+) history.Redaction {
 	t.Helper()
 
 	ctx := t.Context()
@@ -238,7 +241,7 @@ func seedShredTries(t *testing.T, rig *ItemKeyBackupRig, key blob.Key) history.R
 			Kind: secret.ItemKindPlan, Item: "pln-shredded",
 		},
 		ID: history.NewRedactionID(), By: history.Actor{Subject: "ana", TokenID: "", JobID: ""},
-		Reason: "a password in a plan", Cause: history.CauseRequest, ItemKey: secret.NewItemKeyID(),
+		Reason: "a password in a plan", Cause: history.CauseRequest, ItemKey: itemKey,
 		AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}, nil, fence)
 	if err != nil {
@@ -328,7 +331,7 @@ func seedDataKey(t *testing.T, source *ItemKeyBackupRig, wrapper secret.Wrapper,
 
 // checkRestoredItemKeys proves that the content of the live item opens in the
 // restored store, and that the shredded key stays shredded with no blob.
-func checkRestoredItemKeys(t *testing.T, dest *ItemKeyBackupRig, wrapper secret.Wrapper, seed itemKeyBackupSeed) {
+func checkRestoredItemKeys(t *testing.T, dest *ItemKeyBackupRig, wrapper secret.Wrapper, seed *itemKeyBackupSeed) {
 	t.Helper()
 
 	sealer, _ := itemKeySealerOf(t, dest, wrapper)

@@ -7,11 +7,13 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -59,7 +61,7 @@ func RunJobRestoreReconcile(t *testing.T, newPair func(t *testing.T) (src, dst J
 
 	staged := StageAs(t, dst.Store)
 
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, staged)
+	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, staged)
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}
@@ -108,7 +110,8 @@ func seedRestoreJobs(t *testing.T, b JobBackup) restoredJobs {
 		t.Fatalf("create unit: %v", err)
 	}
 
-	first := restoreJob(unit)
+	pins := jobtest.NewPins(t, b.Domain, unit)
+	first := restoreJob(unit, pins)
 	dispatch := durable.StartRequest{
 		Key: job.PhaseKey(first.ID, 0), Kind: job.RunnerKind(first.Spec.Pool), Version: job.PhaseVersion, Input: nil,
 	}
@@ -118,7 +121,7 @@ func seedRestoreJobs(t *testing.T, b JobBackup) restoredJobs {
 		t.Fatalf("create the dispatched job: created %v, error %v", created, err)
 	}
 
-	queued, created, err := b.Jobs.Create(ctx, restoreJob(unit), nil, fence, []audit.Entry{restoreEntry(unit)})
+	queued, created, err := b.Jobs.Create(ctx, restoreJob(unit, pins), nil, fence, []audit.Entry{restoreEntry(unit)})
 	if err != nil || !created {
 		t.Fatalf("create the queued job: created %v, error %v", created, err)
 	}
@@ -179,7 +182,7 @@ func checkNoOrphans(t *testing.T, b JobBackup) {
 
 // restoreJob returns a queued runner job that refreshes unit. Its one phase
 // changes state, so a dispatched job holds the unit.
-func restoreJob(unit identity.Object) job.Job {
+func restoreJob(unit identity.Object, pins []job.ProfilePin) job.Job {
 	kinds, err := job.DefaultPhases(job.ExecutorRunner, job.OperationRefresh)
 	if err != nil {
 		panic(err)
@@ -212,7 +215,7 @@ func restoreJob(unit identity.Object) job.Job {
 				Name: "refresh", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{"tofu", "apply"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: true, Outputs: nil,
 			}},
-			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			Pool: "rpl-default", Profiles: pins, Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
 		State:     job.StateQueued,
@@ -222,7 +225,7 @@ func restoreJob(unit identity.Object) job.Job {
 		Phases:    phases,
 		Current:   0,
 		StartedBy: "al",
-		Intent:    nil, Cleanup: nil,
+		Intent:    nil, NoPush: nil, Cleanup: nil,
 		Source:           job.SourceAPI,
 		Agent:            "",
 		AgentMode:        "",

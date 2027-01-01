@@ -21,6 +21,14 @@ var (
 	// principal does not exist, was deleted, or is disabled. A SaverResolver
 	// returns it, and the checks turn it into a refusal.
 	ErrSaverGone = errors.New("the saver is missing, deleted or disabled")
+	// ErrSaverClassified reports a saver that a classification rule made a
+	// service principal. Its triggers start nothing with its rights, and it
+	// saves no trigger. It wraps ErrSaverDenied.
+	ErrSaverClassified = fmt.Errorf("a classification made the saver a service principal: %w", ErrSaverDenied)
+	// ErrSaverUnread reports a saver whose classification cannot be read. The save
+	// or the start is refused. It is a fault of the store and no missing
+	// permission, so it does not wrap ErrSaverDenied.
+	ErrSaverUnread = errors.New("the classification of the saver cannot be read")
 	// ErrUnitGone reports a unit that no longer exists, or never existed, in
 	// the namespace and the tool of the trigger. A Units port returns it.
 	ErrUnitGone = errors.New("unit not found")
@@ -88,6 +96,9 @@ type SaverCheck interface {
 	// of them starts nothing, and the trigger needs a new save. It returns the
 	// errors of CheckSave.
 	CheckStart(ctx context.Context, t Trigger) error
+	// StillHolds gives the answer of CheckStart for a flag of an answer. It
+	// starts nothing, so a "no" is no refusal of the saver and gets no record.
+	StillHolds(ctx context.Context, t Trigger) error
 }
 
 // SaverCheckConfig holds the ports of a SaverCheck.
@@ -144,7 +155,26 @@ func (c *saverCheck) SaverID(ctx context.Context, subject string) (string, error
 
 // CheckSave implements SaverCheck.
 func (c *saverCheck) CheckSave(ctx context.Context, t Trigger) error {
-	saver, err := c.checkUnitActions(ctx, t)
+	return c.checkBy(ctx, c.authorizer.Authorize, t)
+}
+
+// StillHolds implements SaverCheck.
+func (c *saverCheck) StillHolds(ctx context.Context, t Trigger) error {
+	return c.checkBy(ctx, func(
+		ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+	) error {
+		return identity.Probe(ctx, c.authorizer, p, action, obj)
+	}, t)
+}
+
+// CheckStart implements SaverCheck. A start checks what a save checks.
+func (c *saverCheck) CheckStart(ctx context.Context, t Trigger) error {
+	return c.CheckSave(ctx, t)
+}
+
+// checkBy is CheckSave with the question to the authorizer.
+func (c *saverCheck) checkBy(ctx context.Context, may ask, t Trigger) error {
+	saver, err := c.checkUnitActions(ctx, may, t)
 	if err != nil {
 		return err
 	}
@@ -158,7 +188,7 @@ func (c *saverCheck) CheckSave(ctx context.Context, t Trigger) error {
 		return refusal(t, err)
 	}
 
-	err = c.authorizer.Authorize(ctx, saver, identity.ActionUnitRead, source)
+	err = may(ctx, saver, identity.ActionUnitRead, source)
 	if err != nil {
 		return refusal(t, err)
 	}
@@ -166,14 +196,9 @@ func (c *saverCheck) CheckSave(ctx context.Context, t Trigger) error {
 	return nil
 }
 
-// CheckStart implements SaverCheck. A start checks what a save checks.
-func (c *saverCheck) CheckStart(ctx context.Context, t Trigger) error {
-	return c.CheckSave(ctx, t)
-}
-
 // checkUnitActions resolves the last saver of t and checks the settings action
 // and the start action on the unit of t. It returns the resolved saver.
-func (c *saverCheck) checkUnitActions(ctx context.Context, t Trigger) (identity.Principal, error) {
+func (c *saverCheck) checkUnitActions(ctx context.Context, may ask, t Trigger) (identity.Principal, error) {
 	err := t.Validate()
 	if err != nil {
 		return identity.Principal{}, err
@@ -210,7 +235,7 @@ func (c *saverCheck) checkUnitActions(ctx context.Context, t Trigger) (identity.
 	}
 
 	for _, action := range []identity.Action{SettingsAction, StartAction} {
-		err = c.authorizer.Authorize(ctx, saver, action, unit)
+		err = may(ctx, saver, action, unit)
 		if err != nil {
 			return identity.Principal{}, refusal(t, err)
 		}

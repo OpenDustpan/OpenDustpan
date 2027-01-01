@@ -232,13 +232,15 @@ func (st SettingStore) Update(
 
 	var result setting.Result
 
-	change := func(q *db.Queries, srv *serverAuditTx) error {
+	change := func(open auditlock.Open, srv *serverAuditTx) error {
+		q := open.Queries()
+
 		var locked auditlock.Tx
 
 		if !scope.IsInstallation() {
 			var fenceErr error
 
-			locked, fenceErr = auditlock.Fence(ctx, q, fence)
+			locked, fenceErr = auditlock.Fence(ctx, open, fence)
 			if fenceErr != nil {
 				return fenceErr
 			}
@@ -271,11 +273,11 @@ func (st SettingStore) Update(
 		// stays so that a caller with no guard cannot take the last site
 		// administrator, and it does not rely on that guard.
 		err = st.s.inGuardedServerAuditTx(ctx, func(tx serverAuditTx) error {
-			return change(tx.q, &tx)
+			return change(tx.open, &tx)
 		})
 	} else {
-		err = st.s.inTx(ctx, func(q *db.Queries) error {
-			return change(q, nil)
+		err = openTx(ctx, st.s.inTx, func(open auditlock.Open) error {
+			return change(open, nil)
 		})
 	}
 	if err != nil {

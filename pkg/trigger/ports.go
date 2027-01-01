@@ -62,6 +62,10 @@ type Writer interface {
 	// A stored follows trigger that fails Validate takes no part in the check
 	// for a loop, because no plan starts for it. It does not make Put fail.
 	//
+	// Put reads the saver again in the transaction of the write: it returns
+	// ErrSaverClassified when the principal LastSaverID has a classification,
+	// also for a trigger with no run-as principal.
+	//
 	// On every error the store changes nothing. Put does not check access. The
 	// caller checks the actions on the unit, and on the source unit of a
 	// follows trigger.

@@ -70,7 +70,7 @@ func (t Tombstone) Validate() error {
 		return fmt.Errorf("%w: ID %q", ErrInvalidTombstone, t.ID)
 	}
 
-	if t.By.Subject == "" || t.At.IsZero() {
+	if strings.TrimSpace(t.By.Subject) == "" || t.At.IsZero() {
 		return fmt.Errorf("%w: actor and time are required", ErrInvalidTombstone)
 	}
 

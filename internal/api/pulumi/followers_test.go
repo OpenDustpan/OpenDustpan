@@ -40,6 +40,8 @@ type followerReads struct {
 	described []graph.Unit
 	graphs    int
 	checked   int
+	// refused counts each "no" of Authorize, and no "no" of Probe.
+	refused int
 }
 
 // errTooManyUnits refuses a read above the batch limit, as the readers of the
@@ -53,6 +55,7 @@ func newFollowerReads() *followerReads {
 		followers: nil, edges: nil, facts: map[graph.Unit]graph.Facts{}, readable: map[graph.Unit]bool{},
 		edgesErr: nil, factsErr: nil, readableErr: nil, allowSource: 2, denied: "", count: 4, noPort: "",
 		described: nil, graphs: 0, checked: 0,
+		refused: 0,
 	}
 	for _, name := range []string{"one", "two", "three", "four"} {
 		s.followers = append(s.followers, graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "stk-" + name})
@@ -107,6 +110,18 @@ func (s *followerReads) Readable(_ context.Context, units []graph.Unit) (map[gra
 }
 
 func (s *followerReads) Authorize(
+	ctx context.Context, p identity.Principal, a identity.Action, obj identity.Object,
+) error {
+	err := s.Probe(ctx, p, a, obj)
+	if err != nil {
+		s.refused++
+	}
+
+	return err
+}
+
+// Probe gives the answer of Authorize and counts no refusal.
+func (s *followerReads) Probe(
 	_ context.Context, p identity.Principal, a identity.Action, obj identity.Object,
 ) error {
 	if a != identity.ActionUnitRead {
@@ -379,10 +394,22 @@ func TestFollowerNamesHidden(t *testing.T) {
 			if want := `{"message":"` + count + `","code":409,"errorCode":"trigger.dependents"}`; got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
-			if s.allowSource == 0 && s.graphs != 0 {
-				t.Error("the handler read the graph for a source that the caller cannot read")
-			}
+			s.wantQuiet(t)
 		})
+	}
+}
+
+// wantQuiet checks that a hidden source stops the handler before the graph, and that
+// a name that the answer hides leaves no refusal.
+func (s *followerReads) wantQuiet(t *testing.T) {
+	t.Helper()
+
+	if s.allowSource == 0 && s.graphs != 0 {
+		t.Error("the handler read the graph for a source that the caller cannot read")
+	}
+
+	if s.refused != 0 {
+		t.Errorf("refusals = %d, want none for a name that the answer hides", s.refused)
 	}
 }
 

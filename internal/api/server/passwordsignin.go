@@ -13,8 +13,8 @@ import (
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/errcode"
-	"opendustpan.org/opendustpan/internal/ldapauth"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -56,6 +56,20 @@ type PasswordProvider struct {
 	// SubjectFailureLimit is the limit of the count of the subject from
 	// every source. Zero uses the default of the setting.
 	SubjectFailureLimit int
+	// Stored is what the method uses of a provider that the API keeps, or nil for a
+	// provider of the configuration. The sign-in compares it with the stored
+	// provider before it reaches the person and when it creates the session.
+	Stored *session.ProviderConfig
+}
+
+// StoredDirectories finds the LDAP providers that the API keeps.
+type StoredDirectories interface {
+	// PasswordProvider returns the enabled stored LDAP provider id. It returns
+	// false for an ID with no such provider.
+	PasswordProvider(ctx context.Context, id string) (PasswordProvider, bool, error)
+	// Directory returns the settings of the stored LDAP provider p that the
+	// API shows. It returns false for a provider with no valid settings.
+	Directory(p *session.ProviderConfig) (LDAPSettings, bool)
 }
 
 // LDAPSettings are the settings of an LDAP provider that the list of the
@@ -63,7 +77,16 @@ type PasswordProvider struct {
 type LDAPSettings struct {
 	// AllowedRanges are the private-network ranges that a connection to the
 	// directory may reach, in addition to public addresses.
-	AllowedRanges          []string
+	AllowedRanges []string
+	// AllowedRangesFlag names the start flag that sets AllowedRanges.
+	AllowedRangesFlag string
+	// BindPasswordRef names the source of the bind password of a stored
+	// provider: "env:NAME" or "file:/path". It is empty for a provider of the
+	// configuration, and it never holds the password.
+	BindPasswordRef string
+	// BindPasswordSet reports that the provider has a bind password: for a stored
+	// provider, that the operator listed BindPasswordRef.
+	BindPasswordSet        bool
 	URL                    string
 	BindDN                 string
 	BaseDN                 string
@@ -83,6 +106,9 @@ type LDAPSettings struct {
 	// CAFile is the path of the file with the certificate authorities of the
 	// directory. Empty means the system roots.
 	CAFile string
+	// CABundle holds the certificate authorities of the directory of a stored
+	// provider in PEM. Empty means the system roots.
+	CABundle string
 	// DisabledMask is the bit mask of the disabled attribute as an unsigned
 	// decimal text. Empty means no mask.
 	DisabledMask string
@@ -99,8 +125,13 @@ type LDAPSettings struct {
 
 // providerLDAP is the LDAP settings of a provider on the wire. BindPasswordSet
 // is true when the provider has a bind password; no answer holds it.
+// AllowedRangesFlag names the start flag that sets AllowedRanges: no request
+// sets them. BindPasswordRef and CABundle are set for a stored provider only.
 type providerLDAP struct {
 	AllowedRanges             []string `json:"allowedRanges"`
+	AllowedRangesFlag         string   `json:"allowedRangesFlag"`
+	BindPasswordRef           string   `json:"bindPasswordRef"`
+	CABundle                  string   `json:"caBundle"`
 	URL                       string   `json:"url"`
 	BindDN                    string   `json:"bindDn"`
 	BaseDN                    string   `json:"baseDn"`
@@ -137,19 +168,20 @@ var (
 		message: passwordWrongText,
 	}
 	// errPasswordSignInUnavailable is the answer when the directory does not
-	// answer. It tells nothing about the person.
+	// answer, when the installation does not allow its connection with no TLS, and when
+	// the server cannot read the provider or its settings. The caller is anonymous, so
+	// the text does not tell the cause: the audit entry has it.
 	errPasswordSignInUnavailable = &codedError{
 		status: http.StatusServiceUnavailable, code: errcode.SignInUnavailable, args: nil,
-		message: "the directory of the sign-in provider does not answer: try again later",
+		message: "the sign-in provider is not available now: try again later, or ask an administrator",
 	}
-	// errPasswordSignInNeedsTLS is the answer when the URL of the directory
-	// has no TLS and the installation does not allow that. A retry does not
-	// help: the text names the change that an administrator makes.
-	errPasswordSignInNeedsTLS = &codedError{
-		status: http.StatusServiceUnavailable, code: errcode.SignInUnavailable, args: nil,
-		message: "the sign-in provider is not set up with TLS: ask an administrator to use ldaps:// " +
-			"or StartTLS for the directory",
-	}
+)
+
+// Reasons of the audit entry of a sign-in that ends before the server has a provider.
+const (
+	reasonProviderSettings = "the server cannot read the settings of the sign-in provider"
+	reasonProviderRead     = "the server cannot read the sign-in provider from its database"
+	reasonProviderUnknown  = "the sign-in provider does not exist or is off"
 )
 
 // otherProviderActor is the actor of the audit entry of a sign-in of another
@@ -203,7 +235,7 @@ func providerIDIn(providers []SignInProvider, id string) (SignInProvider, bool) 
 
 	return SignInProvider{
 		Method: nil, Header: nil, ID: "", DisplayName: "", Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false,
-		Stored: false,
+		Stored: nil,
 	}, false
 }
 
@@ -211,7 +243,7 @@ func providerIDIn(providers []SignInProvider, id string) (SignInProvider, bool) 
 // providers, or none when the handler has no password provider or no password
 // budget.
 func (h *Handler) directorySignInRoutes() []Route {
-	if h.signIn == nil || len(h.signIn.passwordProviders) == 0 || h.signIn.passwords == nil {
+	if h.signIn == nil || !h.signIn.hasDirectories() || h.signIn.passwords == nil {
 		return nil
 	}
 
@@ -219,6 +251,33 @@ func (h *Handler) directorySignInRoutes() []Route {
 		Method: http.MethodPost, Path: directorySignInPath, Scope: ScopePublic, Actions: nil, Resolve: nil,
 		ActionsFor: nil, OpaqueDenial: false, Serve: h.providerPasswordSignIn,
 	}}
+}
+
+// hasDirectories reports whether the sign-in can have an LDAP provider: one of
+// the configuration, or one that the API keeps.
+func (s *signInState) hasDirectories() bool {
+	return len(s.passwordProviders) > 0 || s.directories != nil
+}
+
+// directory returns the LDAP provider id: a provider of the configuration, else
+// an enabled stored provider. It returns false for an unknown ID.
+func (s *signInState) directory(ctx context.Context, id string) (PasswordProvider, bool, error) {
+	if p, ok := s.passwordProviders[id]; ok {
+		return p, true, nil
+	}
+
+	var none PasswordProvider
+
+	if _, redirect := s.providers[id]; redirect || s.directories == nil {
+		return none, false, nil
+	}
+
+	p, ok, err := s.directories.PasswordProvider(ctx, id)
+	if err != nil {
+		return none, false, fmt.Errorf("find sign-in provider: %w", err)
+	}
+
+	return p, ok, nil
 }
 
 // providerPasswordSignIn signs a browser in with a user name and a password at
@@ -238,7 +297,7 @@ func (h *Handler) providerPasswordSignIn(
 	// Defense in depth: directorySignInRoutes mounts this route only with a
 	// password provider and the password budget. This check stays so that a
 	// change to the route table never serves a password check with no limit.
-	if h.signIn == nil || len(h.signIn.passwordProviders) == 0 || h.signIn.service == nil {
+	if h.signIn == nil || !h.signIn.hasDirectories() || h.signIn.service == nil {
 		h.writeError(ctx, w, errLocalUsersUnavailable)
 
 		return
@@ -248,10 +307,7 @@ func (h *Handler) providerPasswordSignIn(
 	// before any store or directory call. It spends nothing. The audit entry
 	// names a fixed actor: a configured provider, or one actor for every
 	// other path value, so the caller cannot open new keys of the limiter.
-	if err := h.signIn.checker.SignInFromBody(r); err != nil {
-		route := h.passwordProviderRoute(r.PathValue("provider"))
-		h.writeError(ctx, w, h.refuseSignInOrigin(r, route, err))
-
+	if !h.admitSignInOrigin(w, r) {
 		return
 	}
 
@@ -269,8 +325,19 @@ func (h *Handler) providerPasswordSignIn(
 		return
 	}
 
-	p, ok := h.signIn.passwordProviders[r.PathValue("provider")]
+	p, ok, err := h.signIn.directory(ctx, r.PathValue("provider"))
+	if err != nil {
+		// The person caused nothing, so the budget of the address does not
+		// change.
+		faultlog.LogFault(ctx, h.logger, "read the sign-in provider", faultlog.CauseUnclassified, "signin.provider")
+		h.recordUnreadable(r, err)
+		h.writeError(ctx, w, errPasswordSignInUnavailable)
+
+		return
+	}
+
 	if !ok {
+		h.recordSignInDenial(ctx, r, otherSignInRoute(), "provider-unknown", reasonProviderUnknown)
 		h.failPassword(ctx)
 		h.writeError(ctx, w, errPasswordSignInFailed)
 
@@ -281,7 +348,7 @@ func (h *Handler) providerPasswordSignIn(
 	// check stays so that no password reaches the service while the provider is
 	// off, and it does not rely on the method. The person caused nothing, so
 	// the budget of the address does not change.
-	if h.signIn.offReason(p.ID) != ProviderOn {
+	if p.Stored == nil && h.signIn.offReason(p.ID) != ProviderOn {
 		h.writeError(ctx, w, errProviderOff)
 
 		return
@@ -290,7 +357,8 @@ func (h *Handler) providerPasswordSignIn(
 	res, err := h.signIn.service.CompletePassword(ctx, &signinsvc.PasswordRequest{
 		Entry: signInEntry(r, "", session.ActionSignIn),
 		Provider: signinsvc.Provider{
-			ID: p.ID, Kind: session.MethodLDAP, AutoCreate: p.AutoCreate, Stored: false,
+			ID: p.ID, Kind: session.MethodLDAP, AutoCreate: p.AutoCreate, Stored: p.Stored,
+			AddressSetting: p.LDAP.AllowedRangesFlag,
 		},
 		Method: p.Method, UserName: req.UserName, Password: session.NewPassword(req.Password),
 		SubjectFailureLimit: p.SubjectFailureLimit,
@@ -300,6 +368,27 @@ func (h *Handler) providerPasswordSignIn(
 
 		return
 	}
+
+	h.answerPasswordSignIn(w, r, res)
+}
+
+// admitSignInOrigin refuses a request of another site and writes the refusal.
+// It returns false when it wrote one.
+func (h *Handler) admitSignInOrigin(w http.ResponseWriter, r *http.Request) bool {
+	if err := h.signIn.checker.SignInFromBody(r); err != nil {
+		route := h.passwordProviderRoute(r.PathValue("provider"))
+		h.writeError(r.Context(), w, h.refuseSignInOrigin(r, route, err))
+
+		return false
+	}
+
+	return true
+}
+
+// answerPasswordSignIn answers CompletePassword with the pending cookie or the
+// session cookie.
+func (h *Handler) answerPasswordSignIn(w http.ResponseWriter, r *http.Request, res signinsvc.Result) {
+	ctx := r.Context()
 
 	if res.Pending.Needed {
 		h.answerPending(w, res.Pending)
@@ -321,6 +410,23 @@ func (h *Handler) passwordProviderRoute(id string) signInRoute {
 	return otherSignInRoute()
 }
 
+// recordUnreadable records the cause when a provider cannot be read.
+func (h *Handler) recordUnreadable(r *http.Request, err error) {
+	if errors.Is(err, session.ErrInvalidProvider) && session.ValidProviderID(r.PathValue("provider")) {
+		h.recordSignInDenial(
+			r.Context(),
+			r,
+			providerSignInRoute(r.PathValue("provider")),
+			"provider-settings",
+			reasonProviderSettings,
+		)
+
+		return
+	}
+
+	h.recordSignInDenial(r.Context(), r, otherSignInRoute(), "provider-read", reasonProviderRead)
+}
+
 // answerPasswordError answers the error of a password sign-in. A refusal has
 // its audit entry already.
 func (h *Handler) answerPasswordError(ctx context.Context, w http.ResponseWriter, err error) {
@@ -338,17 +444,9 @@ func (h *Handler) answerPasswordError(ctx context.Context, w http.ResponseWriter
 		return
 	}
 
-	if errors.Is(err, ldapauth.ErrPlainRefused) {
-		// The setting of the provider is not valid: the person caused
-		// nothing, so the budget of the address does not change.
-		h.writeError(ctx, w, errPasswordSignInNeedsTLS)
-
-		return
-	}
-
 	if errors.Is(err, session.ErrMethodUnavailable) {
-		// The directory did not answer: the person caused nothing, so the
-		// budget of the address does not change.
+		// The settings of the provider have no TLS, or the directory did not answer:
+		// the person caused nothing, so the budget of the address does not change.
 		h.writeError(ctx, w, errPasswordSignInUnavailable)
 
 		return
@@ -362,8 +460,6 @@ func (h *Handler) answerPasswordError(ctx context.Context, w http.ResponseWriter
 // configuration of the server, with its effective LDAP settings and never the
 // bind password.
 func passwordProviderOf(p *PasswordProvider, off ProviderOffReason) providerResponse {
-	s := &p.LDAP
-
 	return providerResponse{
 		CreatedAt:        nil,
 		UpdatedAt:        nil,
@@ -381,6 +477,7 @@ func passwordProviderOf(p *PasswordProvider, off ProviderOffReason) providerResp
 		OffReason:        string(off),
 		Unreadable:       []string{},
 		Damage:           "",
+		SettingsRefused:  false,
 		Mode:             string(session.ModeLDAP),
 		AuthorizationURL: "",
 		TokenURL:         "",
@@ -389,33 +486,7 @@ func passwordProviderOf(p *PasswordProvider, off ProviderOffReason) providerResp
 		CAS:              nil,
 		Header:           nil,
 		Warnings:         nil,
-		LDAP: &providerLDAP{
-			AllowedRanges: nonNilRanges(
-				s.AllowedRanges,
-			),
-			URL:                       s.URL,
-			BindDN:                    s.BindDN,
-			BaseDN:                    s.BaseDN,
-			UserFilter:                s.UserFilter,
-			UserNameAttribute:         s.UserNameAttribute,
-			EmailAttribute:            s.EmailAttribute,
-			NameAttribute:             s.NameAttribute,
-			Subject:                   s.Subject,
-			DisabledAttribute:         s.DisabledAttribute,
-			Groups:                    s.Groups,
-			GroupBaseDN:               s.GroupBaseDN,
-			GroupFilter:               s.GroupFilter,
-			GroupMemberAttribute:      s.GroupMemberAttribute,
-			GroupMemberOfAttribute:    s.GroupMemberOfAttribute,
-			GroupNameAttribute:        s.GroupNameAttribute,
-			CAFile:                    s.CAFile,
-			DisabledMask:              s.DisabledMask,
-			DisabledValues:            nonNilRanges(s.DisabledValues),
-			StartTLS:                  s.StartTLS,
-			BindPasswordSet:           true,
-			SubjectFailureLimit:       s.SubjectFailureLimit,
-			SubjectFailureLimitSource: s.SubjectFailureLimitSource,
-		},
+		LDAP:             directoryOf(&p.LDAP),
 	}
 }
 

@@ -111,6 +111,9 @@ const (
 
 	pgColPublishedAtMs = "published_at_ms"
 	pgColVersionID     = "version_id"
+	pgColAttempts      = "attempts"
+	pgColDoneAtMs      = "done_at_ms"
+	pgColPurgedAtMs    = "purged_at_ms"
 )
 
 // pgQuerier is the QueryRow of a pool or a transaction, for the hand-written
@@ -446,7 +449,7 @@ func pgCopyCollectionTables() []pgCopyTable {
 		},
 		{
 			table:   "blob_purges",
-			columns: []string{pgColTool, pgColUnitID, pgColNamespaceID, "purged_at_ms"},
+			columns: []string{pgColTool, pgColUnitID, pgColNamespaceID, pgColPurgedAtMs},
 			orderBy: []string{pgColTool, pgColUnitID},
 		},
 	}
@@ -544,7 +547,8 @@ func pgCopyMFATables() []pgCopyTable {
 func pgRestoreColumns() []string {
 	return []string{
 		"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
-		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
+		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered",
+		"maintenance_entry", "maintenance_leaves", "audit_events",
 		"cleanup_deferrals", "cleanup_wait", "swap_tries", "data_unchecked",
 	}
 }
@@ -555,7 +559,16 @@ func pgRestoreColumns() []string {
 // compares each list with the live columns, so a migration that adds a column
 // fails until its author adds the column here.
 func pgControlTables() []pgCopyTable {
-	core := []pgCopyTable{
+	return slices.Concat(
+		pgCoreControlTables(), pgStoreCheckControlTables(), pgBlobDeleteLeaseControlTables(), pgRunnerControlTables(),
+		pgNameLockControlTables(), pgMFAControlTables(), pgAgreementControlTables(),
+	)
+}
+
+// pgCoreControlTables holds the COPY columns of the durable tables and the
+// installation, backups and restores tables.
+func pgCoreControlTables() []pgCopyTable {
+	return []pgCopyTable{
 		{
 			table: backup.TableDurableOperations,
 			columns: []string{
@@ -569,7 +582,7 @@ func pgControlTables() []pgCopyTable {
 		},
 		{
 			table:   backup.TableDurableSteps,
-			columns: []string{pgColOperationID, pgColName, pgColSeq, "result", "done_at_ms"},
+			columns: []string{pgColOperationID, pgColName, pgColSeq, "result", pgColDoneAtMs},
 			orderBy: []string{pgColOperationID, pgColSeq},
 		},
 		{
@@ -603,8 +616,11 @@ func pgControlTables() []pgCopyTable {
 			orderBy: []string{pgColStartedAtMs, "id"},
 		},
 		{
-			table:   backup.TableInstallation,
-			columns: []string{"id", pgColState, "kind", "housekeeping_installed_at_ms", "failover_version_floor"},
+			table: backup.TableInstallation,
+			columns: []string{
+				"id", pgColState, "kind", "housekeeping_installed_at_ms", "failover_version_floor",
+				"maintenance_entries", "maintenance_leaves",
+			},
 			orderBy: []string{"id"},
 		},
 		{
@@ -618,11 +634,6 @@ func pgControlTables() []pgCopyTable {
 			orderBy: []string{"id"},
 		},
 	}
-
-	return slices.Concat(
-		core, pgStoreCheckControlTables(), pgBlobDeleteLeaseControlTables(), pgRunnerControlTables(),
-		pgNameLockControlTables(), pgMFAControlTables(), pgAgreementControlTables(),
-	)
 }
 
 // pgAgreementControlTables holds the COPY columns of the record that each
@@ -740,9 +751,8 @@ func pgEmptiedTables() []pgCopyTable {
 	)
 }
 
-// pgSweepTables lists the table of the place of the walk of the job artifact
-// sweep and the table of the holds on the content blobs of the registry: a
-// backup leaves them out, and a restore empties them.
+// pgSweepTables lists the cursors of the registry and job artifact sweeps
+// and the registry blob holds. A backup omits them and a restore clears them.
 func pgSweepTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
@@ -754,6 +764,11 @@ func pgSweepTables() []pgCopyTable {
 			table:   backup.TableRegistryBlobHolds,
 			columns: []string{pgColNamespaceID, pgColSHA256, pgColHolder, pgColPurpose, pgColExpiresAtMs},
 			orderBy: []string{pgColNamespaceID, pgColSHA256, pgColHolder},
+		},
+		{
+			table:   backup.TableRegistrySweepCursor,
+			columns: []string{"id", "after_key", pgColUpdatedAtMs},
+			orderBy: []string{"id"},
 		},
 	}
 }
@@ -998,6 +1013,7 @@ func pgCopySessionTables() []pgCopyTable {
 				"userinfo_url", "name_claim", "username_claim", "email_claim", "cas_server_url",
 				"cas_subject_attribute", "header_preset", "header_name", "header_issuer", "header_audience",
 				"header_key_url", "header_signer_arn", "header_client_id", "header_trusted_proxies",
+				"directory_url", "directory_settings",
 			},
 			orderBy: []string{pgColProviderID},
 		},
@@ -1504,7 +1520,7 @@ const stagingSchemaPrefix = "restore_stage_"
 // of the live installation.
 type stagingInput struct {
 	load      func(ctx context.Context, schema string) error
-	want      backup.Summary
+	want      backup.StageWant
 	staging   string
 	live      installation.Kind
 	restoreAt time.Time
@@ -1566,12 +1582,12 @@ func (s *Store) buildChecked(ctx context.Context, in stagingInput) (backup.Summa
 		return backup.Summary{}, checkErr
 	}
 
-	sum, err := s.summarizeStaging(ctx, in.staging, in.want)
+	sum, err := s.summarizeStaging(ctx, in.staging, in.want.Summary)
 	if err != nil {
 		return backup.Summary{}, err
 	}
 
-	if blobErr := checkStagedBlobData(sum, in.want); blobErr != nil {
+	if blobErr := checkStagedBlobData(ctx, sum, in.want); blobErr != nil {
 		return backup.Summary{}, blobErr
 	}
 
@@ -2067,47 +2083,13 @@ func stagingBlobRefs(ctx context.Context, pool pgQuerier, staging string) ([]bac
 // manifest: the references must match, and every blob that the staged data
 // names without a check value must be one that the manifest lists as not
 // copied.
-func checkStagedBlobData(staged, want backup.Summary) error {
-	if err := checkStagedBlobRefs(staged.Blobs, want.Blobs); err != nil {
-		return err
+func checkStagedBlobData(ctx context.Context, staged backup.Summary, want backup.StageWant) error {
+	if err := backup.CompareBlobs(ctx, staged.Blobs, want.Blobs); err != nil {
+		return fmt.Errorf("check staged backup: %w", err)
 	}
 
-	if err := backup.CheckUnverified(staged.Unverified, want.Unverified); err != nil {
+	if err := backup.CheckUnverified(staged.Unverified, want.Summary.Unverified); err != nil {
 		return fmt.Errorf("staged backup: %w", err)
-	}
-
-	return nil
-}
-
-// checkStagedBlobRefs compares the blob references of the staged data with the
-// manifest: the staged data must name exactly the keys of the manifest with
-// the same sealed flags. Unsealed entries also match in size and checksum;
-// sealed entries name sealed stored bytes in the manifest, so only the key
-// and the flag match.
-func checkStagedBlobRefs(staged, want []backup.BlobRef) error {
-	byKey := func(a, b backup.BlobRef) int { return strings.Compare(a.Key, b.Key) }
-
-	ordered := slices.Clone(staged)
-	slices.SortFunc(ordered, byKey)
-
-	wanted := slices.Clone(want)
-	slices.SortFunc(wanted, byKey)
-
-	same := func(a, b backup.BlobRef) bool {
-		if a.Key != b.Key || a.Sealed != b.Sealed {
-			return false
-		}
-
-		return a.Sealed || (a.Size == b.Size && a.MD5 == b.MD5)
-	}
-
-	if !slices.EqualFunc(ordered, wanted, same) {
-		return fmt.Errorf(
-			"staged backup names %d blob references, the manifest names %d: %w",
-			len(ordered),
-			len(wanted),
-			backup.ErrCorrupt,
-		)
 	}
 
 	return nil
@@ -2363,33 +2345,20 @@ func startBackupTx(
 	return op, nil
 }
 
-// FinishBackup implements backup.Registry: it checks the fence f, records
-// its step and moves the running backup id to a finished state with the error
-// text and end time, in one transaction, and returns the finished row. Any
-// state but succeeded or failed reports ErrNotRunning, as do a row that is
-// not running; a missing row reports ErrNotFound. A fence that is not the
-// live claim reports the durable sentinel and changes nothing. When state is
-// StateSucceeded, the transaction compares attempt, the attempt of the
-// manifest that the caller checked, with the attempt that the row records,
-// and refuses the finish when they differ.
-//
-//nolint:revive // argument-limit: the fence, the row and the three fields of its end are one write; a struct would only move the fields.
+// FinishBackup checks the live fence f and records the step and end of
+// the running backup id in one transaction. A failed end also writes its
+// audit entry. A successful end must name the attempt recorded on the row.
+// A missing row returns ErrNotFound, a finished row ErrNotRunning, and
+// a stale fence the durable sentinel. A refusal changes nothing.
 func (s *Store) FinishBackup(
 	ctx context.Context,
 	f durable.StepFence,
 	id backup.ID,
-	state backup.State,
-	errText string,
-	endedAt time.Time,
-	attempt string,
+	end backup.End,
 ) (backup.Record, error) {
-	if state != backup.StateSucceeded && state != backup.StateFailed {
-		return backup.Record{}, backup.ErrNotRunning
-	}
-
 	var out backup.Record
 
-	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+	finish := func(q *db.Queries) error {
 		// The fence comes first: a stale claim changes nothing and learns
 		// nothing about the row.
 		if err := recordStep(ctx, q, f, nil); err != nil {
@@ -2404,14 +2373,14 @@ func (s *Store) FinishBackup(
 			return err
 		}
 
-		if err := checkFinishRow(ctx, q, id, state, attempt); err != nil {
+		if err := checkFinishRow(ctx, q, id, end.State(), end.Attempt); err != nil {
 			return err
 		}
 
 		rec, err := applyFinishBackup(ctx, q, id, db.FinishBackupParams{
-			State:     string(state),
-			Error:     errText,
-			EndedAtMs: backupEndedAt(endedAt),
+			State:     string(end.State()),
+			Error:     end.Failure.Text(),
+			EndedAtMs: backupEndedAt(end.EndedAt),
 			ID:        id.String(),
 		})
 		if err != nil {
@@ -2421,7 +2390,28 @@ func (s *Store) FinishBackup(
 		out = rec
 
 		return nil
-	})
+	}
+
+	// A good end writes no audit entry, so it does not wait for the lock of the
+	// audit scope. The failed end and the sweep below take that lock first.
+	// It excludes swapTx, which takes it before the swap lock. Taking a
+	// shared swap lock first here would invert the order.
+	run := func() error { return s.inMinimumTx(ctx, finish) }
+	if end.State() == backup.StateFailed {
+		run = func() error {
+			return runServerAuditTx(ctx, s.inMinimumTx, func(tx serverAuditTx) error {
+				if err := finish(tx.q); err != nil {
+					return err
+				}
+
+				_, err := appendServerEntry(ctx, tx, backup.FailedEntry(id, end.EndedAt, end.Failure))
+
+				return err
+			})
+		}
+	}
+
+	err := run()
 	if err != nil {
 		return backup.Record{}, err
 	}
@@ -2692,29 +2682,90 @@ func (s *Store) ListBackups(ctx context.Context) ([]backup.Record, error) {
 }
 
 // FailEndedBackups implements backup.Registry: it marks failed each running
-// row whose operation ended failed or canceled. The error text is the last
-// error of the operation. Open does not call it: a reconnect must preserve
-// running rows, which the conformance suite replays.
-func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error) {
-	var n int64
+// row whose operation ended failed or canceled, and appends the audit entry of
+// each in the same transaction. The first read is outside the write, because a
+// caller that waits for a backup asks often and most calls find nothing. The
+// write checks each row again.
+func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) ([]backup.ID, error) {
+	ended := db.ListEndedBackupsParams{Prefix: backup.OperationKeyPrefix, Kind: string(backup.OperationKind)}
 
-	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
-		var err error
-
-		n, err = q.FailEndedBackups(ctx, db.FailEndedBackupsParams{
-			Fallback:  backup.EndedWithoutFinishText,
-			EndedAtMs: backupEndedAt(endedAt),
-			Prefix:    backup.OperationKeyPrefix,
-			Kind:      string(backup.OperationKind),
-		})
-
-		return err
-	})
+	waiting, err := s.queries.ListEndedBackups(ctx, ended)
 	if err != nil {
-		return 0, fmt.Errorf("fail ended backups: %w", err)
+		return nil, fmt.Errorf("list ended backups: %w", err)
 	}
 
-	return int(n), nil
+	if len(waiting) == 0 {
+		if minErr := s.inMinimumTx(ctx, func(*db.Queries) error { return nil }); minErr != nil {
+			return nil, fmt.Errorf("fail ended backups: %w", minErr)
+		}
+
+		return nil, nil
+	}
+
+	var failed []backup.ID
+
+	err = runServerAuditTx(ctx, s.inMinimumTx, func(tx serverAuditTx) error {
+		ids, listErr := tx.q.ListEndedBackups(ctx, ended)
+		if listErr != nil {
+			return fmt.Errorf("list ended backups: %w", listErr)
+		}
+
+		var endErr error
+
+		failed, endErr = failEndedRows(ctx, tx, ids, endedAt)
+
+		return endErr
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fail ended backups: %w", err)
+	}
+
+	return failed, nil
+}
+
+// failEndedRows ends each running row of ids as failed and appends its audit
+// entry. It returns the IDs of the rows that it changed.
+func failEndedRows(ctx context.Context, tx serverAuditTx, ids []string, endedAt time.Time) ([]backup.ID, error) {
+	failure := backup.StoppedFailure()
+	failed := make([]backup.ID, 0, len(ids))
+
+	for _, id := range ids {
+		n, err := tx.q.FinishBackup(ctx, db.FinishBackupParams{
+			State: string(backup.StateFailed), Error: failure.Text(), EndedAtMs: backupEndedAt(endedAt), ID: id,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("finish backup: %w", err)
+		}
+
+		if n == 0 {
+			continue
+		}
+
+		if _, err := appendServerEntry(ctx, tx, backup.FailedEntry(backup.ID(id), endedAt, failure)); err != nil {
+			return nil, err
+		}
+
+		failed = append(failed, backup.ID(id))
+	}
+
+	return failed, nil
+}
+
+// LastGoodBackup implements backup.Registry.
+func (s *Store) LastGoodBackup(ctx context.Context) (time.Time, error) {
+	at, err := s.queries.LastGoodBackup(
+		ctx,
+		db.LastGoodBackupParams{Prefix: backup.OperationKeyPrefix, Kind: string(backup.OperationKind)},
+	)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("select the last good backup: %w", err)
+	}
+
+	if at == 0 {
+		return time.Time{}, nil
+	}
+
+	return codec.FromMillis(at), nil
 }
 
 // backupRecord converts a backup row into a domain record. A NULL end time
@@ -2845,6 +2896,16 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 	}
 
 	if err := checkStagedBreakGlassAndUnmanaged(ctx, pool, staging); err != nil {
+		return err
+	}
+
+	return checkStagedShredsAndForgeLinks(ctx, pool, staging)
+}
+
+// checkStagedShredsAndForgeLinks checks the staged records of the purges and
+// the redactions, and the staged links to a Git host.
+func checkStagedShredsAndForgeLinks(ctx context.Context, pool db.DBTX, staging string) error {
+	if err := checkStagedShreds(ctx, pool, staging); err != nil {
 		return err
 	}
 

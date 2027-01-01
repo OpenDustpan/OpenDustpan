@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -660,6 +661,18 @@ func fireCases() []fireCase {
 		{
 			"no job pool", ``, func(r *rig) { r.disp.err = runner.ErrPoolRequired }, http.StatusConflict,
 			"runner.pool-required", "",
+		},
+		{
+			"a withheld profile", ``, func(r *rig) { r.disp.err = job.ErrSecretsWithheld }, http.StatusConflict,
+			"job.secrets-withheld", "",
+		},
+		{
+			"a secret variable", ``, func(r *rig) { r.disp.err = profile.ErrSecretVariable },
+			http.StatusUnprocessableEntity, "profile.secret-variable", "",
+		},
+		{
+			"an attachment authority", ``, func(r *rig) { r.disp.err = profile.ErrAttachmentAuthority },
+			http.StatusForbidden, "profile.attachment-authority", "",
 		},
 		{
 			"an unsupported operation",

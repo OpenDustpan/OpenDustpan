@@ -88,6 +88,9 @@ const (
 	// RoleHousekeepingProfilePurge purges the deleted profiles of a
 	// namespace whose recovery window ended.
 	RoleHousekeepingProfilePurge = "housekeeping-profile-purge"
+	// RoleHousekeepingRegistrySweep sweeps the registry files that no release
+	// names.
+	RoleHousekeepingRegistrySweep = "housekeeping-registry-sweep"
 	// RoleHousekeepingSavedViewCleanup deletes expired saved views.
 	RoleHousekeepingSavedViewCleanup = "housekeeping-saved-view-cleanup"
 	// RoleHousekeepingSourceSweep deletes the old code of runner jobs.
@@ -103,6 +106,14 @@ const (
 	// the installation, and lets its holder start a job through an active
 	// freeze. It cannot create or end a freeze.
 	RoleFreezeBreaker = "freeze-breaker"
+	// RoleGateBreaker holds the namespace:break-gate-error action only. It
+	// lets its holder ask for a break-glass pass for the gates in error of a
+	// change in a namespace.
+	RoleGateBreaker = "gate-breaker"
+	// RoleInstallationGateBreaker holds the installation:break-gate-error
+	// action only. It is granted on the installation. A pass for a final gate
+	// of the installation in error needs it and RoleGateBreaker.
+	RoleInstallationGateBreaker = "installation-gate-breaker"
 	// RoleAgentToolsRead holds the read actions of the Dusty tool set. The
 	// model connect request grants it on the installation, so Dusty reads
 	// every namespace.
@@ -149,8 +160,8 @@ var builtInDescriptions = []struct {
 	},
 	{
 		RoleSiteAdministrator,
-		"Holds every action of the installation except the break-glass actions of a gate in error and " +
-			"the housekeeping actions, which only the housekeeping roles hold.",
+		"Holds every action of the installation except the housekeeping actions, which only the housekeeping " +
+			"roles hold, and the break-glass actions of a gate in error, which it can give and take away.",
 	},
 	{
 		RoleTokenManager,
@@ -205,6 +216,10 @@ var builtInDescriptions = []struct {
 		"Purges deleted profiles after their recovery window.",
 	},
 	{
+		RoleHousekeepingRegistrySweep,
+		"Sweeps registry files that no release names.",
+	},
+	{
 		RoleHousekeepingSavedViewCleanup,
 		"Deletes expired saved views.",
 	},
@@ -227,6 +242,14 @@ var builtInDescriptions = []struct {
 	{
 		RoleFreezeBreaker,
 		"Starts jobs through an active freeze with a reason, on the installation. Holds no other action.",
+	},
+	{
+		RoleGateBreaker,
+		"Asks for a break-glass pass for a gate in error of a namespace. Holds no other action.",
+	},
+	{
+		RoleInstallationGateBreaker,
+		"With gate-breaker, asks for a break-glass pass that also covers a final gate of the installation in error. Holds no other action.",
 	},
 	{
 		RoleAgentToolsRead,
@@ -303,9 +326,14 @@ func maintainerActions() []identity.Action {
 // roles, only RoleSiteAdministrator holds. The sign-in settings decide who
 // can sign in to the whole installation, and a restore with the access
 // tables replaces who has access, so the tenant side of a hosted
-// installation holds neither of them.
+// installation holds neither of them. The grant of the break-glass of a gate
+// in error can pass a final gate of the operator, so it does not hold that
+// either.
 func siteOnlyActions() []identity.Action {
-	return []identity.Action{identity.ActionServerManageSignIn, identity.ActionServerRestoreAccess}
+	return []identity.Action{
+		identity.ActionServerManageSignIn, identity.ActionServerRestoreAccess,
+		identity.ActionInstallationGrantGateBreaker,
+	}
 }
 
 // housekeepingOnlyActions are the actions that only the housekeeping roles
@@ -316,6 +344,7 @@ func housekeepingOnlyActions() []identity.Action {
 		identity.ActionServerSweepBlobs,
 		identity.ActionServerSweepCheckpoints,
 		identity.ActionServerSweepSource,
+		identity.ActionServerSweepRegistry,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
 		identity.ActionServerExpireGrants,
@@ -328,18 +357,19 @@ func housekeepingOnlyActions() []identity.Action {
 	}
 }
 
-// customOnlyActions are the actions that no built-in role holds. A person
-// gets one only from a custom role that an administrator makes and grants on
-// purpose.
-func customOnlyActions() []identity.Action {
+// breakGateActions are the break-glass actions of a gate in error. Only
+// RoleGateBreaker and RoleInstallationGateBreaker hold them, one each. No other
+// built-in role gets them from its family, so an administrator does not hold
+// the pass without a grant of its own.
+func breakGateActions() []identity.Action {
 	return []identity.Action{identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError}
 }
 
 // familyActions returns the actions of the family f without the actions that
-// only the housekeeping roles hold and without the actions that no built-in
-// role holds.
+// only the housekeeping roles hold and without the break-glass actions of a
+// gate in error.
 func familyActions(f Family) []identity.Action {
-	only := append(housekeepingOnlyActions(), customOnlyActions()...)
+	only := append(housekeepingOnlyActions(), breakGateActions()...)
 
 	return slices.DeleteFunc(Actions(f), func(a identity.Action) bool {
 		return slices.Contains(only, a)
@@ -370,9 +400,28 @@ func familyRoleActions(id string) ([]identity.Action, bool) {
 	return nil, false
 }
 
+// breakerRoleActions returns the one action of a built-in role that breaks a
+// block, and reports whether id is such a role.
+func breakerRoleActions(id string) ([]identity.Action, bool) {
+	switch id {
+	case RoleFreezeBreaker:
+		return []identity.Action{identity.ActionNamespaceBreakFreeze}, true
+	case RoleGateBreaker:
+		return []identity.Action{identity.ActionNamespaceBreakGateError}, true
+	case RoleInstallationGateBreaker:
+		return []identity.Action{identity.ActionInstallationBreakGateError}, true
+	}
+
+	return nil, false
+}
+
 // builtInActions returns the actions of the built-in role id.
 func builtInActions(id string) []identity.Action {
 	if actions, ok := familyRoleActions(id); ok {
+		return actions
+	}
+
+	if actions, ok := breakerRoleActions(id); ok {
 		return actions
 	}
 
@@ -389,8 +438,6 @@ func builtInActions(id string) []identity.Action {
 		return slices.DeleteFunc(familyActions(FamilyOperator), func(a identity.Action) bool {
 			return a == identity.ActionNamespaceBreakFreeze
 		})
-	case RoleFreezeBreaker:
-		return []identity.Action{identity.ActionNamespaceBreakFreeze}
 	case RoleAccountAdministrator:
 		return accountAdministratorActions()
 	case RoleSiteAdministrator:
@@ -473,6 +520,7 @@ func housekeepingRoleActions() []housekeepingRole {
 		{id: RoleHousekeepingJobReconcile, actions: []identity.Action{identity.ActionJobReconcile}},
 		{id: RoleHousekeepingNameLockPrune, actions: []identity.Action{identity.ActionServerPruneNameLocks}},
 		{id: RoleHousekeepingProfilePurge, actions: []identity.Action{identity.ActionProfilePurge}},
+		{id: RoleHousekeepingRegistrySweep, actions: []identity.Action{identity.ActionServerSweepRegistry}},
 		{id: RoleHousekeepingSavedViewCleanup, actions: []identity.Action{identity.ActionViewDelete}},
 		{id: RoleHousekeepingSourceSweep, actions: []identity.Action{identity.ActionServerSweepSource}},
 		{

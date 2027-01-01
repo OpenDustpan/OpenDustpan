@@ -19,7 +19,7 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, err
 	}
 
-	if err := checkEnd(&c); err != nil {
+	if err := c.ValidateEnd(); err != nil {
 		return job.Job{}, err
 	}
 
@@ -76,7 +76,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 		return job.Job{}, job.ErrConflict
 	}
 
-	to, err := job.Next(cur.State, c.Event)
+	to, err := cur.Next(c.Event)
 	if err != nil {
 		return job.Job{}, err
 	}
@@ -129,6 +129,10 @@ type applied struct {
 // the job, in the transaction tx.
 func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 	cur, next, c := a.cur, a.next, a.req.change
+
+	if err := checkStarter(ctx, tx, cur, c); err != nil {
+		return err
+	}
 
 	return moveEffects(ctx, tx, move{cur: cur, next: next, event: c.Event, end: c.End, at: now}, func() error {
 		if err := closeLate(ctx, tx, next, c.Event, now); err != nil {
@@ -282,7 +286,7 @@ func endOperation(ctx context.Context, tx Tx, cur *job.Job, c *job.Change) error
 	// Defense in depth: Apply checks the end before it opens the
 	// transaction, and this check stays so that a new caller of applyIn cannot
 	// end an operation with an event that carries no phase.
-	if err := checkEnd(c); err != nil {
+	if err := c.ValidateEnd(); err != nil {
 		return err
 	}
 
@@ -364,18 +368,29 @@ func bindClaim(ctx context.Context, tx Tx, cur *job.Job, c *job.Change) error {
 	return nil
 }
 
-// checkEnd returns job.ErrInvalid for a change whose end is not valid or
-// whose event cannot carry an end.
-func checkEnd(c *job.Change) error {
-	if c.End == nil {
+// checkStarter returns job.ErrStarterClassified for the first claim of a
+// dispatched phase whose starter has a classification. A takeover of a running
+// phase does not meet the check, and a job with no starter record has nothing to
+// check.
+//
+// Defense in depth: the claimer reads the classification before it applies the
+// claim. This check stays so that a classification that commits between that read
+// and this transaction starts no phase. It does not rely on the claimer.
+func checkStarter(ctx context.Context, tx Tx, cur *job.Job, c *job.Change) error {
+	if c.Event != job.EventClaim || cur.State != job.StateDispatched || cur.StartedByID == "" {
 		return nil
 	}
 
-	if !job.AllowsEnd(c.Event) {
-		return fmt.Errorf("%w: event %s cannot end an operation", job.ErrInvalid, c.Event)
+	classified, err := tx.Classified(ctx, cur.StartedByID)
+	if err != nil {
+		return fmt.Errorf("check the starter of job %s: %w", cur.ID, err)
 	}
 
-	return c.End.Validate()
+	if classified {
+		return fmt.Errorf("claim of job %s: %w", cur.ID, job.ErrStarterClassified)
+	}
+
+	return nil
 }
 
 // loadJob returns the job id of the namespace ns, or job.ErrNotFound.
@@ -403,11 +418,11 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, updated time
 	next.State, next.Version, next.UpdatedAt = to, prev+1, updated
 
 	next.Wait, next.WaitsFor = job.WaitNone, ""
-	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
+	if to == job.StateQueued || to == job.StateDispatched && (c.Event == job.EventRelease || c.Event == job.EventHeld) {
 		next.Wait = c.Wait
 	}
 
-	if job.SetsReason(from, to, c.Event) {
+	if job.SetsReason(from, to, c.Event) || c.SetsReason(to, next.Phases, next.Current) && from != job.StateCanceling {
 		next.Reason = c.Reason
 	}
 }

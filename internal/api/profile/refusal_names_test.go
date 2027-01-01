@@ -158,6 +158,7 @@ func newRefusalFixtureOn(t *testing.T, parts fixtureParts) refusalFixture {
 	f := buildFixtureOn(t, parts, keyMiddleware,
 		func(cfg *apiprofile.Config, _ *sqlite.Store, _ *namespace.Service) {
 			cfg.Profiles, cfg.Authenticator = svc, holderAuth{}
+			cfg.Attachments = testAttachments(t, parts.store, parts.store, svc, holderAuth{})
 		})
 
 	return refusalFixture{fixture: f, edited: edited}
@@ -766,20 +767,59 @@ func TestHiddenRefusalKeepsItsClass(t *testing.T) {
 	}
 }
 
+// TestAttachNamesNoImportWithoutOpen attaches a profile that imports another one, and
+// re-authorizes the attachment, as a caller with no profile:open. The answer must not
+// name the import: the server checks the profile before it reads the document.
+func TestAttachNamesNoImportWithoutOpen(t *testing.T) {
+	t.Parallel()
+
+	f := newRefusalFixture(t)
+	f.stored(t, "hidden-base", minimalDoc)
+	f.stored(t, "app", "schemaVersion: 1\nimports: [hidden-base]\n")
+
+	attacher := []identity.Action{identity.ActionProfileAttach, identity.ActionUnitManage}
+	body := attachJSON(t, "app", "namespace", "", 1)
+
+	made := f.do(t, send(holder(append([]identity.Action{open}, attacher...)...), http.MethodPost, attachBase, body))
+	a := decode[attachmentWire](t, made, http.StatusCreated)
+
+	// The stored import has a name that no profile has, so the read of it fails with
+	// that name.
+	f.edited.edit = func(_ int, text string) string { return strings.ReplaceAll(text, "hidden-base", "hidden-gone") }
+
+	if got := f.do(t, send(everything()+","+holder(attacher...), http.MethodPost, attachBase, body)); !strings.Contains(
+		got.body, "hidden-gone",
+	) {
+		t.Fatalf("attach with profile:open = %d %s, want the name of the import", got.code, got.body)
+	}
+
+	for name, r := range map[string]request{
+		"attach": send(holder(attacher...), http.MethodPost, attachBase, body),
+		"reauthorize": send(holder(attacher...), http.MethodPost, attachBase+"/"+a.ID+"/reauthorize", "").
+			withHeader("If-Match", a.ETag),
+	} {
+		if got := f.do(t, r); got.code != http.StatusForbidden || strings.Contains(got.body, "hidden") {
+			t.Errorf("%s with no profile:open = %d %s, want 403 with no name of an import", name, got.code, got.body)
+		}
+	}
+}
+
 // TestEachWriteHasARefusalCase fails for a new route that writes and has no case in
 // refusalCases. A route goes on the list below only when no refusal of it can have a
 // name that the caller did not send.
 func TestEachWriteHasARefusalCase(t *testing.T) {
 	t.Parallel()
 
+	const needsOpen = "it does not write the document, and it needs profile:open"
+
 	noStoredName := map[string]string{
+		"POST /profile-attachments":                          needsOpen,
+		"POST /profile-attachments/{attachment}/reauthorize": needsOpen,
 		"DELETE /profile-attachments/{attachment}":           "it reads no document",
-		"POST /profile-attachments":                          "it needs profile:open before it reads the document",
-		"POST /profile-attachments/{attachment}/reauthorize": "it needs profile:open before it reads the document",
 		"DELETE /profiles/{profile}/tags/{tag}":              "it reads no document",
 		"PATCH /profiles/{profile}/labels":                   "it reads no document",
 		"PATCH /profiles/{profile}/settings":                 "it reads no document",
-		"POST /profiles/{profile}/open":                      "it does not write the document, and it needs profile:open",
+		"POST /profiles/{profile}/open":                      needsOpen,
 	}
 
 	covered := map[string]bool{}

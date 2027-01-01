@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/internal/selfservicesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -50,6 +51,7 @@ type requestPorts struct {
 
 	order        []string
 	denied       []identity.Action
+	authFault    identity.Action
 	asked        []authorization
 	authErr      error
 	poolErr      error
@@ -65,6 +67,9 @@ type requestPorts struct {
 	listErr      error
 	laterErr     error
 	unitName     string
+	collectionNS namespace.Name
+	collectErr   error
+	collectAsked []string
 	freezes      []job.Freeze
 	request      selfservice.Request
 	revisions    map[int]selfservice.Revision
@@ -227,9 +232,24 @@ func (p *requestPorts) GroupNames(context.Context, string) ([]string, error) {
 func (p *requestPorts) CheckNew(
 	_ context.Context, _ string, _ namespace.Name, _ string, own identity.Object,
 ) error {
+	p.order = append(p.order, "name")
 	p.checked = append(p.checked, own)
 
 	return p.nameErr
+}
+
+func (p *requestPorts) CollectionName(_ context.Context, ns namespace.Name, id string) (collection.Name, error) {
+	p.collectAsked = append(p.collectAsked, id)
+
+	if p.collectErr != nil {
+		return "", p.collectErr
+	}
+
+	if ns != p.collectionNS || id != collectionID {
+		return "", collection.ErrNotFound
+	}
+
+	return "databases", nil
 }
 
 func (p *requestPorts) Authorize(
@@ -240,6 +260,10 @@ func (p *requestPorts) Authorize(
 
 	if p.authErr != nil {
 		return p.authErr
+	}
+
+	if action == p.authFault {
+		return errPort
 	}
 
 	if slices.Contains(p.denied, action) {
@@ -289,6 +313,8 @@ func newRequestPorts(t *testing.T) *requestPorts {
 		PublishedBy: "platform", Number: 1, DraftVersion: 1, Retired: false,
 	}
 	p.revisions = map[int]selfservice.Revision{}
+	p.collectionNS = "payments"
+	p.version.Blueprint.CollectionID = collectionID
 
 	return &p
 }
@@ -311,7 +337,7 @@ func requestBlueprint(t *testing.T, text string) selfservice.Blueprint {
 func (p *requestPorts) config() selfservicesvc.RequestsConfig {
 	return selfservicesvc.RequestsConfig{
 		Store: p, Blueprints: p, Authorizer: p, Evaluator: evaluatorPort{requestPorts: p, version: "v1.17.8"},
-		Freezes: p, Pools: p, Groups: p, UnitNames: p, Clock: p, Audit: p, Fences: p,
+		Freezes: p, Pools: p, Groups: p, UnitNames: p, Collections: p, Clock: p, Audit: p, Fences: p,
 	}
 }
 
@@ -1088,7 +1114,7 @@ func TestRequestsSubmitBreakGlass(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(p.asked) != 2 || p.asked[1].action != job.ActionNamespaceBreakFreeze ||
+	if len(p.asked) != 3 || p.asked[1].action != job.ActionNamespaceBreakFreeze ||
 		p.asked[1].object.Kind != selfservice.ObjectNamespace {
 		t.Fatalf("asked %+v", p.asked)
 	}
@@ -1592,6 +1618,7 @@ func TestNewRequestsRequiresDependencies(t *testing.T) {
 		"runner pools":    func(c *selfservicesvc.RequestsConfig) { c.Pools = nil },
 		"groups":          func(c *selfservicesvc.RequestsConfig) { c.Groups = nil },
 		"unit names":      func(c *selfservicesvc.RequestsConfig) { c.UnitNames = nil },
+		"collections":     func(c *selfservicesvc.RequestsConfig) { c.Collections = nil },
 		"clock":           func(c *selfservicesvc.RequestsConfig) { c.Clock = nil },
 		"audit":           func(c *selfservicesvc.RequestsConfig) { c.Audit = nil },
 		"fences":          func(c *selfservicesvc.RequestsConfig) { c.Fences = (*fences)(nil) },

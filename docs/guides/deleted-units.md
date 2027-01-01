@@ -162,6 +162,14 @@ deletes the unit for good before its retention period ends. It needs the
 action `unit:purge`. Only the admin role has it. The server answers 204.
 A purge cannot be undone.
 
+The server keeps a record of each purge. When you restore a backup from before
+the purge, the restore purges the unit again. See
+[Purged and redacted content after a restore](backup-restore-upgrade.md#purged-and-redacted-content-after-a-restore).
+
+A purge does not change the backups. The content of the unit stays in each
+backup from before the purge until you delete that backup. A person who can
+read the backup target can read what the backup does not encrypt.
+
 ## Errors
 
 - 404: the namespace has no deleted unit with this tool and ID. A live unit
@@ -250,6 +258,13 @@ checkpoint, and to the blobs that no row names.
 - A purge commits at once. When a backup or a restore runs, the purge keeps
   the blobs and the blob purge record. The server logs one INFO line with the
   tool, the unit ID and the backup or restore ID.
+- A purge of an OpenTofu workspace can still make a running backup fail. The
+  purge deletes the data key of the state, and the backup must open each state
+  to check it. The backup then ends as `failed` with the cause `data-removed`
+  and names the workspace by its ID. Run `opendustpan backup` again: the new
+  backup does not hold the purged workspace. A restore that takes its backup of
+  the live data at that moment stops, and the live data does not change. Run
+  the restore again. The backup does not try again by itself.
 - The expiry run deletes the blobs of such a record when it is older than 24
   hours and no backup or restore runs. It counts the record in
   `waitingBlobPurges`.

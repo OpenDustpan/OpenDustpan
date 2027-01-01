@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/agent/agenttest"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -30,7 +31,7 @@ func TestHMACKey_TwoInstances(t *testing.T) {
 	_, err := dst.StagePortable(
 		ctx,
 		storetest.PortableOpener(files),
-		sum,
+		backup.WantOf(sum),
 		descs,
 		storetest.StageAs(t, dst),
 	)
@@ -86,7 +87,7 @@ func TestAgentHMACKeyRestore(t *testing.T) {
 			}
 			files, sum, descs := storetest.PortableFiles(t, from)
 			_, err := dst.StagePortable(
-				t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, to),
+				t.Context(), storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, to),
 			)
 			if err != nil {
 				t.Fatal(err)

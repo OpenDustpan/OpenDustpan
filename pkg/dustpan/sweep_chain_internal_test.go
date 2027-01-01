@@ -54,6 +54,7 @@ func sweepChainServer(
 		reconciler:        nil,
 		holdSweep:         nil,
 		artifactSweeper:   nil,
+		registrySweeper:   nil,
 		writeBackCleaner:  nil,
 		writeBackReviews:  nil, reviewEnded: nil, supersededSweeper: nil,
 		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
@@ -92,6 +93,7 @@ func sweepChainServer(
 		shipper:              nil,
 		beforeServe:          nil,
 		deleted:              deleted,
+		enrollmentCodes:      nil,
 
 		usedTickets:      nil,
 		signInPruneEvery: 0,

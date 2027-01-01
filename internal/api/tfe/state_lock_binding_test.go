@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -947,17 +948,19 @@ func checkJobUnlockText(t *testing.T, rec *httptest.ResponseRecorder, holder str
 }
 
 // allowingUnlock holds a lock and accepts each unlock, as if the check of the
-// service is absent. It counts the calls.
+// service is absent. It counts the calls. The first read resolves the route
+// target. Later reads return readErr if set.
 type allowingUnlock struct {
 	stubWorkspaces
 
 	calls   *atomic.Int64
+	reads   *atomic.Int64
 	readErr error
 	lock    workspace.Lock
 }
 
 func (w allowingUnlock) GetByID(_ context.Context, id workspace.ID) (workspace.Workspace, error) {
-	if w.readErr != nil {
+	if w.reads.Add(1) > 1 && w.readErr != nil {
 		return workspace.Workspace{}, w.readErr
 	}
 
@@ -988,11 +991,18 @@ func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
 	}{
 		{"another job", "tester", "job-b", "token-job-a", nil, http.StatusForbidden},
 		{"a job of another person", "bob", "job-b", "token-job-a", nil, http.StatusForbidden},
+		{"restore without a job", workspace.RestoreLockHolder, "", "token-job-a", nil, http.StatusForbidden},
 		{"restore with a matching job", workspace.RestoreLockHolder, "job-a", "token-job-a", nil, http.StatusForbidden},
 		{"the person of the job", "tester", "", "token-job-a", nil, http.StatusForbidden},
 		{"another person", "bob", "", "token-job-a", nil, http.StatusForbidden},
 		{"no job and a lock of no job", "tester", "", "token-only-job-credential", nil, http.StatusForbidden},
 		{"a failed read", "tester", "job-a", "token-job-a", errAuditBoom, http.StatusInternalServerError},
+		{
+			"a store that does not answer", "tester", "job-a", "token-job-a",
+			fmt.Errorf("read: %w", namespace.ErrUnavailable), http.StatusServiceUnavailable,
+		},
+		{"a deleted workspace", "tester", "job-a", "token-job-a", workspace.ErrNotFound, http.StatusNotFound},
+		{"a free workspace", "", "", "token-job-a", nil, http.StatusOK},
 		{"the job of the lock", "tester", "job-a", "token-job-a", nil, http.StatusOK},
 		{"a person", "tester", "job-b", "token-a", nil, http.StatusOK},
 	} {
@@ -1000,7 +1010,8 @@ func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
 			t.Parallel()
 
 			ws := allowingUnlock{
-				stubWorkspaces: stubWorkspaces{}, calls: new(atomic.Int64), readErr: tc.readErr,
+				stubWorkspaces: stubWorkspaces{}, calls: new(atomic.Int64), reads: new(atomic.Int64),
+				readErr: tc.readErr,
 				lock: workspace.Lock{
 					LockedAt: stubWorkspaceTime(), ID: "lock-1", Holder: tc.holder,
 					Reason: "", TokenID: "", JobID: tc.lockJob,

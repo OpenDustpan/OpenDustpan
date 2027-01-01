@@ -313,6 +313,7 @@ func (h *Handler) deleteAgreementRow(
 	// The authorization runs before the lookup of a key, so a caller who lost
 	// the action gets no stored answer.
 	h.keyed(w, r, p, keyedCall{
+		objectID: "",
 		build:    noContentAnswer,
 		serve:    func(w http.ResponseWriter, r *http.Request) { h.runAgreementDelete(w, r, p, del, id) },
 		required: false,

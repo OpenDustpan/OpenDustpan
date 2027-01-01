@@ -49,6 +49,7 @@ func checkStagedClassifications(ctx context.Context, conn *sql.DB, live installa
 
 	principals := fmt.Sprintf(
 		classificationstore.StagedPrincipalQuery,
+		backup.TableAccessTokens,
 		backup.TableExternalPrincipals,
 		backup.TablePrincipals,
 	)

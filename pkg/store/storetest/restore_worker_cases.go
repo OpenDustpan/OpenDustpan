@@ -80,6 +80,7 @@ func restoreWorkerCases() []restoreCase {
 	cases = append(cases, restoreWindowCases()...)
 	cases = append(cases, restoreGapCases()...)
 	cases = append(cases, restoreStuckCases()...)
+	cases = append(cases, restoreStayCases()...)
 	cases = append(cases, restoreEndAuditCases()...)
 	cases = append(cases, restoreDamagedCases()...)
 	cases = append(cases, restoreMFARefusalCases()...)
@@ -211,17 +212,7 @@ func newWorkerRigOf(t *testing.T, newStore RestoreFactory, keys seedKeys) *worke
 		keys,
 	)
 
-	var err error
-
-	r.backups, err = backup.NewService(backup.Config{
-		Jobs:     jobcheck.Checker{},
-		Exporter: st, Registry: st, Kinds: st, Blobs: r.live.Store, StateOpener: nil, Target: r.target,
-		TargetName: "dir:test", Now: nil, Version: "test", MaxSQLBytes: 0, Operations: r.ops, Owner: "backup",
-		Lease: 0, Logger: nil,
-	})
-	if err != nil {
-		t.Fatalf("backup service: %v", err)
-	}
+	r.backups = r.backupService(t, r.target)
 
 	r.takeBackup(t)
 
@@ -241,6 +232,23 @@ func (r *workerRig) takeBackup(t *testing.T) {
 
 	r.later = ident.NewID("later-")
 	newNamespace(t, r.st, r.later)
+}
+
+// backupService returns a backup service over the rig that writes to target.
+func (r *workerRig) backupService(t *testing.T, target blob.Store) *backup.Service {
+	t.Helper()
+
+	service, err := backup.NewService(backup.Config{
+		Jobs:     jobcheck.Checker{},
+		Exporter: r.st, Registry: r.st, Kinds: r.st, Blobs: r.live.Store, StateOpener: nil, Target: target,
+		TargetName: "dir:test", Now: nil, Version: "test", MaxSQLBytes: 0, Operations: r.ops, Owner: "backup",
+		Lease: 0, Logger: nil,
+	})
+	if err != nil {
+		t.Fatalf("backup service: %v", err)
+	}
+
+	return service
 }
 
 // noSeed returns an empty seed, for a rig before its seed.

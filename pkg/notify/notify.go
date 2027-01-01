@@ -135,6 +135,10 @@ const (
 	// provider to another directory, so that its people sign in there. It
 	// goes to the administrators of the installation.
 	SignInProviderRebound Type = "sign-in-provider.rebound"
+	// SignInProviderChanged reports that a caller created, changed, disabled or
+	// deleted a stored LDAP sign-in provider. It goes to the administrators of
+	// the installation.
+	SignInProviderChanged Type = "sign-in-provider.changed"
 	// MembershipMassRemoval reports that one source removed members from
 	// groups at a rate that crossed the removal alert limits. It goes to
 	// the administrators of the installation.
@@ -182,7 +186,7 @@ func Types() []Type {
 		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldTooLong, SubscriptionSuspended,
 		SigningKeyChanged,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
-		SignInLocked, SignInProviderRebound,
+		SignInLocked, SignInProviderRebound, SignInProviderChanged,
 		MembershipMassRemoval,
 		ProfileDeleted, ProfileRestored,
 		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted, TokenExpiryWarning,

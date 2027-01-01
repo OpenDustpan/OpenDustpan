@@ -19,6 +19,12 @@ const portColApplyTiming = "apply_timing"
 // portColCollectionID is the column of the stable ID of a collection.
 const portColCollectionID = "collection_id"
 
+// Columns of the approved code location of a unit.
+const (
+	portColApprovedConnection = "approved_connection"
+	portColApprovedRepository = "approved_repository"
+)
+
 // portableUnitSettingsTables is the portable description of the unit settings
 // tables, in the order of Tables.
 func portableUnitSettingsTables() []PortableTable {
@@ -32,6 +38,8 @@ func portableUnitSettingsTables() []PortableTable {
 				{Name: portColVersion, Kind: KindInteger},
 				{Name: portColBody, Kind: KindText},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
+				{Name: portColApprovedConnection, Kind: KindText},
+				{Name: portColApprovedRepository, Kind: KindText},
 			},
 		},
 		{
@@ -63,15 +71,35 @@ func portableUnitSettingsTables() []PortableTable {
 // checkUnitSettingsValue runs the check of the column of a unit settings table
 // that has one. A column of another table has none.
 func checkUnitSettingsValue(table, column string, value any) error {
-	switch {
-	case table == tableUnitSettings && column == portColBody:
+	if table != tableUnitSettings && !hasUnitDefaults(table) {
+		return nil
+	}
+
+	if column == portColVersion {
+		return checkUnitSettingsVersion(table, value)
+	}
+
+	if hasUnitDefaults(table) {
+		return checkUnitDefaultsValue(table, column, value)
+	}
+
+	switch column {
+	case portColBody:
 		return checkUnitSettingsBody(value)
+	case portColApprovedConnection, portColApprovedRepository:
+		return checkApprovedLocation(column, value)
+	default:
+		return nil
+	}
+}
+
+// checkUnitDefaultsValue runs the check of a column of the unit defaults that has one.
+func checkUnitDefaultsValue(table, column string, value any) error {
+	switch {
 	case table == tableUnitDefaults && column == "pool":
 		return checkUnitDefaultsPool(value)
-	case hasUnitDefaults(table) && column == portColApplyTiming:
+	case column == portColApplyTiming:
 		return checkUnitDefaultsTiming(value)
-	case (table == tableUnitSettings || hasUnitDefaults(table)) && column == portColVersion:
-		return checkUnitSettingsVersion(table, value)
 	default:
 		return nil
 	}
@@ -97,6 +125,29 @@ func checkUnitSettingsBody(value any) error {
 
 	if _, err := unitsettings.Parse([]byte(body)); err != nil {
 		return fmt.Errorf("unit settings row has an invalid body: %w: %w", unitsettings.ErrInvalid, ErrCorrupt)
+	}
+
+	return nil
+}
+
+// checkApprovedLocation refuses a connection or a repository that settings could
+// not name. It returns ErrCorrupt, wrapped with unitsettings.ErrInvalid.
+//
+// Defense in depth: the store checks the approved location at each read. This
+// check stays so that a restored backup fails before it reaches the database.
+func checkApprovedLocation(column string, value any) error {
+	text, isText := value.(string)
+	if !isText {
+		return fmt.Errorf("unit settings row has no %s: %w: %w", column, unitsettings.ErrInvalid, ErrCorrupt)
+	}
+
+	err := unitsettings.CheckConnection(text)
+	if column == portColApprovedRepository {
+		err = unitsettings.LocationOf("", text).Validate()
+	}
+
+	if err != nil {
+		return fmt.Errorf("unit settings row has an invalid %s: %w: %w", column, unitsettings.ErrInvalid, ErrCorrupt)
 	}
 
 	return nil

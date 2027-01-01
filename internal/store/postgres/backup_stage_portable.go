@@ -21,7 +21,7 @@ const portableBatchRows = 200
 func (s *Store) StagePortable(
 	ctx context.Context,
 	open backup.PortableOpener,
-	want backup.Summary,
+	want backup.StageWant,
 	files []backup.PortableFile,
 	opts backup.StageOptions,
 ) (backup.Summary, error) {
@@ -45,7 +45,7 @@ func (s *Store) StagePortable(
 func (s *Store) portableStage(
 	ctx context.Context,
 	open backup.PortableOpener,
-	want backup.Summary,
+	want backup.StageWant,
 	files []backup.PortableFile,
 	opts backup.StageOptions,
 ) (stagingInput, error) {
@@ -68,11 +68,11 @@ func (s *Store) portableStage(
 		return none, err
 	}
 
-	if schemaErr := backup.CheckStageSchema(want.SchemaVersion, version); schemaErr != nil {
+	if schemaErr := backup.CheckStageSchema(want.Summary.SchemaVersion, version); schemaErr != nil {
 		return none, fmt.Errorf("stage portable backup: %w", schemaErr)
 	}
 
-	index, err := backup.IndexPortableFiles(files, want.RowCounts)
+	index, err := backup.IndexPortableFiles(files, want.Summary.RowCounts)
 	if err != nil {
 		return none, err
 	}

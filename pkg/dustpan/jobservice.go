@@ -32,6 +32,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
+// newJobReaders returns the readers of approval groups and of their owners.
+func newJobReaders(cfg *settings, facts gate.Membership) (JobApprovalReaders, JobOwnerReaders) {
+	store := principalStoreOf(cfg)
+
+	return NewJobApprovalReaders(store), NewJobOwnerReaders(cfg.namespaceStore, facts, store)
+}
+
 // newJobService builds the job service, or returns nil when the server lacks
 // a port that the service needs: the job store, the inventory, the runner
 // pools, the stores of the gates or the namespace service. A server without
@@ -58,11 +65,6 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 
 	log := artifactSweepLogger(cfg)
 
-	var freezes job.FreezeStore
-	if f, ok := cfg.jobStore.(job.FreezeStore); ok {
-		freezes = f
-	}
-
 	approvers := jobApprovers(cfg)
 
 	setStoreFreshResolver(cfg)
@@ -77,11 +79,17 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, err
 	}
 
-	readers := NewJobApprovalReaders(principalStoreOf(cfg))
-	owners := NewJobOwnerReaders(cfg.namespaceStore, facts, principalStoreOf(cfg))
+	readers, owners := newJobReaders(cfg, facts)
+
+	profiles, err := newJobProfiles(svc, cfg, jobGates{snapshots: gates, members: facts})
+	if err != nil {
+		return nil, err
+	}
+
 	svcCfg := job.ServiceConfig{
 		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: planner,
 		Executors: executors, Decider: decider,
+		Profiles: profiles,
 		// The access limits of the starter hold for the start action, as for a
 		// call of any route. The limits of the lock of the plan are evaluated
 		// for the job token, so this is the only check of the person.
@@ -92,7 +100,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Fences:        jobFences{namespaces: svc.namespaces}, Denials: denials,
 		SourceLimit: cfg.sourceLimit, RefProtected: nil,
 		ResolveCommit: nil, SourceFilter: nil,
-		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
+		Freezes: nil, Switches: nil, Now: cfg.now, NewID: nil,
 		Reviews: nil, Log: log, Approvers: &approvers, MaxPlanAge: 0,
 		Groups: readers.Groups, Principals: readers.Principals,
 		Owners: owners.Owners, GroupNames: owners.GroupNames,
@@ -118,12 +126,15 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	return starter, nil
 }
 
-// setJobParts sets the ports of c that the server can lack: the source filters,
-// the reader of review requests, the execution settings, the dispatch at an approval and the store of the
-// job logs.
+// setJobParts sets the optional ports of c for freezes, source filters,
+// review requests, execution settings, dispatch at approval and job logs.
 func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 	setJobRefProtected(c, cfg)
 	setJobSource(c, svc, cfg)
+
+	if freezes, ok := cfg.jobStore.(job.FreezeStore); ok {
+		c.Freezes = freezes
+	}
 
 	reviews, err := reviewReaderOf(svc, cfg)
 	if err != nil {
@@ -580,8 +591,8 @@ func (a unitLimits) Authorize(ctx context.Context, p identity.Principal, action 
 	return a.known(ctx, p)
 }
 
-// ListObjects implements identity.Authorizer. It gives the scope of the
-// grants, as LimitedAuthorizer does.
+// ListObjects implements identity.Authorizer. It gives the scope
+// that LimitedAuthorizer gives.
 func (a unitLimits) ListObjects(ctx context.Context, p identity.Principal, action identity.Action,
 ) (identity.Scope, error) {
 	return a.limited.ListObjects(ctx, p, action)
@@ -751,6 +762,24 @@ func (jobGates) MissingParts() error {
 // A gate in error, or in a state that this code does not know, counts as
 // enforced: the answer is a refusal, never a skip.
 func (g jobGates) Enforced(ctx context.Context, unit identity.Object) ([]job.EnforcedGate, error) {
+	return g.enforcedMatching(ctx, unit, func(point gate.DecisionPoint) bool {
+		return point != gate.PointProfileSave && point != gate.PointProfileOpen
+	})
+}
+
+// enforcedAt is Enforced for the gates at points.
+func (g jobGates) enforcedAt(
+	ctx context.Context, unit identity.Object, points ...gate.DecisionPoint,
+) ([]job.EnforcedGate, error) {
+	return g.enforcedMatching(ctx, unit, func(point gate.DecisionPoint) bool { return slices.Contains(points, point) })
+}
+
+// enforcedMatching lists the gates on the scope chain of unit that match keep and are
+// not in evaluate mode. An unknown point matches keep, so the start and the
+// claim count it as enforced unless keep leaves it out.
+func (g jobGates) enforcedMatching(
+	ctx context.Context, unit identity.Object, keep func(gate.DecisionPoint) bool,
+) ([]job.EnforcedGate, error) {
 	coll, err := g.members.Collection(ctx, unit)
 
 	switch {
@@ -776,7 +805,7 @@ func (g jobGates) Enforced(ctx context.Context, unit identity.Object) ([]job.Enf
 	for i := range cfg.Gates {
 		gt := &cfg.Gates[i]
 
-		if gt.DecisionPoint == gate.PointProfileSave || gt.DecisionPoint == gate.PointProfileOpen {
+		if !keep(gt.DecisionPoint) {
 			continue
 		}
 
@@ -850,21 +879,37 @@ func (c storeConnections) Owns(ctx context.Context, ns namespace.Name, id string
 //
 //nolint:ireturn // The port is the contract of the result.
 func newJobPlanner(cfg *settings) job.Planner {
-	var owner connectionOwner
+	if p := unitSettingsPlanner(cfg); p != nil {
+		return *p
+	}
+
+	return baseJobPlanner(cfg)
+}
+
+// unitSettingsPlanner returns the planner that reads the settings of the units, or
+// nil for a server that keeps none.
+func unitSettingsPlanner(cfg *settings) *settingsPlanner {
+	if cfg.unitSettingsStore == nil {
+		return nil
+	}
 
 	var conns forgeConnections
-
 	if cfg.gitHost.store != nil {
 		conns = cfg.gitHost.store
-		owner = storeConnections{connections: conns}
 	}
 
-	base := jobPlanner{pools: cfg.runners, connections: owner}
-	if cfg.unitSettingsStore == nil {
-		return base
+	return &settingsPlanner{base: baseJobPlanner(cfg), settings: cfg.unitSettingsStore, connections: conns}
+}
+
+// baseJobPlanner returns the planner of a request that names its location and pool.
+func baseJobPlanner(cfg *settings) jobPlanner {
+	var owner connectionOwner
+
+	if cfg.gitHost.store != nil {
+		owner = storeConnections{connections: cfg.gitHost.store}
 	}
 
-	return settingsPlanner{base: base, settings: cfg.unitSettingsStore, connections: conns}
+	return jobPlanner{pools: cfg.runners, connections: owner}
 }
 
 // settingsPlanner is the job.Planner that fills the code location and the pool
@@ -988,6 +1033,23 @@ func (p settingsPlanner) effective(ctx context.Context, unit identity.Object, de
 	}), nil
 }
 
+// approved returns the approved code location of unit. A unit with no record has
+// none.
+func (p settingsPlanner) approved(ctx context.Context, unit identity.Object) (unitsettings.ApprovedLocation, error) {
+	var none unitsettings.ApprovedLocation
+
+	rec, err := p.settings.Get(ctx, unit)
+
+	switch {
+	case errors.Is(err, unitsettings.ErrNotFound):
+		return none, nil
+	case err != nil:
+		return none, fmt.Errorf("settings of %s: %w", unit, err)
+	default:
+		return rec.Approved, nil
+	}
+}
+
 // defaultConnection returns the ID of the default connection of ns, or empty.
 func (p settingsPlanner) defaultConnection(ctx context.Context, ns namespace.Name) (string, error) {
 	if p.connections == nil {
@@ -1052,7 +1114,7 @@ func (p jobPlanner) Plan(ctx context.Context, unit identity.Object, req *job.Sta
 		return job.Spec{}, err
 	}
 
-	err = checkRunnerTool(unit.Tool())
+	err = checkRunnerTool(unit.Tool(), req.Operation)
 	if err != nil {
 		return job.Spec{}, err
 	}
@@ -1074,7 +1136,7 @@ func (p jobPlanner) Plan(ctx context.Context, unit identity.Object, req *job.Sta
 
 	return job.Spec{
 		Unit: unit, Operation: req.Operation, Purpose: req.Purpose, Executor: job.ExecutorRunner,
-		Location: req.Location, LocationSource: job.LocationSourceRequest, Steps: steps, Pool: poolID, Profile: "",
+		Location: req.Location, LocationSource: job.LocationSourceRequest, Steps: steps, Pool: poolID, Profiles: nil,
 		Edits: nil, Delivery: "", Defaulted: nil,
 		RefProtected: false,
 	}, nil
@@ -1113,17 +1175,12 @@ func startsOnRunner(op job.Operation) bool {
 	return op == job.OperationPlan || op == job.OperationApply || op == job.OperationDestroy
 }
 
-// checkRunnerTool returns job.ErrUnsupported for a tool whose jobs this server
-// does not start on a runner. Only OpenTofu jobs start: the e2e suite drives
-// a runner that runs the OpenTofu CLI, and no runner runs the Pulumi CLI yet.
-// Without this refusal a Pulumi job would wait as dispatched until the
-// dispatch timeout expires it, and the caller would not know. The Pulumi
-// steps (planSteps, applySteps, destroySteps) stay for the change that lifts
-// this refusal.
-func checkRunnerTool(tool string) error {
-	if tool != opentofuTool {
-		return fmt.Errorf("%w: this server does not start jobs of the tool %q on runners yet", job.ErrUnsupported,
-			tool)
+// checkRunnerTool returns job.ErrUnsupported for a tool and operation this
+// server does not start on a runner. The e2e suite drives OpenTofu and Pulumi
+// plans with their CLIs. The server checks the apply prerequisites separately.
+func checkRunnerTool(tool string, op job.Operation) error {
+	if tool != opentofuTool && (tool != pulumiTool || op != job.OperationPlan) {
+		return fmt.Errorf("%w: this server does not start %q jobs for %q on runners", job.ErrUnsupported, op, tool)
 	}
 
 	return nil
