@@ -162,6 +162,14 @@ deletes the unit for good before its retention period ends. It needs the
 action `unit:purge`. Only the admin role has it. The server answers 204.
 A purge cannot be undone.
 
+The server keeps a record of each purge. When you restore a backup from before
+the purge, the restore purges the unit again. See
+[Purged and redacted content after a restore](backup-restore-upgrade.md#purged-and-redacted-content-after-a-restore).
+
+A purge does not change the backups. The content of the unit stays in each
+backup from before the purge until you delete that backup. A person who can
+read the backup target can read what the backup does not encrypt.
+
 ## Errors
 
 - 404: the namespace has no deleted unit with this tool and ID. A live unit

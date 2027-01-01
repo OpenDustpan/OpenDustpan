@@ -1104,7 +1104,7 @@ CREATE TABLE profile_retractions (
     namespace_id    TEXT    NOT NULL,
     profile_id      TEXT    NOT NULL,
     number          INTEGER NOT NULL,
-    replacement     INTEGER NOT NULL,
+    replacement     INTEGER,
     reason          TEXT    NOT NULL,
     retracted_by    TEXT    NOT NULL,
     retracted_at_ms INTEGER NOT NULL,
@@ -1780,6 +1780,48 @@ CREATE TABLE drift_results (
     resources_json TEXT    NOT NULL
 ) STRICT;
 
+-- One row for each purged stack or workspace. The purge writes it in its
+-- transaction, and a restore keeps it, so that a backup from before the purge
+-- does not bring the unit back.
+CREATE TABLE tombstones (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'tmb-' AND length(id) BETWEEN 5 AND 100),
+    -- The record outlives the namespace, so the column has no foreign key.
+    namespace_id   TEXT    NOT NULL CHECK (namespace_id <> ''),
+    -- The name of the namespace at the time of the purge, as a label.
+    namespace_name TEXT    NOT NULL CHECK (namespace_name <> ''),
+    -- The kind of the owner, for example unit. The Go code checks it.
+    owner_kind     TEXT    NOT NULL,
+    tool           TEXT    NOT NULL,
+    unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
+    actor_subject  TEXT    NOT NULL CHECK (actor_subject <> ''),
+    actor_token_id TEXT    NOT NULL,
+    actor_job_id   TEXT    NOT NULL,
+    audit_hash     TEXT    NOT NULL,
+    -- The item keys that the purge shredded, as a JSON array of strings.
+    item_key_ids   TEXT    NOT NULL DEFAULT '[]',
+    -- The prefixes of the blob keys of the unit, as a JSON array of strings.
+    prefixes       TEXT    NOT NULL,
+    purged_at_ms   INTEGER NOT NULL,
+    UNIQUE (namespace_id, owner_kind, tool, unit_id),
+    CHECK (owner_kind <> 'unit' OR tool <> '')
+) STRICT;
+
+CREATE TABLE tombstone_targets (
+    tombstone_id   TEXT    NOT NULL REFERENCES tombstones (id),
+    ordinal        INTEGER NOT NULL CHECK (ordinal >= 0),
+    kind           TEXT    NOT NULL CHECK (kind IN ('live', 'backup')),
+    ref            TEXT    NOT NULL CHECK (ref <> ''),
+    state          TEXT    NOT NULL CHECK (state IN ('pending', 'done')),
+    done_at_ms     INTEGER NOT NULL DEFAULT 0 CHECK (done_at_ms >= 0),
+    attempts       INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (last_try_at_ms >= 0),
+    -- A fixed word for the reason, never the text of a driver.
+    last_error     TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (tombstone_id, ordinal),
+    UNIQUE (tombstone_id, ref),
+    CHECK ((kind = 'live') = (ref = '@live'))
+) STRICT;
+
 CREATE TABLE triggers (
     namespace_id       TEXT    NOT NULL REFERENCES namespaces (id),
     id                 TEXT    NOT NULL,
@@ -2065,7 +2107,9 @@ CREATE TABLE quota_requests (
 
 CREATE TABLE redactions (
     id             TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'rdx-' AND length(id) BETWEEN 5 AND 100),
-    namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
+    -- The record outlives the namespace: a restore can bring back data that does
+    -- not hold it. So the column has no foreign key.
+    namespace_id   TEXT    NOT NULL,
     tool           TEXT    NOT NULL CHECK (tool <> ''),
     unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
     kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log', 'file-set', 'unstored-state')),

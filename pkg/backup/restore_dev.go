@@ -84,6 +84,12 @@ var warningTexts = map[RestoreWarningCode]string{
 		"compared only the ID of the key. Open the events of an old update, an old plan or an old job log to check " +
 		"the key. Do this before you delete another copy of the key or an older backup. The answer names the key " +
 		"and the number of item keys.",
+	WarnIssuerKeysActive: "This installation was empty, so the signing keys of the OIDC issuer in the backup sign " +
+		"again, also each one that ended after the backup. Make an emergency rotation in each namespace where a key " +
+		"ended after the backup.",
+	WarnIssuerKeysNew: "The restore left some namespaces with no signing key of the OIDC issuer, because the data " +
+		"before it did not hold a key that signs or was not readable. Each of these namespaces gets new keys. Each " +
+		"cloud that trusts one of them must read the new key set.",
 }
 
 // WarningFor returns the warning of code, and false for an unknown code.
@@ -234,6 +240,10 @@ func emptyDevReport() DevStripReport {
 		HeldUnits:       nil,
 		MoreHeldUnits:   false,
 		Runners:         nil,
+		Shreds:          nil,
+		IssuerKeys:      nil,
+		Notifications:   nil,
+		Retractions:     nil,
 		ErrorCode:       "",
 	}
 }

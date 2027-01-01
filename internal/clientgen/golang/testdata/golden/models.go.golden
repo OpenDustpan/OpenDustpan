@@ -988,14 +988,14 @@ func (v *PutGitHostAppRequest) UnmarshalJSON(data []byte) error {
 // RetractionEntry is a schema of the API description.
 type RetractionEntry struct {
 	Reason      string `json:"reason"`
-	Replacement int64  `json:"replacement"`
+	Replacement *int64 `json:"replacement,omitempty"`
 	RetractedAt string `json:"retractedAt"`
 	RetractedBy string `json:"retractedBy"`
 }
 
 // UnmarshalJSON checks that the required members are there.
 func (v *RetractionEntry) UnmarshalJSON(data []byte) error {
-	if err := requireFields(data, []string{"reason", "replacement", "retractedAt", "retractedBy"}, []string{"reason", "replacement", "retractedAt", "retractedBy"}); err != nil {
+	if err := requireFields(data, []string{"reason", "retractedAt", "retractedBy"}, []string{"reason", "retractedAt", "retractedBy"}); err != nil {
 		return fmt.Errorf("RetractionEntry: %w", err)
 	}
 

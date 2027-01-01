@@ -325,22 +325,42 @@ func targetOf(ctx context.Context, tx Tx, in *jobstore.RedactInput) (jobstore.Re
 		What: "file set", ItemKey: rec.ItemKey,
 		Rule: func() error { return filesets.CheckRedaction(&rec, in.Redaction.Blobs) },
 		Mark: func() error {
-			row.RedactedAtMs = in.Redaction.At.UnixMilli()
-
-			n, markErr := tx.MarkFileSet(ctx, &row)
-			if markErr != nil {
-				return markErr
-			}
-
-			// Defense in depth: the transaction read a row with no mark. This
-			// check stays so that no redaction is stored without its mark.
-			if n != 1 {
-				return fmt.Errorf("%w: another write changed the file set", ErrCorrupt)
-			}
-
-			return nil
+			return mark(ctx, tx, &row, in.Redaction.At)
 		},
 	}, nil
+}
+
+// MarkAgain writes the time of a past redaction on a restored file set.
+// A backup taken during the upload has no tar file to mark. The caller
+// shreds its key even in that case.
+func MarkAgain(ctx context.Context, tx Tx, r *history.Redaction) error {
+	row, found, err := tx.FileSet(ctx, r.Item)
+	if err != nil {
+		return err
+	}
+
+	if !found || row.TarBlob == "" || row.RedactedAtMs != 0 {
+		return nil
+	}
+
+	return mark(ctx, tx, &row, r.At)
+}
+
+func mark(ctx context.Context, tx Tx, row *Row, at time.Time) error {
+	row.RedactedAtMs = at.UnixMilli()
+
+	n, markErr := tx.MarkFileSet(ctx, row)
+	if markErr != nil {
+		return markErr
+	}
+
+	// Defense in depth: the transaction read a row with no mark. This
+	// check stays so that no redaction is stored without its mark.
+	if n != 1 {
+		return fmt.Errorf("%w: another write changed the file set", ErrCorrupt)
+	}
+
+	return nil
 }
 
 // Decode reads a row. A row that breaks a rule of a file set is ErrCorrupt.

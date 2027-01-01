@@ -8,8 +8,10 @@ import (
 	"opendustpan.org/opendustpan/internal/filesets"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -19,6 +21,7 @@ import (
 type BackupBackend interface {
 	Backend
 	storetest.JobInventoryStore
+	storetest.PortableRestoreStore
 	// ApplyStagingKeepingAccess applies a staged backup and keeps the live
 	// principals and grants.
 	ApplyStagingKeepingAccess(ctx context.Context) (backup.KeepAccessResult, error)
@@ -35,6 +38,15 @@ type BackupFixture struct {
 // RunBackup runs the cases of the backup and of the purge.
 func RunBackup(t *testing.T, newFixture func(t *testing.T) BackupFixture) {
 	t.Helper()
+
+	for _, kind := range storetest.RestoreKinds() {
+		t.Run("redaction after the backup/"+kind.Name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			w := newWorld(t, Fixture{Backend: f.Backend, Store: f.Store})
+			restoreRedaction(t, w, f.Backend, kind)
+		})
+	}
 
 	for name, test := range map[string]func(*testing.T, *world, BackupBackend){
 		"restore": func(t *testing.T, w *world, b BackupBackend) {
@@ -187,4 +199,33 @@ func backupPurge(t *testing.T, w *world, b BackupBackend) {
 	if _, err = w.Get(t.Context(), kept.Ref); err != nil {
 		t.Errorf("file set of the other workspace: %v", err)
 	}
+}
+
+func restoreRedaction(t *testing.T, w *world, b BackupBackend, kind storetest.RestoreKind) {
+	t.Helper()
+
+	rec := w.mustPut(t, w.unit(unitOne), convert(t, planSecret))
+	restore := storetest.SaveForRestore(t, b)
+	r, err := w.vault.Redact(t.Context(), w.redaction(t, rec), nil, redactEntry(rec), w.acme.Fence())
+	if err != nil {
+		t.Fatalf("redact: %v", err)
+	}
+
+	restore(t, kind)
+
+	got, err := w.Get(t.Context(), rec.Ref)
+	if err != nil || !got.RedactedAt.Equal(r.At) {
+		t.Errorf("file set after the restore = %v, %v, want the redaction time %v", got.RedactedAt, err, r.At)
+	}
+
+	ref, err := rec.Ref.Item().KeyRef()
+	if err != nil {
+		t.Fatalf("key reference: %v", err)
+	}
+
+	_, err = b.GetItemKey(t.Context(), ref)
+	wantErr(t, "item key after the restore", err, secret.ErrShredded)
+
+	_, err = w.read(t.Context(), rec.Ref)
+	wantErr(t, "read after the restore", err, history.ErrRedacted)
 }

@@ -156,7 +156,15 @@ func mergeChangeHolds(ctx context.Context, tx pgx.Tx, open auditlock.Open, live,
 		return nil, fmt.Errorf("merge change holds: %w", err)
 	}
 
-	swap := restoreJobTx{q: open.Queries(), tx: tx, locked: auditlock.Tx{}, open: open}
+	swap := restoreJobTx{
+		q:       open.Queries(),
+		tx:      tx,
+		locked:  auditlock.Tx{},
+		open:    open,
+		attempt: nil,
+		starts:  nil,
+		logger:  nil,
+	}
 	if err = swap.openOwnedHolds(ctx, now, live, previous); err != nil {
 		return nil, fmt.Errorf("open owned change holds: %w", err)
 	}

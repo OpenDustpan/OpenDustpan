@@ -307,6 +307,11 @@ func CountRunnerControlRows(ctx context.Context, s *Store) (map[string]int64, er
 	return counts, nil
 }
 
+// ColumnsForTest returns the names of the columns of table.
+func ColumnsForTest(ctx context.Context, s *Store, table string) ([]string, error) {
+	return s.liveColumns(ctx, table)
+}
+
 // DumpTable returns the rows of table as text, in the order of the text.
 func DumpTable(ctx context.Context, s *Store, table string) ([]string, error) {
 	columns, err := s.liveColumns(ctx, table)

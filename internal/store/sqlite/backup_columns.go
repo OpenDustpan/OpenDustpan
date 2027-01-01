@@ -79,6 +79,9 @@ const (
 
 	backupColPublishedAtMs = "published_at_ms"
 	backupColVersionID     = "version_id"
+	backupColAttempts      = "attempts"
+	backupColDoneAtMs      = "done_at_ms"
+	backupColPurgedAtMs    = "purged_at_ms"
 )
 
 // sqliteBackupTable is the column list of one backup table: the columns of the
@@ -327,8 +330,15 @@ func sqliteBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
-			table:   "gate_references",
-			columns: []string{"ref_kind", "ref_id", backupColNamespaceID, backupColScopeKey, "owner_kind", "owner_id"},
+			table: "gate_references",
+			columns: []string{
+				"ref_kind",
+				"ref_id",
+				backupColNamespaceID,
+				backupColScopeKey,
+				backupColOwnerKind,
+				"owner_id",
+			},
 		},
 		{
 			table: "gate_records",
@@ -366,7 +376,7 @@ func sqliteBackupTables() []sqliteBackupTable {
 				backupColTool,
 				backupColUnitID,
 				backupColNamespaceID,
-				"purged_at_ms",
+				backupColPurgedAtMs,
 			},
 		},
 	}
@@ -740,7 +750,7 @@ func sqliteDurableControlTables() []sqliteBackupTable {
 		},
 		{
 			table:   backup.TableDurableSteps,
-			columns: []string{backupColOperationID, "name", "seq", "result", "done_at_ms"},
+			columns: []string{backupColOperationID, "name", "seq", "result", backupColDoneAtMs},
 		},
 		{
 			table:   backup.TableDurableSchedules,

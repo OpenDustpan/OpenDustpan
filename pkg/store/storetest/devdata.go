@@ -1837,6 +1837,17 @@ func testDevRecordReport(t *testing.T, env *devEnv) {
 			RetiredRunners: 1, KeptRunnerKeys: 2, DrainingRunners: 6, EndedJoinTokens: 3,
 			ActiveRunners: 4, OpenJoinTokens: 5,
 		},
+		Shreds:        &backup.ShredChanges{PurgedUnits: 1, RedactedItems: 2, StoppedRecords: 3},
+		IssuerKeys:    &backup.IssuerKeyChanges{EndedKeys: 1, KeptKeys: 2, NewKeyNamespaces: 3, ActiveKeys: 4},
+		Notifications: &backup.EndedNotifications{WaitingDeliveries: 7, UnroutedNotifications: 8},
+		Retractions: &backup.RetractionChanges{
+			Kept: 1, ChangedReplacements: 1, RefusedTags: 1, OtherDocuments: 0,
+			Revisions: []backup.RetractionChange{{
+				Namespace: "acme", ProfileID: "prf-a1", Profile: "team/app", Revision: 2, RevisionBefore: 4,
+				Retracted: true, Newest: true,
+				Replacement: 1, ReplacementChanged: true, ReplacementBefore: 3, Tags: []string{"stable"},
+			}},
+		},
 		ErrorCode: "",
 	}
 

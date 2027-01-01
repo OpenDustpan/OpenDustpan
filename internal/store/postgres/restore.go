@@ -419,8 +419,8 @@ type swapNames struct {
 // keeps the locks of earlier restores, drops the schema previous when
 // names.drop says so and the control schema of the staging area, fences the
 // restored schema live (see fenceRestored), and ends the open jobs of the
-// backup (see endRestoredJobs). It sets kept.ExpiredUpdateLeases, kept.HeldUnits, kept.Runners
-// and kept.Jobs. The installation, backups, restores and revocation journal
+// backup (see endRestoredJobs). It records the results of these steps in kept.
+// The installation, backups, restores and revocation journal
 // tables live in the control schema, which the swap never renames, so they stay
 // across the swap with no copy.
 //
@@ -440,16 +440,20 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	if err := s.keepControlTablesWithFactors(ctx, tx, srv, names); err != nil {
-		return err
+	waiting, waitErr := endWaitingNotifications(ctx, tx, srv, live)
+	if waitErr != nil {
+		return waitErr
 	}
 
-	changes, accessErr := s.settleRestoredAccess(ctx, tx, srv, names)
+	kept.Notifications = waiting
+
+	settled, accessErr := s.settleRestoredAccess(ctx, tx, srv, names)
 	if accessErr != nil {
 		return accessErr
 	}
 
-	kept.Runners = changes
+	kept.Runners, kept.Shreds, kept.IssuerKeys, kept.Retractions = settled.Runners, settled.Shreds,
+		settled.IssuerKeys, settled.Retractions
 
 	version, versionErr := nextFailoverVersion(ctx, tx, live, previous)
 	if versionErr != nil {
@@ -564,28 +568,60 @@ func (s *Store) keepControlTablesWithFactors(
 }
 
 // settleRestoredAccess takes away the access that the restored rows must not
-// give after the swap, in tx, for each kind of restore. The rows of the
-// installation before the swap are in the schema names.previous, and the
-// restored rows are in names.live. A step that carries a reduction of access
+// give after the swap, in tx, for each kind of restore. It keeps the control
+// tables before it replays revocations. The rows of the installation before the swap are in the schema names.previous.
+// The restored rows are in names.live. A step that carries a reduction of access
 // from the one to the other belongs here: the drop of names.previous comes
-// later. It returns what it did with the runners and the join tokens.
+// later. It returns what it did with the runners, the join tokens, the removed
+// content, the signing keys and the retracted profile revisions.
 func (s *Store) settleRestoredAccess(
 	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames,
-) (backup.RunnerChanges, error) {
+) (backup.KeepAccessResult, error) {
+	if err := s.keepControlTablesWithFactors(ctx, tx, srv, names); err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+
 	// Apply again the revocations that ran in this stay in maintenance mode, so
 	// the swap does not bring back what an operator ended. A swap that keeps the
 	// access tables needs it too: the runners and their join tokens come from
 	// the backup.
 	if err := s.replayRevocations(ctx, srv, tx, names.live, names.restore); err != nil {
-		return backup.RunnerChanges{}, err
+		return backup.KeepAccessResult{}, err
 	}
 
-	changes, err := carryRunnerChanges(ctx, tx, srv, names)
+	runners, err := carryRunnerChanges(ctx, tx, srv, names)
 	if err != nil {
-		return backup.RunnerChanges{}, err
+		return backup.KeepAccessResult{}, err
 	}
 
-	return changes, endRestoredSessions(ctx, srv, tx, names.live, names.restore)
+	// Remove again what a person removed after the backup.
+	shreds, err := applyShreds(ctx, tx, srv, names)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+
+	retractions, err := carryRetractions(ctx, tx, srv, names)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+
+	issuer, err := carryIssuerKeys(ctx, tx, srv, names)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+
+	kept := backup.KeepAccessResult{
+		HeldUnits:           nil,
+		ExpiredUpdateLeases: 0,
+		Runners:             runners,
+		Shreds:              shreds,
+		IssuerKeys:          issuer,
+		Retractions:         retractions,
+		Jobs:                backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
+		Notifications:       backup.EndedNotifications{WaitingDeliveries: 0, UnroutedNotifications: 0},
+	}
+
+	return kept, endRestoredSessions(ctx, srv, tx, names.live, names.restore)
 }
 
 // deriveClaimTouches records, in tx, one touch of every address for each

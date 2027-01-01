@@ -14,9 +14,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
+// retractionFromRow returns the retraction of row. A row with no replacement
+// has the replacement 0.
 func retractionFromRow(row db.ProfileRetraction) *profile.Retraction {
 	return &profile.Retraction{
-		Replacement: int(row.Replacement), Reason: row.Reason, By: row.RetractedBy,
+		Replacement: int(row.Replacement.Int64), Reason: row.Reason, By: row.RetractedBy,
 		At: codec.FromMillis(row.RetractedAtMs),
 	}
 }
@@ -220,7 +222,8 @@ func checkRetract(ctx context.Context, q *db.Queries, nsID string, r profile.Ret
 func writeRetract(ctx context.Context, q *db.Queries, nsID string, r profile.Retract) error {
 	err := q.InsertProfileRetraction(ctx, db.InsertProfileRetractionParams{
 		NamespaceID: nsID, ProfileID: string(r.Profile), Number: int64(r.Number),
-		Replacement: int64(r.Record.Replacement), Reason: r.Record.Reason, RetractedBy: r.Record.By,
+		Replacement: sql.NullInt64{Int64: int64(r.Record.Replacement), Valid: true},
+		Reason:      r.Record.Reason, RetractedBy: r.Record.By,
 		RetractedAtMs: codec.Millis(r.Record.At),
 	})
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -458,8 +460,14 @@ func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 		wantRows[sinkCursorTable] = 0
 	}
 
-	// The installation is empty, so the runners are active again.
+	// The installation is empty, so the runners are active again and the fresh
+	// issuer keys get their entry. A restore also moves the notification cursor
+	// of each scope to the last notification.
 	wantRows[auditEntryTable]++
+	wantRows[auditEntryTable]++
+	if sequences, ok := wantRows["notification_sequences"]; ok {
+		wantRows["notification_cursors"] = sequences
+	}
 
 	if !maps.Equal(sum2.RowCounts, wantRows) || !slices.EqualFunc(sum2.Blobs, sum.Blobs, sameBlobRef) {
 		t.Fatalf("restored summary rows = %v, want %v", sum2.RowCounts, wantRows)
@@ -479,7 +487,7 @@ func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 	for _, table := range backup.Tables {
 		path := backup.PortablePath(table)
 
-		if table == "namespaces" || table == sinkCursorTable {
+		if table == "namespaces" || table == sinkCursorTable || table == "notification_cursors" {
 			continue
 		}
 
@@ -493,6 +501,10 @@ func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 		if restoredTableNormalized(table) {
 			wantRows := normalizedRestoredRows(table, readPortableLines(t, path, want))
 			gotRows := normalizedRestoredRows(table, readPortableLines(t, path, got))
+
+			if table == deliveryTable {
+				endWaitingRows(t, wantRows, gotRows)
+			}
 
 			if !reflect.DeepEqual(gotRows, wantRows) {
 				t.Fatalf("table %q after the restore = %v, want %v after the normalization of the restore",
@@ -513,7 +525,64 @@ func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 // table, so the round trip compares its rows after the normalization instead of
 // its bytes.
 func restoredTableNormalized(table string) bool {
-	return table == "workspaces" || table == "inventory" || table == "state_versions" || table == auditEntryTable
+	return table == "workspaces" || table == "inventory" || table == "state_versions" || table == auditEntryTable ||
+		table == deliveryTable
+}
+
+// endWaitingRows changes each row of want that waits to the row that a restore
+// leaves: skipped, with no owner and no lease, and the next version. The
+// restore also writes its own time, which want cannot know. So endWaitingRows
+// checks that the row of got has a time, and takes the time from both rows.
+func endWaitingRows(t *testing.T, want, got []map[string]any) {
+	t.Helper()
+
+	const endedAt = "delivered_at_ms"
+
+	ended := 0
+
+	for i, row := range want {
+		if row["state"] != string(notify.DeliveryPending) || i >= len(got) {
+			continue
+		}
+
+		ended++
+
+		if at := portableInt(t, got[i], endedAt); at <= 0 {
+			t.Errorf("the ended delivery %v has the end time %d, want the time of the restore", got[i]["id"], at)
+		}
+
+		delete(row, endedAt)
+		delete(got[i], endedAt)
+
+		row["state"], row["owner"] = string(notify.DeliverySkipped), ""
+		row["lease_until_ms"], got[i]["lease_until_ms"] = int64(0), portableInt(t, got[i], "lease_until_ms")
+		row["version"], got[i]["version"] = portableInt(t, row, "version")+1, portableInt(t, got[i], "version")
+	}
+
+	if len(want) > 0 && ended == 0 {
+		t.Error("the backup holds no delivery that waits, want the seeded one")
+	}
+}
+
+// portableInt returns the whole number in the column name of row.
+func portableInt(t *testing.T, row map[string]any, name string) int64 {
+	t.Helper()
+
+	switch value := row[name].(type) {
+	case float64:
+		return int64(value)
+	case string:
+		out, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			t.Fatalf("read the column %s of %v: %v", name, row["id"], err)
+		}
+
+		return out
+	default:
+		t.Fatalf("the column %s of %v is %v, want a number", name, row["id"], value)
+
+		return 0
+	}
 }
 
 // normalizedRestoredRows returns the rows of a table with the normalization
@@ -529,7 +598,8 @@ func normalizedRestoredRows(table string, rows []map[string]any) []map[string]an
 		return clearClientEncryption(rows)
 	case auditEntryTable:
 		return slices.DeleteFunc(rows, func(row map[string]any) bool {
-			return row["action"] == backup.ActionEndedSessions || row["action"] == backup.ActionKeptRunnersActive
+			return row["action"] == backup.ActionEndedSessions || row["action"] == backup.ActionKeptRunnersActive ||
+				row["action"] == backup.ActionKeptIssuerKeysActive
 		})
 	default:
 		return rows
@@ -579,6 +649,10 @@ func checkRestoredSuspendedMember(t *testing.T, dst RestoreStore) {
 // sinkCursorTable is the table of the audit sink cursors, which the apply
 // of a restore empties.
 const sinkCursorTable = "audit_sink_cursors"
+
+// deliveryTable is the table of the notification deliveries. A restore ends the
+// ones that waited in the backup.
+const deliveryTable = "notification_deliveries"
 
 // auditEntryTable is the table of the audit log, to which the apply of a
 // restore appends the entry of the ended sessions.

@@ -341,6 +341,8 @@ var Tables = []string{
 	"item_keys",
 	"redactions",
 	"redaction_targets",
+	"tombstones",
+	"tombstone_targets",
 	"settings",
 	"settings_state",
 	"self_service_blueprints",

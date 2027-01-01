@@ -422,6 +422,24 @@ func TestRetractChecksTheProfileObject(t *testing.T) {
 	}
 }
 
+// retractNewestInMemory marks the newest revision of the profile id retracted
+// with no replacement, as a restore can.
+func retractNewestInMemory(t *testing.T, fx openFixture, id profile.ID) {
+	t.Helper()
+
+	fx.m.mu.Lock()
+	defer fx.m.mu.Unlock()
+
+	stored, ok := fx.m.profiles[id]
+	if !ok {
+		t.Fatalf("profile %s is not in the memory store", id)
+	}
+
+	stored.revisions[len(stored.revisions)-1].Retracted = &profile.Retraction{
+		Replacement: 0, Reason: "restored", By: "admin", At: openNow(),
+	}
+}
+
 // TestOpenRefusesARetractedNewestRevision marks the newest revision of base
 // retracted in the memory store, as a restored backup can, and shows that an
 // open of base and an open of a profile that imports base fail closed with
@@ -439,20 +457,7 @@ func TestOpenRefusesARetractedNewestRevision(t *testing.T) {
 
 			base := mustID(t, fx, "base")
 
-			fx.m.mu.Lock()
-			stored, ok := fx.m.profiles[base]
-
-			if ok {
-				stored.revisions[len(stored.revisions)-1].Retracted = &profile.Retraction{
-					Replacement: 0, Reason: "restored", By: "admin", At: openNow(),
-				}
-			}
-
-			fx.m.mu.Unlock()
-
-			if !ok {
-				t.Fatalf("profile base %s is not in the memory store", base)
-			}
+			retractNewestInMemory(t, fx, base)
 
 			failures := entriesWithOutcome(fx, audit.OutcomeFailure)
 
@@ -461,6 +466,11 @@ func TestOpenRefusesARetractedNewestRevision(t *testing.T) {
 			})
 			if !errors.Is(err, profile.ErrInvalid) {
 				t.Fatalf("open of %s: got %v, want %v", name, err, profile.ErrInvalid)
+			}
+
+			if !strings.Contains(err.Error(), "save a new revision") || strings.Contains(err.Error(), "roll back") ||
+				strings.Contains(err.Error(), "each other revision") {
+				t.Errorf("open of %s: got %q, want a text that says to save a new revision", name, err)
 			}
 
 			if got := entriesWithOutcome(fx, audit.OutcomeFailure); got != failures+1 {

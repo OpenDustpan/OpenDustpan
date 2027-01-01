@@ -268,6 +268,22 @@ var devColumnDecisions = map[string]devDecision{
 		strip:  false,
 		reason: "ID of the job that redacted the item, as history; a record grants no authority",
 	},
+	"tombstones.owner_kind": {
+		strip:  false,
+		reason: "kind of the thing that was purged, for example a unit; it names no principal",
+	},
+	"tombstones.actor_subject": {
+		strip:  false,
+		reason: "history text of who purged the unit; a record grants no authority",
+	},
+	"tombstones.actor_token_id": {
+		strip:  false,
+		reason: "ID of the token that purged the unit, as history; a record grants no authority",
+	},
+	"tombstones.actor_job_id": {
+		strip:  false,
+		reason: "ID of the job that purged the unit, as history; a record grants no authority",
+	},
 	"change_orders.creator_id": {
 		strip:  false,
 		reason: "record of who created the change order; the record grants no action on a unit or a namespace",

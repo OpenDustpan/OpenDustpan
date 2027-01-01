@@ -42,11 +42,14 @@ func TestRestoreAnswerCarriesTheErrorCode(t *testing.T) {
 		PreBackupFound:  nil,
 		NotHeld:         nil,
 		UnprovenKey:     nil,
-		HeldUnits:       nil,
-		MoreHeldUnits:   false,
-		Runners:         nil,
-		ErrorCode:       backup.CodeLiveBlobsMissing,
-		Jobs:            nil,
+		HeldUnits:       nil, MoreHeldUnits: false,
+		Runners:       nil,
+		Shreds:        nil,
+		IssuerKeys:    nil,
+		Notifications: nil,
+		Retractions:   nil,
+		ErrorCode:     backup.CodeLiveBlobsMissing,
+		Jobs:          nil,
 	}
 	record.DevReport = &report
 
@@ -102,11 +105,14 @@ func TestRestoreAnswerRefusesAHostileStoredCode(t *testing.T) {
 			PreBackupFound:  nil,
 			NotHeld:         nil,
 			UnprovenKey:     nil,
-			HeldUnits:       nil,
-			MoreHeldUnits:   false,
-			Runners:         nil,
-			ErrorCode:       stored,
-			Jobs:            nil,
+			HeldUnits:       nil, MoreHeldUnits: false,
+			Runners:       nil,
+			Shreds:        nil,
+			IssuerKeys:    nil,
+			Notifications: nil,
+			Retractions:   nil,
+			ErrorCode:     stored,
+			Jobs:          nil,
 		}
 
 		var record backup.RestoreRecord

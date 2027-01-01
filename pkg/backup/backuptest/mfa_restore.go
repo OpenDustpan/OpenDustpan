@@ -3,6 +3,7 @@ package backuptest
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,10 +50,7 @@ const (
 func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 	t.Helper()
 
-	cases := []struct {
-		test func(t *testing.T, newStore MFARestoreFactory)
-		name string
-	}{
+	cases := []mfaRestoreCase{
 		{name: "a restore of an older backup does not make a used recovery code valid again", test: testMFAUsedCode},
 		{
 			name: "a restore does not end a lock and does not make a used step valid again",
@@ -66,7 +64,6 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 			name: "a restore ends the lock of a factor whose person has no restored factor, with one entry",
 			test: testMFAEndedLock,
 		},
-		{name: "a restored factor keeps the live lock of its person", test: testMFARestoredFactorKeepsLock},
 		{
 			name: "a restore that keeps access keeps the live factor and its lock, and writes no carry entry",
 			test: testMFAKeepAccessKeepsFactor,
@@ -80,11 +77,14 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 			name: "a restore that removes no recovery code and a swap that keeps access write no code entry",
 			test: testMFANoCodeEntry,
 		},
-		{name: "a restore that loses the disable of a factor writes one entry for it", test: testMFACarriedDisable},
 		{
 			name: "the refusals of ConfirmTOTP, EnrollTOTP and ResetTOTP write their entry in their transaction",
 			test: testMFARefusalEntries,
 		},
+	}
+
+	for _, carry := range carryCases() {
+		cases = append(cases, carry...)
 	}
 
 	for _, tc := range cases {
@@ -93,6 +93,41 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 			tc.test(t, newStore)
 		})
 	}
+}
+
+// mfaRestoreCase is one case of RunMFARestore.
+type mfaRestoreCase struct {
+	test func(t *testing.T, newStore MFARestoreFactory)
+	name string
+}
+
+// carryTOTPLocks is the name of the step that keeps the live lock and the live
+// disable of a TOTP factor. A test of the store suite compares it with the table
+// of the ended records. This package is domain code, so it cannot import the
+// table.
+const carryTOTPLocks = "totp-locks"
+
+// carryCases returns the cases of each step of the swap that carries ends over
+// and that this suite proves, by the name of the step.
+func carryCases() map[string][]mfaRestoreCase {
+	return map[string][]mfaRestoreCase{
+		carryTOTPLocks: {
+			{name: "a restored factor keeps the live lock of its person", test: testMFARestoredFactorKeepsLock},
+			{name: "a restore that loses the disable of a factor writes one entry for it", test: testMFACarriedDisable},
+		},
+	}
+}
+
+// CarriedEnds returns the names of the steps that RunMFARestore proves.
+func CarriedEnds() []string {
+	out := make([]string, 0, len(carryCases()))
+	for step := range carryCases() {
+		out = append(out, step)
+	}
+
+	slices.Sort(out)
+
+	return out
 }
 
 // mfaRig is one store of a case, with the time of its writes.
