@@ -397,7 +397,7 @@ with the `context.` prefix:
 | Fact | Meaning |
 | --- | --- |
 | `context.principal.kind` | `person` or `service`. A workload counts as `service`. The server refuses an unknown kind, an agent or a disabled principal before it checks the gates. The same refusal applies to every access-limit check of a unit, not only to `state.write`. The bootstrap token without a principal record counts as `person`. |
-| `context.principal.credential` | `session`, `access-token`, `job-token` or `trust-token`. |
+| `context.principal.credential` | `session`, `access-token`, `job-token`, `trust-token` or `server`. The value `server` is work that the server starts by itself. |
 | `context.source.kind` | `cli` for a write through the API of a tool: the TFE-compatible API, the OpenTofu HTTP backend or the Pulumi Cloud-compatible API. `api` for a call of the tool-neutral API. |
 | `context.unit.tool` | The tool code of the unit, `opentofu` or `pulumi`. |
 | `context.unit.collection` | The collection of the unit, or an empty text. |
@@ -551,25 +551,11 @@ covers every object of the server. A limit of a namespace covers the namespace
 and its profiles, collections and units. The server checks the limits after the
 grants, on each API that checks a grant.
 
-The server cannot evaluate a limit yet for a start that the server makes as a
-service principal of the namespace (the run-as principal of a trigger), and for
-an agent. A limit that covers the unit refuses both, with the code
-`gate.limit-principal`. The text of the limit does not matter. The message names
-the limit, and the refusal has a decision record. This stays so until a limit can
-name these principals. To let them continue, put the limit on a scope that does
-not hold their units.
-
-The housekeeping principals of the server are service principals with an access
-token as their credential. A limit of the installation that forbids an action to
-every service, or to every principal outside a group, also stops the housekeeping
-that needs the action. Each stopped run writes a `denied` entry in the audit log.
-To keep it going, let the limit name the principals or the actions that you mean.
-
-After its last look at a write-back job, the server does not repeat a cleanup that
-a limit stopped. The branch and its review request stay, also when the limit no
-longer exists. The `cleanup` object of the job then has the state `kept` and the
-reason. Close the review request, if there is one, and delete the branch on the
-Git host.
+The server cannot evaluate a limit yet for an agent. A limit that covers the unit
+refuses each agent, with the code `gate.limit-principal`. The text of the limit
+does not matter. The message names the limit, and the refusal has a decision
+record. To let agents continue, put the limit on a scope that does not hold their
+units.
 
 A job keeps the limits of the person who started it: the server checks them again
 before it gives the job its token. A session of a break-glass account can start a
@@ -620,6 +606,41 @@ checks each save of a limit, whatever the route. The save refuses a
 limit that names a group ID that no group has, with `422` and the code
 `gate.invalid`. A principal with no record, for example the bootstrap
 administrator, has no ID: its subject is the ID that a limit names.
+
+### Limits and the work of the server
+
+The server starts some work by itself. The policies read this work with the
+credential `server`, and no client can present that credential:
+
+- **Housekeeping.** A limit holds for a [housekeeping
+  principal](../explanation/housekeeping-principals.md) only when its text holds
+  the value `"server"`. A limit that forbids an action to every service does not
+  stop the housekeeping. Write the value with `==`: a pattern such as
+  `like "serv*"` does not count. The value counts in each comparison, also with
+  another fact such as `context.unit.collection`.
+- **A start that the server makes for a trigger.** It runs as the service
+  principal that the trigger names. Each limit holds for it, also a limit that does
+  not name `server`.
+
+For example, this limit of the installation stops the sweep of inactive access
+tokens, and each other call of the server for that action:
+
+```cedar
+forbid (principal, action == OpenDustpan::Action::"server:manage-token-policy", resource)
+when { context.principal.credential == "server" };
+```
+
+Each stopped run writes a `denied` entry in the audit log. The server refuses to
+save a limit that names a housekeeping principal by its ID and not the value
+`"server"`, with the code `gate.invalid`, because that limit would never hold. To
+leave the server out of a limit for machines, add
+`context.principal.credential != "server"` to `when`.
+
+After its last look at a write-back job, the server does not repeat a cleanup that
+a limit stopped. The branch and its review request stay, also when the limit no
+longer exists. The `cleanup` object of the job then has the state `kept` and the
+reason. Close the review request, if there is one, and delete the branch on the
+Git host.
 
 ### A limit must leave a person who can delete it
 

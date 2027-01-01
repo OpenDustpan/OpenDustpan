@@ -54,7 +54,7 @@ func (j jobClaims) Subject(_ context.Context, p identity.Principal) (gate.Subjec
 
 	return gate.Subject{
 		ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: gate.PrincipalService, Credential: gate.CredentialJobToken,
-		AuthAt: time.Time{}, BreakGlassAccount: false, Job: &claim,
+		AuthAt: time.Time{}, BreakGlassAccount: false, Housekeeping: false, Job: &claim,
 	}, nil
 }
 
