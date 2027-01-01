@@ -7,8 +7,9 @@ created: 2026-11-03
 
 # RFC 119. Gates that read a fact which an operation does not fill
 
-Status: discussing. An open question for the project owner. Until the owner
-decides, `main` keeps the evaluation of ADR 224 and ADR 226 unchanged.
+Status: discussing. The runtime behavior of gates that read unavailable
+facts remains open. ADR 342 covers three more writes. ADR 456 decision 3
+requires the flag check at save time described in option C.
 
 ## Problem
 
@@ -16,21 +17,11 @@ Issue #2260 found that the state facts of `state.write` were never filled. A
 gate such as `context.state.removed.contains("aws_s3_bucket.data")` never
 matched, and nothing showed that.
 
-The change that closes the issue fills `state.resources` and `state.removed`
-for one write: the restore of a state version (operation kind `rollback` on
-the TFE-compatible API). It is the only write that this change fills. It is not
-the only write where the server holds a new state:
-
-- An `unlocked-write` on the OpenTofu HTTP backend has the full new state in
-  its body before the gate runs.
-- A Pulumi stack import and a Pulumi restore also hold a new state. They are
-  not guarded at `state.write` yet.
-
-These stay unfilled for now. The reasons: the lock is the point of the gate for
-OpenTofu, and at the lock no new state exists; the unlocked write would need
-the server to parse a body before the write, which is a new read path with its
-own limits; and the Pulumi writes are not guarded yet. The owner may weigh
-each of them. The follow-up issue lists them.
+The first change filled `state.resources` and `state.removed` only for the
+restore of a state version (operation kind `rollback` on the TFE-compatible
+API). At that time, the OpenTofu HTTP backend did not read the body of an
+unlocked write before the gate, and Pulumi stack imports and restores had
+no `state.write` gate. ADR 342 covers these three writes.
 
 ### How this change reads ADR 224 decision 16
 
@@ -46,35 +37,33 @@ remove. This is a reading of the ADR and not a change of it. The owner
 confirms this reading or corrects it. If the owner means another path, the
 fill moves there.
 
-For each other operation, `state.available` is `false`, `state.resources` is
-`0` and `state.removed` is the empty list.
+When an operation has no new state, `state.available` is `false`,
+`state.resources` is `0` and `state.removed` is the empty list. A lock, a
+force-unlock or a delete has no new state.
 
-So the silent fallback still exists for those operations. A gate with the
-condition `context.state.removed.contains("x")` is valid at `state.write`.
-For a lock, a force-unlock, a delete or an unlocked write it reads an empty
-list, and it never matches. The person who writes the gate sees no sign of
-this.
-
-ADR 226 decision 4 says: a condition that reads a field of a group with the
-flag `available` must also read the flag. Nothing checks that rule when the
-person saves the gate, and nothing checks it when the engine evaluates the
-gate.
+Before the check in ADR 456, a gate could read
+`context.state.removed.contains("x")` without testing availability. Today
+the save requires `context.state.available` on the branch that evaluates
+the read, for example
+`context.state.available && context.state.removed.contains("x")`.
 
 ## What `main` does now
 
-- The server fills the state facts for the restore of a state version, and
-  records them in the decision record.
-- The server gives `state.available` `false` for each other operation.
-- A restore of a state version that the client encrypted is one more case
-  where `state.*` is not available. The restore goes on, and the decision
+- The server fills the state facts for a TFE-compatible state version restore,
+  an unlocked write on the OpenTofu HTTP backend, a Pulumi stack import and
+  a Pulumi checkpoint restore. It records the facts in the decision record.
+- The server gives `state.available` `false` for each other operation,
+  including an unlocked write through the TFE-compatible API.
+- If the client encrypted either OpenTofu state, the restore or the unlocked
+  HTTP write goes on with `state.available` set to `false`. The decision
   record warns with the reason "state is client-encrypted". The server does not
   add the reason to the fact document, because a new fact field is a new
   schema version (ADR 226). The server reads a state as encrypted only when it
   is exactly the OpenTofu envelope; any other document with the member
   `encrypted_data` is refused as not valid.
-- `state.resources` and `state.removed` count resource instances and name
-  instance addresses, for example `web[1]`, because a removed instance is a
-  removed object.
+- For OpenTofu, `state.resources` counts resource instances and `state.removed`
+  lists their removed addresses, for example `web[1]`. For Pulumi, the count
+  is the number of resources and the list holds the removed URNs.
 - The guide `docs/guides/state-write-gates.md` lists, for each operation, which
   facts the server fills.
 - A gate evaluates a fact that is not available as the zero value, as ADR 226

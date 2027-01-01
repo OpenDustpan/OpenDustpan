@@ -3,12 +3,14 @@ package bodygate_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -484,5 +486,30 @@ func TestUnreadRestHasADeadline(t *testing.T) {
 				t.Error("a second release sets a deadline")
 			}
 		})
+	}
+}
+
+// errWrappedEnd is a failure of the body that wraps io.EOF.
+var errWrappedEnd = fmt.Errorf("the connection ended: %w", io.EOF)
+
+// TestWrappedEndIsNoEnd proves that only the exact io.EOF ends the body: an error that
+// wraps it stays an error.
+func TestWrappedEndIsNoEnd(t *testing.T) {
+	t.Parallel()
+
+	c := slow(1, 0)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", iotest.ErrReader(errWrappedEnd))
+
+	lease, err := bodygate.NewWithClock(0, c.now).Open(c, r, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer lease.Release()
+
+	for range 2 {
+		if _, err := io.ReadAll(r.Body); !errors.Is(err, errWrappedEnd) {
+			t.Errorf("read = %v, want the failure", err)
+		}
 	}
 }

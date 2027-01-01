@@ -424,6 +424,11 @@ The check of the action can fail with an error that is not a refusal. The reques
 If the database did not answer, the `reason` is `the store did not answer on` and the route. The server does not know then whether a rule refuses the request. For any other error, the `reason` is `authorization failed on` and the route. It never holds the text of the error.
 A gate can refuse a state write and the database can then fail to store the decision record. If the database did not answer, the client gets 503, because it may send the write again. For any other error, the client gets 403 with the code `gate.unavailable`. In both cases, the `reason` names the refusal, for example `state.write refused with gate.denied; the decision record was not stored`.
 
+A failed backup writes one entry in the log of the installation, in the transaction that ends the backup.
+The `action` is `server:backup`, the `outcome` is `failure`, the object is `backup <id>` and the subject is `@server`.
+The `reason` is `cause ` and one cause of the [list in the backup guide](backup-restore-upgrade.md#find-out-why-a-backup-failed).
+The error text is not in the entry, because it can name a workspace. Read it with `GET /api/dustpan/v1/backups/{id}`.
+
 An entry holds no request body, no header value and no secret.
 In the subject, the object and the reason, the server writes each control character, format character, line separator and paragraph separator as `\uXXXX`.
 It replaces each byte that is not valid UTF-8 with U+FFFD.
@@ -439,13 +444,14 @@ These refusals write an entry:
 - A `pulumi stack rm --force` of a stack that still holds resources, by a caller without `unit:delete-forced`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
 - A `tofu workspace delete` by a caller without `unit:delete-forced`, when the workspace still holds resources or the server cannot read its state. This applies with and without `-force`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
 - A revoke by grant ID (`DELETE /api/server/grants/{id}`) that finds no grant. The ID is not a grant ID, names no grant, or names a grant whose object has no grant actions. The client gets 404. The `reason` names the grant as `grant:<id>`, or `grant:invalid` for text that is not a grant ID, and the cause, for example `revoke of grant:grt-1 refused: no grant has this ID`. Each cause has its own key in the limit on repeated denials below.
-- A job that tries to release the lock of a person or of another job. The `action` is `unit:write` for an ordinary unlock of the TFE-compatible API and `unit:write-forced` for a force-unlock or the `UNLOCK` of such a lock through the HTTP backend.
+- A job that tries to release the lock of a person or of another job. The `action` is `unit:write` for an ordinary unlock of the TFE-compatible API and `unit:write-forced` for a force-unlock or the `UNLOCK` of such a lock through the HTTP backend. This includes an HTTP unlock where another caller takes the lock during the request.
 - A state write or a force-unlock that the workspace refuses because the forced-write or unlocked-write switch is off or not granted. A write without the lock to a workspace that no one has locked is such a refusal in two cases. The switch is off, or the principal lacks `unit:write-unlocked`. The client still gets its lock conflict. A write that is refused only because another principal holds the lock writes no entry here. The `action` is `unit:write-forced` or `unit:write-unlocked`, the `kind` is `override` and the `reason` is `override refused`. When the database does not answer the check of the action, the client gets 503 and the `reason` is `the store did not answer`.
 
 The `reason` says which refusal it was.
 A manual lock that is already held answers 409. A manual lock that does not exist answers 404. Neither writes an entry, because they report the state of the object.
 
 If the server cannot write the entry, the request still gets its refusal. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
+A refusal that needs the content of a profile is different: the request gets a fault and not the refusal. See [Profiles API](../reference/profiles-api.md#a-refusal-with-no-audit-entry).
 The server writes the entry also when the client closes the connection. A write that takes longer than 5 seconds counts as a failure.
 
 ### Refused writes of a profile
@@ -542,6 +548,8 @@ An entry never holds the value, its digest or a part of it.
 | `disabled` | The inactivity sweep disabled the token. |
 | `principal disabled` | The principal of the token is disabled. |
 | `principal deleted` | The principal of the token was deleted. |
+| `external service principal` | The token belongs to an external service principal, which can have no access token. |
+| `owner does not fit the token` | A personal token whose principal is not a person, or another token whose principal is a person. |
 | `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
 | `housekeeping principal` | The token belongs to a housekeeping principal, which acts only in the server. No token can act as it. |
 | `break-glass account` | The token belongs to a break-glass account, which acts only through its console session. |
@@ -582,6 +590,28 @@ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
 
 Each request of a break-glass session writes an entry with the action `session:break-glass-request` in the installation log (`@server`).
 See [The audit of each request](break-glass-accounts.md#the-audit-of-each-request).
+
+### Callers that lose their access during a request
+
+The server checks the caller at the start of a request, and again after the last byte of the request body. When a check refuses the caller then, or cannot decide, the server makes no change. It writes one entry for the request.
+
+A permission that ended in that time gets the entry of a denied action. Each other cause gets an entry in the installation log (`@server`):
+
+- `subject`: the caller at the start of the request, or `token:<id>` for an access token that ended. A check of the address before the sign-in names `anonymous`.
+- `sourceIP` and `requestID`: the address and the request ID of the refused request.
+- `action`, `outcome` and `reason`: see the table.
+
+| Cause | `action` | `outcome` | `reason` |
+| --- | --- | --- | --- |
+| The session ended. The answer is `401` with the code `session.ended` | `session:authenticate`. No role holds this action: it names the refusal only | `denied` | `the session ended before the end of the request body` |
+| The access token ended | `token:authenticate` | `denied` | The reason of a refused access token |
+| The token has other rights, for example its person is not a site administrator any more | `token:authenticate` | `denied` | `the rights of the token changed before the end of the request body` |
+| The IP allowlist of the token does not hold the address any more | `token:authenticate` | `denied` | `the client address is outside the IP allowlist of the token after the request body` |
+| The IP allowlist of the installation does not hold the address any more | `installation:deny-ip-allowlist` | `denied` | `the client address is outside an IP allowlist` |
+| The fresh sign-in became too old | The action of the change | `denied` | `the fresh sign-in ended before the end of the request body` |
+| The authenticator refuses the caller for another cause | `token:authenticate` | `denied` | `the caller lost its access before the end of the request body` |
+| A check failed, for example because the database did not answer | The action of the check | `failure` | `a check failed after the request body` |
+| A check stopped with a fault of the server | The action of the check | `failure` | `a check panicked after the request body` |
 
 ### Refused dev sign-ins
 
@@ -1350,6 +1380,8 @@ A refused entry never arrives: alert when the `size` series grows.
 A skipped entry is not in the sink: alert when that count is above zero.
 `dustpan_audit_sink_lag_seconds{sink="<name>"}` holds the age in seconds of the oldest entry the sink has not delivered yet, or 0 when the sink is up to date.
 `dustpan_audit_sink_lag_entries{sink="<name>"}` holds the count of entries the sink has not delivered yet, or 0 when the sink is up to date.
+Each process that runs the `worker` component reports the lag of the whole installation, also when another process ships the sink.
+With several processes, take the maximum, not the sum.
 Alert when either lag keeps growing: the sink falls behind.
 The metrics count 16 sinks at most. With more sinks, the server logs a warning at start.
 
@@ -1377,7 +1409,7 @@ groups:
         annotations:
           summary: An OpenDustpan audit sink refused an entry it cannot hold
       - alert: DustpanAuditSinkLagging
-        expr: dustpan_audit_sink_lag_entries > 50
+        expr: max by (sink) (dustpan_audit_sink_lag_entries) > 50
         labels:
           severity: warning
         annotations:

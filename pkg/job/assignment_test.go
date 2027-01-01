@@ -2,6 +2,7 @@ package job_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,5 +86,45 @@ func TestAssignmentInputGuards(t *testing.T) {
 				t.Fatal("accepted invalid inputs")
 			}
 		})
+	}
+}
+
+func TestAssignmentWithProfiles(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	req := r.plan("")
+	spec := r.planner.spec(r.unit, &req)
+	spec = spec.WithExecution(job.Execution{})
+	spec.Profiles = []job.ProfilePin{pinOf(t, goodPin(t))}
+	if got, err := spec.AssignmentVersion(job.PhasePlan); err != nil || got != 3 {
+		t.Fatalf("profile version = %d, %v, want 3", got, err)
+	}
+
+	spec.Location = emptyLocation()
+	spec.LocationSource = ""
+	both, err := spec.WithRunInputs(testFiles(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := both.AssignmentVersion(job.PhasePlan); err != nil || got != 4 {
+		t.Fatalf("profile and file set version = %d, %v, want 4", got, err)
+	}
+}
+
+func TestQueuedAssignmentVersions(t *testing.T) {
+	t.Parallel()
+
+	for required, allowed := range map[int][]int{
+		1: {1, 2, 3},
+		2: {2, 3},
+		3: {3},
+		4: {4},
+	} {
+		for stored := 0; stored <= 5; stored++ {
+			if got := job.AssignmentMatches(stored, required); got != slices.Contains(allowed, stored) {
+				t.Errorf("stored %d, required %d: match = %t", stored, required, got)
+			}
+		}
 	}
 }

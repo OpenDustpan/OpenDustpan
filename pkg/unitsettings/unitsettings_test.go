@@ -73,6 +73,7 @@ func validSettings(t *testing.T) unitsettings.Settings {
 		Steps:       nil,
 		Version:     0,
 		UpdatedAt:   time.Time{},
+		Approved:    unitsettings.ApprovedLocation{Connection: "", Repository: ""}, Approval: nil,
 	}
 }
 
@@ -149,7 +150,7 @@ func hostileCases() []hostileCase {
 		}},
 		{"step with a program for an output", func(s *unitsettings.Settings) {
 			step := planStep(nil)
-			step.Outputs = []job.Output{{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show"}}}
+			step.Outputs = []job.Output{job.ProgramOutput([]string{"tofu", "show"})}
 			s.Steps = []job.Step{step}
 		}},
 		{"step with a credential variable", func(s *unitsettings.Settings) {
@@ -318,7 +319,7 @@ func TestMarshalParseRoundTrip(t *testing.T) {
 	s := validSettings(t)
 	step := planStep(map[string]string{"A": "b"})
 	step.Dir, step.Timeout = "x", 5*time.Second
-	step.Outputs = []job.Output{{Kind: job.OutputPlanDisplay, Path: "p.json", Args: nil}}
+	step.Outputs = []job.Output{job.FileOutput(job.OutputPlanDisplay, "p.json")}
 	s.Steps = []job.Step{step}
 
 	doc, err := unitsettings.Marshal(&s)

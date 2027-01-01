@@ -12,9 +12,16 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
-// carryDatabase runs the SQL text of runnercarry in the transaction of the
-// staged file.
-type carryDatabase struct{ tx *sql.Tx }
+// carryRunner is the staged database or the transaction of the swap.
+type carryRunner interface {
+	execRunner
+	queryRunner
+}
+
+// carryDatabase checks staged rows and carries live records across the swap.
+type carryDatabase struct {
+	tx carryRunner
+}
 
 // Run implements runnercarry.Database.
 func (d carryDatabase) Run(ctx context.Context, text string, args ...any) error {
@@ -51,6 +58,14 @@ func (d carryDatabase) Read(
 	return nil
 }
 
+// swapSchemas names the schemas of a swap: the staged file is the main database
+// of the transaction, and the live database is attached to it.
+func swapSchemas() runnercarry.Schemas {
+	live := string(breakGlassSchemaLive)
+
+	return runnercarry.Schemas{Restored: string(breakGlassSchemaMain), Before: live, Control: live}
+}
+
 // carryRunnerChanges keeps ended, in the staged file, each runner and join
 // token that ended after the backup, and appends one audit entry for each, in
 // tx, which holds the live database attached as live. It runs after the replay
@@ -64,7 +79,7 @@ func carryRunnerChanges(ctx context.Context, tx *sql.Tx, restore backup.RestoreI
 		return backup.RunnerChanges{}, err
 	}
 
-	schemas := runnercarry.Schemas{Restored: "main", Before: "live", Control: "live"}
+	schemas := swapSchemas()
 
 	plan, err := runnercarry.Apply(ctx, carryDatabase{tx: tx}, schemas, nowMs)
 	if err != nil {

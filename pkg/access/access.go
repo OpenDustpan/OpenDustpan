@@ -144,6 +144,7 @@ var families = map[identity.Action]Family{
 	identity.ActionServerSweepBlobs:                    FamilyOperator,
 	identity.ActionServerSweepCheckpoints:              FamilyOperator,
 	identity.ActionServerSweepSource:                   FamilyOperator,
+	identity.ActionServerSweepRegistry:                 FamilyOperator,
 	identity.ActionServerExpireGrants:                  FamilyOperator,
 	identity.ActionServerPruneNameLocks:                FamilyOperator,
 	identity.ActionServerExpireTemporaryAdministrators: FamilyOperator,
@@ -194,6 +195,12 @@ var families = map[identity.Action]Family{
 	identity.ActionServerManageSignIn:         FamilyAdministration,
 	identity.ActionServerRestoreAccess:        FamilyAdministration,
 	identity.ActionNamespaceManageIPAllowlist: FamilyAdministration,
+
+	identity.ActionPrincipalIssueEnrollmentCode: FamilyAdministration,
+
+	// The holder gives and takes away the break-glass actions of a gate in
+	// error, and does not hold them.
+	identity.ActionInstallationGrantGateBreaker: FamilyAdministration,
 
 	identity.ActionPrincipalManageTokens: FamilyDelegation,
 

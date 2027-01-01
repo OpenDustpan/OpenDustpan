@@ -28,6 +28,8 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
+	"opendustpan.org/opendustpan/internal/serviceclass"
+	"opendustpan.org/opendustpan/internal/serviceclass/serviceclasstest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -107,10 +109,9 @@ func (c *opsClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Assig
 	j.ID = job.ID(op.Key)
 
 	return job.Assignment{
-		Claim:   job.PhaseClaim{Job: j.ID, Phase: 0, Claim: op.Claim, Fence: fence},
-		Job:     j,
-		Plan:    nil,
-		Profile: "",
+		Claim: job.PhaseClaim{Job: j.ID, Phase: 0, Claim: op.Claim, Fence: fence},
+		Job:   j,
+		Plan:  nil,
 	}, nil
 }
 
@@ -183,6 +184,8 @@ type stores struct {
 	runners    runnerStores
 	// expireClaim moves the deadline of one running claim into the past.
 	expireClaim func(durable.Claim)
+	// classify gives a stored person a classification, on its own connection.
+	classify func(principalID string)
 	// ageCancel sets the time of the cancel of an operation to age before the
 	// clock of the database, with a direct SQL update on its own connection.
 	ageCancel func(ctx context.Context, operation string, age time.Duration) error
@@ -243,7 +246,38 @@ func openSQLite(t *testing.T) stores {
 		namespaces: s, operations: s.DurableOperations(), jobs: s.Jobs(), jobtokens: s.JobTokens(), units: s,
 		runners: s.Runners(), audit: s, ageCancel: ageCancelSQLite(path),
 		expireClaim: func(c durable.Claim) { expireLease(t, "sqlite3", "file:"+path, c) },
+		classify:    func(id string) { classifyPrincipal(t, "sqlite3", "file:"+path, id) },
 	}
+}
+
+// classifyPrincipal gives the person id a classification.
+func classifyPrincipal(t *testing.T, driver, dsn, id string) {
+	t.Helper()
+
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		t.Fatalf("open the database: %v", err)
+	}
+
+	for _, statement := range serviceclasstest.ClassifySQL(id) {
+		if _, err = db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatalf("classify %s: %v", id, err)
+		}
+	}
+
+	if err = db.Close(); err != nil {
+		t.Fatalf("close the database: %v", err)
+	}
+}
+
+// readsStarters gives a claimer the reader of the classifications of s.
+func readsStarters(s stores) job.ClaimerOption {
+	classes, ok := s.namespaces.(serviceclass.ClassReader)
+	if !ok {
+		return job.WithStarterClasses(nil)
+	}
+
+	return job.WithStarterClasses(classes)
 }
 
 // operationID is the allowlist of the operation id that ageCancel takes.
@@ -332,7 +366,7 @@ func newEnvServing(t *testing.T, open func(t *testing.T) stores, set func(s stor
 		t.Fatalf("create namespace: %v", err)
 	}
 
-	clock := &skewClock{offset: atomic.Int64{}, base: time.Now}
+	clock := &skewClock{offset: atomic.Int64{}, held: atomic.Pointer[time.Time]{}, base: time.Now}
 	opts := serveOptions{
 		now:      clock.now,
 		authz:    identity.AdminOnly{},
@@ -399,10 +433,25 @@ func (e *env) lapse(operation string) {
 // offset that the test moves forward.
 type skewClock struct {
 	base   func() time.Time
+	held   atomic.Pointer[time.Time]
 	offset atomic.Int64
 }
 
-func (c *skewClock) now() time.Time { return c.base().Add(time.Duration(c.offset.Load())) }
+func (c *skewClock) now() time.Time {
+	offset := time.Duration(c.offset.Load())
+	if held := c.held.Load(); held != nil {
+		return held.Add(offset)
+	}
+
+	return c.base().Add(offset)
+}
+
+// hold stops the clock of the server. Only advance moves it then, so a slow
+// machine does not end the window of a limit.
+func (c *skewClock) hold() {
+	at := c.base()
+	c.held.Store(&at)
+}
 
 // advance moves the clock of the server forward by d. Proofs of runners
 // carry the real time, so a test advances the clock only for requests that
@@ -539,6 +588,7 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerapi.Config, *op
 		Jobs:                       opts.jobs,
 		JobTokens:                  nil,
 		JobBlocker:                 nil,
+		Profiles:                   nil,
 		Starters:                   nil,
 		Forges:                     nil,
 		Authenticator:              adminAuthenticator{},

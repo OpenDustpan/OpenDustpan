@@ -48,6 +48,9 @@ func envBulkNames() map[string][]string {
 // add it to cli.ExternalSecretEnvs so that the server clears it.
 func readsAnyEnvAllowed() map[string]string {
 	return map[string]string{
+		"HOME":                             "user home directory forwarded to the local Pulumi CLI",
+		"TMPDIR":                           "temporary directory forwarded to the local Pulumi CLI",
+		"PULUMI_HOME":                      "plugin directory selected by the local Pulumi CLI",
 		"PATH":                             "the search path of the operating system; it holds no secret",
 		"USER":                             "the operating system user name; it holds no secret",
 		"DUSTPAN_DEV":                      "the marker that dev sets for its own process; it holds no secret",

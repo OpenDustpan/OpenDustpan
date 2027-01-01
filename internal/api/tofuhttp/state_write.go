@@ -132,6 +132,12 @@ func (h *Handler) allowance(
 		return namespace.Overrides{}, err
 	}
 
+	// The rules asked for the right to write without the lock before the body, so
+	// the check runs again after it. A write under its own lock does not use it.
+	if allow.Unlocked && !holdsNamedLock(ws, c.request.URL.Query().Get("ID"), c.principal.Subject) {
+		h.guard.Repeat(ctx, c.request, c.principal, identity.ActionUnitWriteUnlocked, obj)
+	}
+
 	return allow, nil
 }
 
@@ -246,13 +252,8 @@ func (h *Handler) writeBody(
 	return bytes.NewReader(plain), &current, true
 }
 
-// StateReadTimeout is the longest time that the server reads the body of a
-// state version that meets the gates. The read is part of the gate decision,
-// so a client that sends slowly cannot hold the decision open.
-const StateReadTimeout = 30 * time.Second
-
 // readWriteState reads the body of a write that meets the gates, at most the
-// size of one state version and for at most StateReadTimeout, and the change
+// size of one state version and for at most stategate.StateReadTimeout, and the change
 // that it makes in the state of the workspace id. It returns the error of the
 // read when the body or the change cannot be read: the guard then refuses
 // the write. A body or a state above a limit gives an error that wraps
@@ -264,7 +265,10 @@ const StateReadTimeout = 30 * time.Second
 func (h *Handler) readWriteState(
 	ctx context.Context, r *http.Request, id workspace.ID, lease *bodygate.Lease,
 ) ([]byte, *gate.StateChange, error) {
-	plain, err := readInTime(r, stateRead{limit: h.ws.MaxStateBytes(), timeout: StateReadTimeout, lease: lease})
+	plain, err := readInTime(
+		r,
+		stateRead{limit: h.ws.MaxStateBytes(), timeout: stategate.StateReadTimeout, lease: lease},
+	)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -600,6 +604,10 @@ func (h *Handler) releaseForced(w http.ResponseWriter, r *http.Request, c call, 
 		record,
 		h.forceUnlockEntry(r, c, obj),
 	)
+	if err != nil {
+		h.rules().RecordJobUnlockRefusal(ctx, r, c.principal, obj, err)
+	}
+
 	if errors.Is(err, workspace.ErrLockedByOther) || errors.Is(err, workspace.ErrNotLocked) ||
 		errors.Is(err, workspace.ErrLockMismatch) {
 		h.writeHeldOrConflict(ctx, w, c, err)
@@ -609,7 +617,6 @@ func (h *Handler) releaseForced(w http.ResponseWriter, r *http.Request, c call, 
 
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
-		h.rules().RecordJobUnlockRefusal(ctx, r, c.principal, obj, err)
 		if detail, held := tofuunit.ForceUnlockRefusal(err); held {
 			http.Error(w, detail, http.StatusConflict)
 			return

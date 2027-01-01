@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 )
 
@@ -348,7 +349,7 @@ func TestReplayIgnoresTheSessionSearchPath(t *testing.T) {
 		}
 	}
 
-	srv := serverAuditTx{q: db.New(tx)}
+	srv := serverAuditTx{q: db.New(tx), open: auditlock.Open{}}
 	if replayErr := s.replayRevocations(ctx, srv, tx, live, ""); replayErr != nil {
 		t.Fatalf("replayRevocations: %v", replayErr)
 	}

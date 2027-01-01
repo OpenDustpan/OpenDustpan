@@ -158,7 +158,7 @@ one denial entry in the installation scope. The action is
 | `runner-retired` | the runner is retired | the runner ID |
 | `key-expired` | the runner key is older than 30 days | the runner ID |
 | `nonce-replay` | the server saw the nonce before | the runner ID |
-| `proof-stale` | the proof expired on the database clock | the runner ID |
+| `proof-stale` | the proof is too old on the clock of the database | the runner ID |
 | `runner-store` | the server could not read the runner or keep the nonce | `unverified-caller`, or the runner ID after the proof verified |
 
 A join that the server refuses after the release check and the decode of the
@@ -193,6 +193,7 @@ the subject:
 | --- | --- | --- |
 | `runner.rotate.refused` | `new-key` | the new key is not valid |
 | `runner.rotate.refused` | `new-key-proof` | the signature of the new key |
+| `runner.handoff.refused` | `rate-limited` | a handoff request above the limit of its claim |
 | `runner.claim.renew.refused` | `wrong-runner` | another runner holds the claim |
 | `runner.claim.release.refused` | `wrong-runner` | another runner holds the claim |
 
@@ -223,20 +224,29 @@ Every path but the join needs the header `Dustpan-Proof`:
 The signature is an Ed25519 signature of the runner key. It covers the
 subject, the method, the path with its query, the SHA-256 of the body, the time
 and the nonce. The server refuses a time more than 60 seconds from its clock.
-On `/rotate`, `/poll` and `/claims/{operation}/handoff`, it keeps the nonce for
-two minutes and refuses a second proof with the same nonce. The exchange of a
-handoff token for a job session (`POST /session`) is the fourth path that needs
-a nonce.
+On `/rotate`, `/poll` and `/claims/{operation}/handoff`, it keeps the nonce until
+two minutes after the time of the proof, not after the time of the request. It
+refuses a second proof with the same nonce. The exchange of a handoff token for a
+job session (`POST /session`) is the fourth path that needs a nonce.
 
 On these four paths, the server also compares the time of the proof with the
 clock of the database. It refuses a proof more than two minutes old on that
 clock with `bad-proof`. So a proof works one time only, also when the clocks of
-the server instances differ. If you get the message `proof of possession is too
-old on the clock of the database`, synchronize the clocks of the server
-instances. A refusal of a repeated nonce or of an old proof writes one denied
-audit entry in the installation scope. Its action is `runner.request.refused` and
-its reason is `nonce-replay` or `proof-stale`. The denial limiter bounds repeated
-entries.
+the server instances differ. This has three limits:
+
+- A failover to an asynchronous replica of the database can lose a nonce that the
+  server kept just before. The proof can then pass again until it is too old.
+- When the clock of the database goes back, an old proof can pass again, if the
+  clock of the server instance also accepts its time.
+- The protection starts when all server instances run this version. An instance
+  of an older version uses its own clock.
+
+If you get the message `proof of possession is too old on the clock of the
+database`, synchronize the clocks of the server instances.
+
+A refusal of a repeated nonce or of an old proof writes one denied audit entry in
+the installation scope. Its action is `runner.request.refused` and its reason is
+`nonce-replay` or `proof-stale`. The denial limiter bounds repeated entries.
 
 A claim has one handoff token of each kind at a time. A second request for the
 token makes the first one void, and writes the audit entry `handoff-replaced`.
@@ -253,7 +263,11 @@ subject. Its changes are `event`, `operation`, `sessionKind`, `replacedState` an
 The exchange of a void token answers `not-found`, because the server keeps no
 record of it. Look for `handoff-replaced` with the operation of the claim to find
 the cause. If the server cannot write the entry, the answer is an error and holds
-no token, and the first token stays void.
+no token. Nothing changes, and the first token stays valid.
+
+Each server instance accepts two handoff requests in one second for one claim and
+one kind of session. The next one gets 429 with the code `rate-limited` and the
+header `Retry-After: 1`. It makes no token, and the current token stays valid.
 
 The server keeps the nonce of the exchange after it checked the proof and
 that the handoff token can open a session, and before the session opens. A
@@ -407,7 +421,8 @@ of the unit of the job again, as at the start of the job. An enforced gate at
 `change.propose` or `state.write`, also one saved after the start, refuses the
 claim. An enforced gate at `change.planned` or `change.apply` refuses the claim of a job
 that changes resources or state. A gate in evaluate mode refuses nothing. When the server cannot read
-the gates, it refuses the claim too. A refused claim fails the phase and the
+the gates, the runner gets no phase, and the job waits with the reason
+`gates-unread`. The server reads the gates again after the wait. A refused claim fails the phase and the
 job, with a reason that names each gate. The job does not wait for the gate
 to go: a person deletes the gate and starts a new run.
 
@@ -518,7 +533,7 @@ runner key cannot call them.
 | `POST /session/plan/commit` | the kind, the size and the SHA-256 of each part, 1 to 8 parts | 204 |
 | `GET /session/source` | none | the code of the job, as a git pack, with its commit, size and hash in the headers |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
-| `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
+| `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the values of the profiles of the job. For a pool with the git credential mode `forge`, also the git credential of the step |
 | `PUT /session/unstored-state/{step}` | one recovery file, with `Dustpan-Content-SHA256` in the header | 204 |
 | `POST /session/finish` | `succeeded` and a reason. After a destroy, also `resourcesLeft`. When the launcher ended its steps because its lease ended, also `leaseLost`. For a changing step with a recovery file, `unstoredState` with `step`, `result` (`kept` or `lost`), `size`, `sha256` and the loss `reason` | 204 |
 
@@ -876,7 +891,13 @@ through the credentials helper or the credentials file of the tool. The claim
 answer and the assignment hold no job token. The session needs a live claim,
 and the claim must be of a job phase and not of a sweep. The server makes the
 token for the starter of the job, so the starter must still exist, must not be
-disabled, and must still hold the action that starts the job on its unit. The
+disabled, and must still hold the action that starts the job on its unit. For a
+job with a profile, the answer also has `files`, `variables`, `values` (the values
+for OpenTofu), `secrets` (each text that a log must hide) and `profiles` (the
+revisions that the server opened). The server opens the
+profiles before it makes the token, for a step of the role `tool` only, and checks
+the attachments, their authority, the code location, the branch and the gates
+again. A refusal gets `profile-refused`, and the step gets no token. The
 answer is `Grant lost` with the code `grant-lost` and status 403 when the
 starter does not. The name of the step must be a step of the phase. A name with
 a character that a step name does not allow gets `invalid`.
@@ -1134,6 +1155,7 @@ the field `supported`.
 | `conflict` | 409 | The request conflicts with the state of the server. |
 | `source-not-ready` | 409 | The server still gets the code of the job. Wait for `Retry-After`. |
 | `source-failed` | 409 | The code of the job never comes. `message` has the reason, and no step starts. |
+| `profile-refused` | 403 | A rule stops the profiles of the job. The message names it. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
 | `rules-not-renderable` | 422 | The server cannot use the stored proxy rules of the unit or its namespace. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |

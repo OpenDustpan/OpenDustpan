@@ -1210,6 +1210,12 @@ func (a adminSessions) AuthenticateSignOut(
 	return a.Authenticate(ctx, k, e)
 }
 
+func (a adminSessions) AuthenticateAgain(ctx context.Context, k session.Secret) (session.Match, error) {
+	var none audit.Entry
+
+	return a.Authenticate(ctx, k, none)
+}
+
 // newSessionFixture returns a handler that takes the console session cookie.
 // The session of admin signed in age ago.
 func newSessionFixture(t *testing.T, age time.Duration) fixture {

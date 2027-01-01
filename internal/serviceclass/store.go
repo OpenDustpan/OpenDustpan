@@ -245,8 +245,18 @@ type PrincipalStore interface {
 	) (int64, error)
 }
 
+// ClassReader reads whether a principal has a classification.
+type ClassReader interface {
+	// IsClassified reports whether the principal with the ID principalID has a
+	// classification. A principal that does not exist, and a principal with no
+	// account, have none. A row with a part of the values counts as a
+	// classification. An error means that the answer is not known.
+	IsClassified(ctx context.Context, principalID string) (bool, error)
+}
+
 // Store keeps the rules and the external principals.
 type Store interface {
+	ClassReader
 	RuleStore
 	PrincipalStore
 }

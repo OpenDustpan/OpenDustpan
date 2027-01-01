@@ -143,6 +143,7 @@ func auditFields(a, b *Settings) []audit.Change {
 	add("execution.source", string(a.Execution.Source), string(b.Execution.Source))
 	add("execution.profile", a.Execution.Profile, b.Execution.Profile)
 	add("steps", stepsDigest(a.Steps), stepsDigest(b.Steps))
+	add("approvedLocation", a.Approved.String(), b.Approved.String())
 
 	return out
 }

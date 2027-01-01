@@ -37,7 +37,7 @@ func TestAppendAuditEntryRefusesServerScope(t *testing.T) {
 
 	t.Cleanup(func() { rollbackTestTx(t, tx) })
 
-	locked, err := auditlock.Namespace(t.Context(), db.New(tx), audit.ServerScope)
+	locked, err := auditlock.Namespace(t.Context(), auditlock.NewOpen(db.New(tx)), audit.ServerScope)
 	if err != nil {
 		t.Fatalf("lock: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestAppendServerEntryRefusesNamespaceScope(t *testing.T) {
 	entry := serverScopeEntry("namespace:defaults")
 	entry.Namespace = ns.Name
 
-	_, err = appendServerEntry(t.Context(), serverAuditTx{q: db.New(tx)}, entry)
+	_, err = appendServerEntry(t.Context(), serverAuditTx{q: db.New(tx), open: auditlock.Open{}}, entry)
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("appendServerEntry with an entry of a namespace: err = %v, want audit.ErrInvalidEntry", err)
 	}

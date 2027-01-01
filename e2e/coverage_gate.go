@@ -16,6 +16,10 @@ import (
 // service, and the coverage gate never serves a request.
 type coverageGateConfig struct{}
 
+func (coverageGateConfig) Expect(_ context.Context, scope gate.Scope) (gate.Scope, error) {
+	return scope, nil
+}
+
 func (coverageGateConfig) ApprovalDefault(context.Context, gate.Scope) (gate.ApprovalDefault, error) {
 	return gate.ApprovalDefault{}, gate.ErrNotFound
 }

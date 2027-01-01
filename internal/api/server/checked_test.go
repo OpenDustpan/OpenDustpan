@@ -215,7 +215,7 @@ func corpProviders() []apiserver.SignInProvider {
 			ClientID:    "",
 			Scopes:      nil,
 			AutoCreate:  false,
-			Stored:      false,
+			Stored:      nil,
 		},
 	}
 }

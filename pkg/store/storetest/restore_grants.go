@@ -79,7 +79,7 @@ func stageNamespaceGrant(t *testing.T, stage namespaceGrantStage, tc namespaceGr
 	)
 
 	_, stageErr := stage.ps.dst.StagePortable(
-		t.Context(), PortableOpener(edited), editedSum, editedDescs, StageAs(t, stage.ps.dst),
+		t.Context(), PortableOpener(edited), backup.WantOf(editedSum), editedDescs, StageAs(t, stage.ps.dst),
 	)
 
 	switch {
@@ -246,7 +246,7 @@ func stageNamespaceMembership(t *testing.T, stage namespaceMembershipStage, tc n
 	)
 
 	_, stageErr := stage.ps.dst.StagePortable(
-		t.Context(), PortableOpener(edited), editedSum, editedDescs, StageAs(t, stage.ps.dst),
+		t.Context(), PortableOpener(edited), backup.WantOf(editedSum), editedDescs, StageAs(t, stage.ps.dst),
 	)
 
 	switch {
@@ -347,7 +347,7 @@ func testRestoreStagingRefusesGrantIDsThatAreNotGrantIDs(t *testing.T, newStore 
 		edited, editedDescs, editedSum := AddPortableRows(t, files, descs, sum, backup.TableGrants, row)
 
 		_, err := ps.dst.StagePortable(
-			t.Context(), PortableOpener(edited), editedSum, editedDescs, StageAs(t, ps.dst),
+			t.Context(), PortableOpener(edited), backup.WantOf(editedSum), editedDescs, StageAs(t, ps.dst),
 		)
 		if !errors.Is(err, backup.ErrCorrupt) {
 			t.Fatalf("stage a backup with the grant ID %.20q: err = %v, want ErrCorrupt", id, err)

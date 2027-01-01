@@ -81,6 +81,7 @@ func openPostgresAt(t *testing.T, schemaURL string) stores {
 		namespaces: s, operations: s.DurableOperations(), jobs: s.Jobs(), jobtokens: s.JobTokens(), units: s,
 		runners: s.Runners(), audit: s, ageCancel: ageCancelPostgres(schemaURL),
 		expireClaim: func(c durable.Claim) { expireLease(t, "pgx", schemaURL, c) },
+		classify:    func(id string) { classifyPrincipal(t, "pgx", schemaURL, id) },
 	}
 }
 

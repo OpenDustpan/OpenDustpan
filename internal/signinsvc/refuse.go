@@ -85,7 +85,11 @@ func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 	e.Changes = []audit.Change{
 		change("reason", r.reason), change("provider", req.Provider.ID), change("method", string(req.Provider.Kind)),
 	}
+	e.Changes = append(e.Changes, accountChanges(r.cause)...)
 
+	if r.reason == ReasonDirectoryAddress && req.Provider.AddressSetting != "" {
+		e.Changes = append(e.Changes, change("setting", req.Provider.AddressSetting))
+	}
 	if req.verifiedPerson != "" {
 		// The passkey was checked, so the entry can name its person. The
 		// Assertion can be the cause of the refusal, so it is not the source.
@@ -156,6 +160,10 @@ func methodReason(kind session.MethodKind, err error) string {
 		return ReasonBinding
 	case errors.Is(err, session.ErrProviderDisabled):
 		return ReasonProviderOff
+	case errors.Is(err, session.ErrDirectoryAddress):
+		return ReasonDirectoryAddress
+	case errors.Is(err, session.ErrDirectoryPlain):
+		return ReasonDirectoryPlain
 	case errors.Is(err, session.ErrMethodUnavailable):
 		return ReasonUnavailable
 	case errors.Is(err, session.ErrMethodRejected):

@@ -103,7 +103,8 @@ func (k *keptOutput) readFrom(src io.Reader) error {
 // a hostile assignment never makes the launcher run a program for another
 // output, or for an output that also names a file.
 func validOutputProgram(o protocol.Output) bool {
-	return o.Kind == string(job.OutputPlanDisplay) && o.Path == "" && job.ValidateStepArgs(o.Args) == nil
+	return !o.StandardOutput && o.Kind == string(job.OutputPlanDisplay) && o.Path == "" &&
+		job.ValidateStepArgs(o.Args) == nil
 }
 
 // keepOutputs runs the program of each output of the phase that has one, and
@@ -139,7 +140,7 @@ func (r *phaseRun) keepOutputs(ctx context.Context, last *protocol.Step, log lau
 func (r *phaseRun) keepProgram(
 	ctx context.Context, program *protocol.Step, o protocol.Output, kept keptOutputs, log launcher.Masker,
 ) error {
-	if !validOutputProgram(o) || r.countOutputs(o.Kind) != 1 {
+	if r.sess.Assignment.CheckStepDisplay(program) != nil || !validOutputProgram(o) || r.countOutputs(o.Kind) != 1 {
 		return refusePlanf("the program of output %q is not valid", o.Kind)
 	}
 

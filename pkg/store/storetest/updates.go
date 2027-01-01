@@ -146,6 +146,7 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "checkpoint reads carry the namespace and stack IDs", test: testCheckpointReadsCarryIDs},
 		{name: "checkpoint key must belong to the update", test: testCheckpointKeyBelongsToUpdate},
 		{name: "checkpoint by update returns only that update", test: testCheckpointByUpdate},
+		{name: "a checkpoint that expects a state replaces only that state", test: testExpectedState},
 		{name: "history reports the stored size for blob rows", test: testHistoryBlobSize},
 		{name: "referenced blob keys list every checkpoint key of the stack", test: testReferencedBlobKeys},
 		{name: "referenced blob keys list the journal keys of the stack", test: testReferencedBlobKeysJournal},
@@ -1730,6 +1731,7 @@ func newCheckpoint(u stack.Update, seq int64, deployment string) stack.Checkpoin
 	size, sum := gzipAttrs(deployment)
 
 	return stack.Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt:       now().Add(2 * time.Second),
 		Features:      []string{"deltaCheckpointUploadsV2", "verbatim"},
@@ -1742,8 +1744,8 @@ func newCheckpoint(u stack.Update, seq int64, deployment string) stack.Checkpoin
 		Digest:        sha256.Sum256([]byte(deployment)),
 		Invalid:       false,
 		BlobKey:       placeholderKey(u, seq),
-		BlobSize:      size,
-		BlobMD5:       sum,
+		BlobSize:      size, Size: 0,
+		BlobMD5: sum,
 		// The attempt starts now, so the store accepts it in its time window.
 		AttemptStartedAt: time.Now(), Origin: identity.StateOrigin{Job: "", Commit: ""},
 	}
@@ -2058,6 +2060,63 @@ func testCheckpointByUpdate(t *testing.T, f fixture) {
 	f.end(t, second, stack.StatusSucceeded)
 }
 
+// testExpectedState checks that a write that expects a current state commits
+// only over that state: the last checkpoint of another update of the stack, or
+// no checkpoint. The own row of the update does not count, so a second save of
+// the same update still passes. A refusal keeps the row as it was.
+func testExpectedState(t *testing.T, f fixture) {
+	t.Helper()
+
+	var empty stack.StateDigest
+
+	other := stack.StateDigestOf(sha256.Sum256([]byte("other")))
+	put := func(u stack.Update, body string, expect stack.StateDigest) (stack.StateDigest, error) {
+		cp := f.checkpoint(t, u, 0, body)
+		cp.Expect = &expect
+
+		_, err := f.s.PutCheckpoint(t.Context(), cp, f.fence)
+
+		return stack.StateDigestOf(cp.Digest), err
+	}
+
+	first := f.run(t, f.ref, "u1", mutating())
+
+	if _, err := put(first, `{"v":1}`, other); !errors.Is(err, stack.ErrStateChanged) {
+		t.Fatalf("a write that expects a state on a stack with none = %v, want ErrStateChanged", err)
+	}
+
+	if cp, err := f.s.LatestCheckpoint(t.Context(), f.ref); !errors.Is(err, stack.ErrNoState) {
+		t.Fatalf("latest checkpoint after a refused write = %v, %v, want ErrNoState", cp.Update, err)
+	}
+
+	saved, err := put(first, `{"v":1}`, empty)
+	if err != nil {
+		t.Fatalf("the first state of a stack: %v", err)
+	}
+
+	if _, err = put(first, `{"v":1}`, empty); err != nil {
+		t.Fatalf("a second save of the same update: %v", err)
+	}
+
+	f.end(t, first, stack.StatusSucceeded)
+
+	second := f.run(t, f.ref, "u2", mutating())
+
+	for name, expect := range map[string]stack.StateDigest{"no state": empty, "another state": other} {
+		if _, err = put(second, `{"v":2}`, expect); !errors.Is(err, stack.ErrStateChanged) {
+			t.Fatalf("a write that expects %s = %v, want ErrStateChanged", name, err)
+		}
+	}
+
+	if cp, latestErr := f.s.LatestCheckpoint(t.Context(), f.ref); latestErr != nil || cp.Update != first.ID {
+		t.Fatalf("latest checkpoint after refused writes = %v, %v, want the one of u1", cp.Update, latestErr)
+	}
+
+	if _, err = put(second, `{"v":2}`, saved); err != nil {
+		t.Fatalf("a write that expects the current state: %v", err)
+	}
+}
+
 // testHistoryBlobSize checks that history reports the stored size for a blob
 // row: the content column is empty, so the size cannot come from it.
 func testHistoryBlobSize(t *testing.T, f fixture) {
@@ -2087,6 +2146,12 @@ func testHistoryBlobSize(t *testing.T, f fixture) {
 
 	if len(history) != 1 || history[0].CheckpointBytes != int64(len(body)) {
 		t.Fatalf("history checkpoint size = %+v, want one update with %d", history, len(body))
+	}
+
+	// A read of a checkpoint gives the same size, so that a caller can reserve
+	// memory before it reads the content.
+	if cp, err := f.s.LatestCheckpoint(t.Context(), f.ref); err != nil || cp.Size != int64(len(body)) {
+		t.Errorf("size of the latest checkpoint = %d, %v, want %d", cp.Size, err, len(body))
 	}
 }
 

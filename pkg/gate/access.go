@@ -100,6 +100,10 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 		return err
 	}
 
+	if subject.Housekeeping {
+		limits = s.namingServer(ctx, limits)
+	}
+
 	if len(limits) == 0 {
 		return nil
 	}
@@ -149,6 +153,32 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 	return s.refuseLimits(ctx, &lc)
 }
 
+// namingServer returns the limits that name the credential kind of the server.
+// Only they hold for the housekeeping of the server, so that a limit that
+// somebody wrote for people and tokens does not stop it by surprise. A limit
+// that the engine cannot read or refuses stays: the evaluation then fails
+// closed, as it does for each other caller.
+func (s *Service) namingServer(ctx context.Context, limits []AccessLimit) []AccessLimit {
+	out := make([]AccessLimit, 0, len(limits))
+
+	for i := range limits {
+		named, err := s.engine.LimitNamesServer(ctx, limits[i].Policy)
+		if err != nil || named || s.refusedByEngine(ctx, limits[i]) {
+			out = append(out, limits[i])
+		}
+	}
+
+	return out
+}
+
+// refusedByEngine reports whether the engine refuses the text of l, or gives no
+// answer about it.
+func (s *Service) refusedByEngine(ctx context.Context, l AccessLimit) bool {
+	diags, err := s.engine.Check(ctx, Schema{Version: accessSchema(), PathSets: nil}, []Policy{accessLimitPolicy(l)})
+
+	return err != nil || len(diags) > 0
+}
+
 // refusePrincipal refuses a call on an object that a limit covers, for a
 // principal that the policies cannot name. Nobody can know what the limit says
 // about it, so the call fails closed. It writes the same record as a refusal by
@@ -183,7 +213,8 @@ func (s *Service) refusePrincipal(ctx context.Context, call AccessCall, how reco
 		},
 	}
 
-	for _, l := range limits {
+	for i := range limits {
+		l := &limits[i]
 		lc.answer.Diagnostics = append(lc.answer.Diagnostics, Diagnostic{
 			Policy: l.PolicyID(), Message: ErrPrincipalUnsupported.Error(),
 		})
@@ -192,7 +223,8 @@ func (s *Service) refusePrincipal(ctx context.Context, call AccessCall, how reco
 	v := lc.verdict()
 	v.messages = make([]string, 0, len(limits))
 
-	for _, l := range limits {
+	for i := range limits {
+		l := &limits[i]
 		v.messages = append(v.messages, "the access limit "+l.PolicyID().String()+
 			" covers this object, and the server cannot evaluate a limit for this kind of principal yet")
 	}
@@ -203,7 +235,8 @@ func (s *Service) refusePrincipal(ctx context.Context, call AccessCall, how reco
 // askLimits asks the engine about the limits of lc and keeps the answer.
 func (s *Service) askLimits(ctx context.Context, lc *limitCheck) error {
 	policies := make([]Policy, 0, len(lc.limits))
-	for _, l := range lc.limits {
+	for i := range lc.limits {
+		l := &lc.limits[i]
 		policies = append(policies, Policy{
 			ID: l.PolicyID(), Version: l.Version, Kind: PolicyLimit, Point: "", Condition: "", Unless: "",
 			Text: l.Policy,
@@ -236,7 +269,8 @@ func (s *Service) askLimits(ctx context.Context, lc *limitCheck) error {
 func (lc *limitCheck) verdict() limitVerdict {
 	v := limitVerdict{results: make([]PolicyResult, 0, len(lc.limits)), messages: nil, forbidden: false, failed: false}
 
-	for _, l := range lc.limits {
+	for i := range lc.limits {
+		l := &lc.limits[i]
 		pr := PolicyResult{
 			Policy:     l.PolicyID(),
 			Version:    l.Version,

@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 var (
@@ -650,7 +651,7 @@ func (s *Store) insertNamespaceWithGrants(
 			return err
 		}
 
-		reads := grantReads(tx)
+		reads := grantReads{q: tx.q}
 		if err := access.CheckNamespaceHousekeeping(ctx, grants, reads.lockHousekeepingPrincipal); err != nil {
 			return err
 		}
@@ -659,7 +660,7 @@ func (s *Store) insertNamespaceWithGrants(
 			return err
 		}
 
-		return appendNewNamespaceEntries(ctx, tx.q, ns, newNamespaceEntries{
+		return appendNewNamespaceEntries(ctx, tx, ns, newNamespaceEntries{
 			def: d, rec: rec, grants: entries, defaults: defaultEntries,
 		})
 	})
@@ -676,11 +677,11 @@ type newNamespaceEntries struct {
 }
 
 // appendNewNamespaceEntries takes the audit lock of the namespace ns, whose row
-// the transaction of q inserted, and writes w.
+// the transaction of tx inserted, and writes w.
 func appendNewNamespaceEntries(
-	ctx context.Context, q *db.Queries, ns namespace.Namespace, w newNamespaceEntries,
+	ctx context.Context, tx serverAuditTx, ns namespace.Namespace, w newNamespaceEntries,
 ) error {
-	locked, err := auditlock.Fence(ctx, q, ns.Fence())
+	locked, err := auditlock.Fence(ctx, tx.open, ns.Fence())
 	if err != nil {
 		return err
 	}
@@ -1170,6 +1171,13 @@ type subjectGrantLocks struct {
 	subject     access.Subject
 }
 
+// ownNamespaceLocks returns the locks of a delete of subject in a namespace scope: none.
+// Such a delete writes no entry in another namespace, and its transaction holds the
+// lock of its own namespace already.
+func ownNamespaceLocks(subject access.Subject) subjectGrantLocks {
+	return subjectGrantLocks{byNamespace: map[namespace.Name]auditlock.Tx{}, subject: subject}
+}
+
 // lockGrantNamespaces locks each namespace that holds a current grant of subject,
 // in the order of the names. A transaction that ends subject calls it before it
 // locks any other row.
@@ -1184,17 +1192,13 @@ type subjectGrantLocks struct {
 //
 // The caller holds the advisory lock of @server, as each write of a new grant does.
 // So no grant in another namespace appears after this read. A delete in a namespace
-// scope writes no entry in another namespace. It holds the lock of its own namespace
-// already, so this function locks nothing.
+// scope uses ownNamespaceLocks instead.
 func lockGrantNamespaces(
-	ctx context.Context, q *db.Queries, subject access.Subject, e audit.Entry,
+	ctx context.Context, tx serverAuditTx, subject access.Subject,
 ) (subjectGrantLocks, error) {
-	locks := subjectGrantLocks{byNamespace: map[namespace.Name]auditlock.Tx{}, subject: subject}
-	if e.Namespace != audit.ServerScope {
-		return locks, nil
-	}
+	locks := ownNamespaceLocks(subject)
 
-	rows, err := grantsOfSubject(ctx, q, subject)
+	rows, err := grantsOfSubject(ctx, tx.q, subject)
 	if err != nil {
 		return locks, err
 	}
@@ -1210,7 +1214,7 @@ func lockGrantNamespaces(
 			continue
 		}
 
-		locked, err := auditlock.Existing(ctx, q, ns)
+		locked, err := auditlock.Existing(ctx, tx.open, ns)
 		if err != nil {
 			return locks, fmt.Errorf("lock the namespace of grant %s: %w", grants[i].ID, err)
 		}
@@ -1810,6 +1814,12 @@ func grantFence(ns namespace.Name, fence namespace.Fence) error {
 	}
 
 	return nil
+}
+
+// CheckStoredProvider compares used with the stored provider in the transaction of a
+// membership change, for the check that a sign-in gives with its groups.
+func (r grantReads) CheckStoredProvider(ctx context.Context, used *session.ProviderConfig) error {
+	return checkStoredProvider(ctx, r.q, used)
 }
 
 func (r grantReads) lockHousekeepingPrincipal(ctx context.Context, id string) (principal.Principal, error) {

@@ -118,7 +118,7 @@ func newAccessToken(id, principalID string, created int) accesstoken.Token {
 		ID:          id,
 		PrincipalID: principalID,
 		Name:        "token " + id,
-		Kind:        accesstoken.KindService,
+		Kind:        accesstoken.KindPersonal,
 		ReplacedBy:  "",
 		CreatedBy:   "admin", MakerID: "",
 	}

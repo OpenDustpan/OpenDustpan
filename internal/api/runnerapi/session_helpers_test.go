@@ -57,6 +57,8 @@ type sessionJobs struct {
 	// planOutputs are the outputs that the step plan declares. The job has no
 	// stored plan.
 	planOutputs []job.Output
+	// pins are the profiles of the job.
+	pins []job.ProfilePin
 }
 
 // logSeed is the log counter of a step that a cap case sets without writing
@@ -71,7 +73,7 @@ var _ job.CheckedRecorder = (*sessionJobs)(nil)
 func newSessionJobs() *sessionJobs {
 	return &sessionJobs{
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
-		failure: map[string]error{}, seed: map[string]logSeed{},
+		failure: map[string]error{}, seed: map[string]logSeed{}, pins: nil,
 		proxyOpen: job.ProxyLogOpen{Session: "", RulesDigest: ""}, batches: nil, marks: nil, proxyClaims: nil,
 		proxyChunks: 0, proxyBytes: 0,
 		recordToken: 1, planOutputs: nil,
@@ -301,7 +303,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	spec := job.Spec{
 		Unit: unit, Operation: job.OperationPlan, Purpose: "", Executor: job.ExecutorRunner,
 		Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
-		LocationSource: "", Steps: steps, Pool: "", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+		LocationSource: "", Steps: steps, Pool: "", Profiles: f.pins, Edits: nil, Delivery: "", Defaulted: nil,
 		RefProtected: false,
 	}
 
@@ -350,9 +352,9 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
 		StartedWith:      "",
-		Intent:           nil,
-		Cleanup:          nil,
-		Restored:         nil,
+		Intent:           nil, NoPush: nil,
+		Cleanup:  nil,
+		Restored: nil,
 	}, nil
 }
 
@@ -517,9 +519,9 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
 		StartedWith:      "",
-		Intent:           nil,
-		Cleanup:          nil,
-		Restored:         nil,
+		Intent:           nil, NoPush: nil,
+		Cleanup:  nil,
+		Restored: nil,
 	}
 }
 

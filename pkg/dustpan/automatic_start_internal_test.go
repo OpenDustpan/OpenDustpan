@@ -223,7 +223,9 @@ func (s *automaticStart) dispatch(t *testing.T) ([]trigger.Outcome, error) {
 
 	var dispatcher trigger.Dispatcher
 
-	_, err := newTriggerManager(s.env.svc, s.env.cfg, &triggerPorts{records: s.records, entries: s.env.store}, s.jobs,
+	_, err := newTriggerManager(s.env.svc, s.env.cfg, &triggerPorts{
+		records: s.records, entries: s.env.store, classes: s.env.store,
+	}, s.jobs,
 		func(c trigger.DispatcherConfig) (trigger.Dispatcher, error) {
 			d, buildErr := trigger.NewDispatcher(c)
 			dispatcher = d

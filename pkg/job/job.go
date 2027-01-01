@@ -115,6 +115,12 @@ var (
 	// fails closed. The reconcile ends such a job with ReasonUnitGone.
 	// UnitResolver.UnitByID returns it with ErrNotFound for a deleted unit.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
+	// ErrStateEncryptionUnknown reports a claim of a phase that changes resources
+	// for a unit whose current state has no record of whether the client encrypted
+	// it. A restore of a portable backup removes that record.
+	ErrStateEncryptionUnknown = errors.New(
+		"the server does not know whether the client encrypted the state of the unit",
+	)
 	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
 	// the namespace of the fence, or whose unit the store could not read.
 	// Store.Create wraps it together with ErrInvalid, so that the service
@@ -131,6 +137,9 @@ var (
 	// gate read matches ErrGateEnforced, and a failed read of the unit matches
 	// ErrInvalid and ErrUnitOutsideFence.
 	ErrCheckUnavailable = errors.New("a start check is unavailable")
+	// ErrStarterClassified reports a claim of a phase whose starter has a
+	// classification as a service principal.
+	ErrStarterClassified = errors.New("the starter of the job has a classification as a service principal")
 	// ErrFinished reports a cancel or an approval of a job that already
 	// ended.
 	ErrFinished = errors.New("job already ended")
@@ -358,17 +367,18 @@ type Spec struct {
 	// Pool is the ID of the runner pool of a runner job. The pool belongs to the
 	// namespace of the unit.
 	Pool string
-	// Profile names the profile that supplies the secrets of a runner job.
-	// The server fixes it at start, so a later change of the unit settings
-	// cannot point a job at other secrets.
-	Profile string
+	// Profiles are the attached profiles of the job at fixed revisions, in
+	// merge order. The service sets them at start, after the planner, and a
+	// planner or a request never sets them. A later change of an attachment,
+	// of a tag or of a profile does not change them.
+	Profiles []ProfilePin
 	// Edits are the file edits of a write-back job.
 	Edits []FileEdit
 	// Delivery is the delivery of a write-back job.
 	Delivery Delivery
 	// Defaulted names the values that the request did not give and that the
 	// server took from the settings of the unit or the namespace: some of
-	// DefaultedPool, DefaultedLocation and DefaultedProfile, in that order.
+	// DefaultedPool and DefaultedLocation, in that order.
 	// It is empty when the request gave every value. The service sets it at
 	// start, after the planner, and a planner never sets it. It is fixed with
 	// the rest of the spec, so a later change of the settings changes neither
@@ -400,7 +410,6 @@ type Spec struct {
 const (
 	DefaultedPool     = "pool"
 	DefaultedLocation = "location"
-	DefaultedProfile  = "profile"
 )
 
 // LocationSource names where the effective code location of a job came from.
@@ -418,8 +427,7 @@ const (
 )
 
 // DefaultedValues returns the names of the values of spec that req did not
-// give. A request has no profile, so a profile in the spec is always a
-// default. It returns nil when req gave every value that the spec holds.
+// give. It returns nil when req gave every value that the spec holds.
 func DefaultedValues(req *StartRequest, spec *Spec) []string {
 	var out []string
 
@@ -429,10 +437,6 @@ func DefaultedValues(req *StartRequest, spec *Spec) []string {
 
 	if req.Location.IsZero() && !spec.Location.IsZero() {
 		out = append(out, DefaultedLocation)
-	}
-
-	if spec.Profile != "" {
-		out = append(out, DefaultedProfile)
 	}
 
 	return out
@@ -567,6 +571,9 @@ type Job struct {
 	// Intent is what the deliver phase of a write-back job was about to write.
 	// It is set before the commit, and nil when no commit started.
 	Intent *DeliveryIntent
+	// NoPush records that the direct push of Intent made no commit, or is nil when
+	// the server has no such record.
+	NoPush *NoPush
 	// Delivery is the result of the deliver phase of a write-back job.
 	Delivery *DeliveryResult
 	// Restored is the mark of the restore that rolled the job back, or nil for

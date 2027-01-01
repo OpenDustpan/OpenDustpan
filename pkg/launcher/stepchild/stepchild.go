@@ -54,6 +54,7 @@ const (
 	opCreate   = "create"
 	opLink     = "link"
 	opCheckout = "checkout"
+	opFiles    = "files"
 	opCheck    = "check"
 	opCache    = "plugins"
 )
@@ -70,9 +71,13 @@ const (
 	namePulumiHome = "pulumi-home"
 )
 
-// fileOpenTofuConfig is the OpenTofu CLI configuration. A write makes only this
-// file and fileRunVariables in the directory of the step itself.
-const fileOpenTofuConfig = "tofu.tfrc"
+// These and fileRunVariables are the only files that a write makes in the directory of the step itself.
+const (
+	// fileOpenTofuConfig is the OpenTofu CLI configuration.
+	fileOpenTofuConfig = "tofu.tfrc"
+	// fileProfileValues holds the values of the profiles for OpenTofu.
+	fileProfileValues = "profile.tfvars.json"
+)
 
 // fileRunVariables is the file of the run variables of a plan step.
 const fileRunVariables = "run.tfvars"
@@ -120,6 +125,8 @@ type IO struct {
 	Stdout  io.Writer
 	Environ []string
 	Sys     System
+	// Files unpacks a file set. With nil, the operation files is refused.
+	Files FileSetUnpacker
 }
 
 // Main runs one operation of args, the arguments after the program name. It
@@ -218,6 +225,7 @@ func operations() map[string]operation {
 		opCheck:    {parse: parseCheck, do: doCheck},
 		opCache:    {parse: parsePluginCache, do: doPluginCache},
 		opCheckout: {parse: parseCheckout, do: func(_ *op, in *IO) error { return doCheckout(in) }},
+		opFiles:    {parse: parseFiles, do: func(_ *op, in *IO) error { return doFiles(in) }},
 	}
 }
 
@@ -263,7 +271,7 @@ func stepDirIndex(name string) bool {
 // below dir.
 func dirName(dir, name string) bool {
 	switch name {
-	case nameCheckout, nameHome, nameTmp:
+	case nameCheckout, nameHome, nameTmp, StagingName:
 		return true
 	case nameProfile, namePulumiHome:
 		// These directories are in the directory of a step.
@@ -295,10 +303,11 @@ func parseWrite(args []string) (op, error) {
 	if len(args) != argc || !cleanAbs(args[1]) || !stepDirIndex(filepath.Base(args[1])) ||
 		!writeTarget(args[2], args[3]) {
 		return op{}, fmt.Errorf(
-			"%w: write takes a step directory, profile and a file name, . and %s or %s, or %s and %s",
+			"%w: write takes a step directory, profile and a file name, . and %s, %s or %s, or %s and %s",
 			ErrArgs,
 			fileOpenTofuConfig,
 			fileRunVariables,
+			fileProfileValues,
 			namePulumiHome,
 			filePulumiCredentials,
 		)
@@ -312,14 +321,14 @@ func parseWrite(args []string) (op, error) {
 
 // writeTarget reports whether a write accepts the file name in the directory
 // dir of a step: a file name of the allowlist in profile, only the OpenTofu
-// configuration and the run variables in the directory of the step itself, and
+// configuration, profile values and run variables in the directory of the step itself, and
 // only the credentials file in the Pulumi home directory.
 func writeTarget(dir, name string) bool {
 	switch dir {
 	case nameProfile:
 		return fileNameRe.MatchString(name) && !strings.Contains(name, "..")
 	case nameStepDir:
-		return name == fileOpenTofuConfig || name == fileRunVariables
+		return name == fileOpenTofuConfig || name == fileRunVariables || name == fileProfileValues
 	case namePulumiHome:
 		return name == filePulumiCredentials
 	default:

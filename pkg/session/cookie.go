@@ -397,6 +397,13 @@ type PendingClaims struct {
 	PrincipalID string
 	// Provider names the sign-in method of the first factor.
 	Provider string
+	// DirectoryURL and DirectorySubject bind the password to the stored
+	// directory. Both are empty for a local password or a static provider.
+	DirectoryURL     string
+	DirectorySubject string
+	// DirectoryVersion is the version that checked the password, or zero
+	// when there was no stored directory.
+	DirectoryVersion int64
 	// Restriction is RestrictionEnrollOnly for a person with no factor
 	// after the grace.
 	Restriction Restriction

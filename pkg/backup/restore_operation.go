@@ -45,7 +45,7 @@ package backup
 //	after-apply        the after-apply hook; check that each blob PassRestoreChecks: the audit entry of
 //	                   the restored data names exists, and copy    the restore, in one transaction with
 //	                   a missing one again from the pinned backup  the step record
-//	leave-maintenance  when the enter result says "entered":      ConfirmRestoreMaintenance: the state is
+//	leave-maintenance  when the restore holds the mode:           ConfirmRestoreMaintenance: the state is
 //	                   maintenance.Service.LeaveWith the writer    normal, or the hold keeps maintenance
 //	cleanup            drop the old live data and each staging    RestoreStaging.CleanRestoreAreas, in the
 //	                   area of this restore, the areas of each     drop transaction (PostgreSQL), or after
@@ -96,8 +96,17 @@ package backup
 // flag of the row is not set, another party entered it, for example an
 // operator. The restore then confirms with "entered" false. Leave-maintenance,
 // RestoreEnd.LeaveMaintenance and FailEndedRestores leave maintenance mode
-// only when the flag says that this restore entered it. They never leave the
-// maintenance mode of an operator.
+// only when the flag says that this restore entered it, and the mode did not
+// end since, and no other entry came after the entry of the restore. They
+// never leave the maintenance mode of an operator.
+//
+// The installation counts each end of maintenance mode, and the restores row
+// holds the count of the confirm. The swap compares the two in its
+// transaction. When they differ, the mode ended after the confirm, and the
+// server can have accepted writes that the pre-backup does not hold. The swap
+// then changes nothing and the restore ends with ErrMaintenanceEnded, also
+// when the mode is on again. The count is on the row, so a takeover compares
+// the same number. The swap keeps both counts of the live installation.
 //
 // With force, Enter cancels the active work. That is a change outside the
 // fence, so a holder that lost its claim can still cancel work. Three
@@ -481,11 +490,17 @@ type RestoreOperations interface {
 	RecordRestoreReport(ctx context.Context, f durable.StepFence, id RestoreID, report DevStripReport) error
 
 	// SetRestoreMaintenance stores the installation state next only when the
-	// stored state is expected, with the rules of maintenance.Store.SetStateIf,
-	// and sets the maintenance flag of the checking or applying restore id to
-	// next == maintenance.StateMaintenance, in one transaction. It checks f
-	// and records no step. It returns the errors of SetStateIf after the
-	// errors of the fence and the row.
+	// stored state is expected, with the rules of maintenance.StateWriter, in
+	// one transaction with the stay of the checking or applying restore id.
+	// From normal to maintenance it records that the restore entered the
+	// mode, with the number of this entry and the count of the ends of the
+	// mode. From maintenance to maintenance it counts an entry. It takes
+	// over an unchecked restore's stay only if that restore still holds
+	// the last entry. From maintenance to normal it clears the flag and reports
+	// maintenance.ErrStateChanged when the restore does not hold the mode or
+	// when another entry came after its entry. It checks f and records no
+	// step. It returns the errors of the state write after the errors of the
+	// fence and the row.
 	SetRestoreMaintenance(
 		ctx context.Context, f durable.StepFence, id RestoreID, expected, next maintenance.State,
 	) error
@@ -493,10 +508,14 @@ type RestoreOperations interface {
 	// LeaveRestoreMaintenance leaves maintenance mode with the rules of
 	// maintenance.Store.LeaveMaintenance, and clears the maintenance flag of
 	// the checking or applying restore id, in one transaction. It checks f
-	// and records no step. It returns the errors of LeaveMaintenance after the
-	// errors of the fence and the row. A restore leaves only after its live data
-	// passed the checks, so it clears the marks of the restores with unchecked
-	// data first.
+	// and records no step. It returns maintenance.ErrStateChanged when the
+	// restore does not hold the mode, or when another entry came after its
+	// entry: it never ends the mode of another caller. It returns the errors of
+	// LeaveMaintenance after the errors of the fence and the row. A restore
+	// leaves only after its live data passed the checks, so it clears the marks
+	// of the restores with unchecked data first; while a restore keeps the mode
+	// with unchecked data, the store refuses the leave with
+	// maintenance.ErrRestoreUnchecked.
 	LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id RestoreID) error
 
 	// ConfirmRestoreMaintenance checks that the installation state is want,
@@ -504,7 +523,10 @@ type RestoreOperations interface {
 	// EncodeRestoreMaintenance of the maintenance flag of the checking or
 	// applying restore id, of canceled, the units that the enter canceled,
 	// and of the token of f. It returns the flag. It returns
-	// maintenance.ErrStateChanged when the state is not want.
+	// maintenance.ErrStateChanged when the state is not want. The flag is true
+	// only while the restore holds the mode that it entered. The write also
+	// records the count of the ends of maintenance mode, which the swap
+	// compares with the live count.
 	ConfirmRestoreMaintenance(
 		ctx context.Context, f durable.StepFence, id RestoreID, want maintenance.State, canceled []string,
 	) (entered bool, err error)
@@ -595,9 +617,18 @@ type RestoreOperations interface {
 	RestoreEvents(ctx context.Context, id RestoreID) ([]string, error)
 
 	// RestoreMaintenanceEntered returns the maintenance flag of the restore
-	// id, with no fence: true while the restore holds the maintenance mode
-	// that it entered. It returns ErrRestoreNotFound when id does not exist.
+	// id, with no fence: true when the restore entered maintenance mode
+	// itself and did not leave it itself. It returns ErrRestoreNotFound when
+	// id does not exist.
 	RestoreMaintenanceEntered(ctx context.Context, id RestoreID) (bool, error)
+
+	// HoldsRestoreMaintenance reports, with no fence, whether the restore id
+	// holds the maintenance mode that is on: its maintenance flag is true, and
+	// the mode did not end since. Another caller can hold the mode too, and then
+	// the restore cannot end it. It is false when an operator left the mode,
+	// also when somebody entered it again. It returns ErrRestoreNotFound when
+	// id does not exist.
+	HoldsRestoreMaintenance(ctx context.Context, id RestoreID) (bool, error)
 
 	// FinishRestore moves the checking or applying restore end.ID to
 	// end.State, with the error text, the end time and end.DevReport,
@@ -665,7 +696,7 @@ const (
 // it removes dev data from it.
 type RestoreStageInput struct {
 	Open    PortableOpener
-	Want    Summary
+	Want    StageWant
 	Files   []PortableFile
 	Options StageOptions
 	// Strip runs the dev data strip with StripMode on the staged area, before
@@ -801,6 +832,13 @@ const MaxSwapRollbacks = durable.DefaultExpiryLimit
 // it was before the restore.
 var ErrSwapRollbackLimit = errors.New("restore swap rolled back " + strconv.Itoa(MaxSwapRollbacks) +
 	" times; the live data did not change; see the restore guide")
+
+// ErrMaintenanceEnded reports a restore that did not replace the live data,
+// because maintenance mode ended after the restore entered it or found it on.
+// The server can hold writes from that time, and the backup before the
+// restore does not hold them. A later entry of the mode changes nothing.
+var ErrMaintenanceEnded = errors.New("maintenance mode ended during the restore, so the live data can hold newer " +
+	"writes; the live data did not change; start the restore again")
 
 // ErrLiveDatabaseWide reports a restore into a live SQLite database with a file
 // that group or other users can access. Only a person can repair the file, so
@@ -1026,16 +1064,20 @@ func swapDecisionConsistent(d SwapDecision) bool {
 // restoreSwapResult is the result that ApplyRestoreArea records with the
 // swap step.
 type restoreSwapResult struct {
-	ExpiredUpdateLeases int64         `json:"expiredUpdateLeases"`
-	HeldUnits           []string      `json:"heldUnits"`
-	Jobs                JobChanges    `json:"jobs"`
-	Runners             RunnerChanges `json:"runners"`
-	KeepAccessTables    bool          `json:"keepAccessTables"`
-	Widened             bool          `json:"widened"`
-	KeepSettingKeys     []string      `json:"keepSettingKeys"`
-	SettingBefore       string        `json:"settingBefore"`
-	SettingAfter        string        `json:"settingAfter"`
-	SettingStatic       bool          `json:"settingStatic"`
+	ExpiredUpdateLeases int64              `json:"expiredUpdateLeases"`
+	HeldUnits           []string           `json:"heldUnits"`
+	Jobs                JobChanges         `json:"jobs"`
+	Runners             RunnerChanges      `json:"runners"`
+	Notifications       EndedNotifications `json:"notifications"`
+	Shreds              ShredChanges       `json:"shreds"`
+	IssuerKeys          IssuerKeyChanges   `json:"issuerKeys"`
+	Retractions         RetractionChanges  `json:"retractions"`
+	KeepAccessTables    bool               `json:"keepAccessTables"`
+	Widened             bool               `json:"widened"`
+	KeepSettingKeys     []string           `json:"keepSettingKeys"`
+	SettingBefore       string             `json:"settingBefore"`
+	SettingAfter        string             `json:"settingAfter"`
+	SettingStatic       bool               `json:"settingStatic"`
 }
 
 // EncodeRestoreSwap returns the step result that ApplyRestoreArea records
@@ -1049,6 +1091,8 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 	out, err := json.Marshal(restoreSwapResult{
 		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, HeldUnits: kept.HeldUnits,
 		Jobs: kept.Jobs, Runners: kept.Runners,
+		Notifications: kept.Notifications, Shreds: kept.Shreds, IssuerKeys: kept.IssuerKeys,
+		Retractions:      kept.Retractions,
 		KeepAccessTables: d.KeepAccessTables, Widened: d.Widened,
 		KeepSettingKeys: keys, SettingBefore: d.SettingBefore, SettingAfter: d.SettingAfter,
 		SettingStatic: d.SettingStatic,
@@ -1057,6 +1101,7 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 		// A struct of integers, booleans and strings always encodes.
 		return []byte(
 			`{"expiredUpdateLeases":0,"heldUnits":[],"jobs":{"canceled":0,"failed":0,"lockedWorkspaces":0},"runners":{},` +
+				`"notifications":{},"shreds":{},"issuerKeys":{},"retractions":{},` +
 				`"keepAccessTables":true,"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"",` +
 				`"settingStatic":false}`,
 		)
@@ -1074,10 +1119,10 @@ func DecodeRestoreSwap(result []byte) (KeepAccessResult, error) {
 	}
 
 	return KeepAccessResult{
-		ExpiredUpdateLeases: out.ExpiredUpdateLeases,
-		HeldUnits:           out.HeldUnits,
-		Jobs:                out.Jobs,
-		Runners:             out.Runners,
+		ExpiredUpdateLeases: out.ExpiredUpdateLeases, HeldUnits: out.HeldUnits,
+		Jobs: out.Jobs, Runners: out.Runners,
+		Notifications: out.Notifications, Shreds: out.Shreds, IssuerKeys: out.IssuerKeys,
+		Retractions: out.Retractions,
 	}, nil
 }
 
@@ -1115,8 +1160,7 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	// a line break, one of 1 MiB, or "unknown". The audit entries and the log
 	// line of the restore use these texts. The check does not rely on the store
 	// that wrote the record, or on the checks of the service that reads it.
-	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 ||
-		!changehold.KnownUnitIDs(out.HeldUnits, MaxHeldUnits+1) || !out.Jobs.valid() || !out.Runners.valid() ||
+	if err := decoder.Decode(&out); err != nil || !out.validChanges() ||
 		!KnownSettingText(out.SettingBefore) || !KnownSettingText(out.SettingAfter) ||
 		!swapDecisionConsistent(SwapDecision{
 			KeepAccessTables: out.KeepAccessTables, Widened: out.Widened, KeepSettingKeys: out.KeepSettingKeys,
@@ -1127,6 +1171,13 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	}
 
 	return out, nil
+}
+
+// validChanges checks the counts and held units saved by a swap.
+func (r *restoreSwapResult) validChanges() bool {
+	return r.ExpiredUpdateLeases >= 0 && changehold.KnownUnitIDs(r.HeldUnits, MaxHeldUnits+1) &&
+		r.Jobs.valid() && r.Runners.valid() && r.Notifications.valid() &&
+		r.Shreds.valid() && r.IssuerKeys.valid() && r.Retractions.valid()
 }
 
 // MaxRestoreEvents bounds the audit events of one restore.

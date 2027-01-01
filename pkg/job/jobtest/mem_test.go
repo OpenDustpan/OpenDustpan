@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/profile"
 )
 
 // TestMemConformance runs the suite against the reference adapter in
@@ -36,10 +37,12 @@ func TestMemConformance(t *testing.T) {
 		t.Helper()
 
 		db := newMemDB()
-
 		return jobtest.Harness{
-			Claims: nil,
-			Outbox: nil, KeyRecords: nil,
+			Classes:  db.classes,
+			Classify: db.classes.classify,
+			Tokens:   nil,
+			Claims:   nil,
+			Outbox:   nil, KeyRecords: nil,
 			Jobs:       db,
 			Durable:    db.durable,
 			Freezes:    db,
@@ -56,6 +59,27 @@ func TestMemConformance(t *testing.T) {
 			AgeJob: nil,
 		}
 	})
+}
+
+// memClasses is the reader of the classifications in memory.
+type memClasses struct {
+	ids map[string]bool
+	mu  sync.Mutex
+}
+
+// IsClassified reads the classification of id.
+func (c *memClasses) IsClassified(_ context.Context, id string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.ids[id], nil
+}
+
+func (c *memClasses) classify(_ *testing.T, id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.ids[id] = true
 }
 
 // allowApplyGate accepts every apply phase: the cases of the suite do not
@@ -132,9 +156,12 @@ type memDB struct {
 	units map[string]collection.UnitRef
 	// members maps a group ID to its only member.
 	members map[string]string
+	classes *memClasses
 	// principals maps the subject of a principal to its kind. The check of a
 	// destroy approval reads the kind of the approver here.
 	principals map[string]identity.Kind
+	// profiles holds the live profiles of each namespace.
+	profiles map[[2]string]bool
 }
 
 func newMemDB() *memDB {
@@ -153,11 +180,13 @@ func newMemDB() *memDB {
 		keys:       map[string]job.ID{},
 		damaged:    map[job.ID]string{},
 		freezes:    map[string]*job.Freeze{},
+		profiles:   map[[2]string]bool{},
 		audit:      map[namespace.Name][]audit.Entry{},
 		locks:      map[string]manuallock.Lock{},
 		units:      map[string]collection.UnitRef{},
 		members:    map[string]string{},
 		principals: map[string]identity.Kind{},
+		classes:    &memClasses{mu: sync.Mutex{}, ids: map[string]bool{}},
 		failAudit:  false,
 	}
 }
@@ -446,11 +475,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 		return copyJob(first), false, nil
 	}
 
-	if err := job.CheckUnitOpen(j.Spec.Unit.UnitID(), m.open(ns, j.Spec.Unit.UnitID())); err != nil {
-		return job.Job{}, false, err
-	}
-
-	if err := job.CheckNamespaceOpen(ns, m.open(ns, "")); err != nil {
+	if err := m.checkNew(&j); err != nil {
 		return job.Job{}, false, err
 	}
 
@@ -484,6 +509,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 // have other steps and other evidence.
 func sameStart(a, b *job.Job) bool {
 	x, y := a.Spec, b.Spec
+	x.Profiles = y.Profiles
 
 	if a.RequestHash != "" {
 		x, y = x.WithExecution(job.Execution{}), y.WithExecution(job.Execution{})
@@ -496,6 +522,67 @@ func sameStart(a, b *job.Job) bool {
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the
 // SQL adapters store a body that is not JSON.
 const damagedBodyReason = "the body is not JSON"
+
+// CreateProfile implements jobtest.Domain.
+func (m *memDB) CreateProfile(_ context.Context, ns namespace.Name, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.profiles[[2]string{ns.String(), id}] = true
+
+	return nil
+}
+
+// DeleteProfile implements jobtest.Domain.
+func (m *memDB) DeleteProfile(_ context.Context, fence namespace.Fence, id string, _ audit.Entry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	inUse := &profile.InUseError{
+		Profile: profile.Name(id), Referrers: nil, Attached: nil, AttachedCount: 0, Jobs: map[job.ID]identity.Object{},
+		JobsCount: 0, JobsUnchecked: false,
+	}
+
+	for _, jobID := range m.order {
+		j := m.jobs[jobID]
+		if j == nil || j.State.Terminal() || j.Spec.Unit.Namespace() != fence.Namespace ||
+			!slices.Contains(profileIDs(j), id) {
+			continue
+		}
+
+		inUse.JobsCount++
+
+		if inUse.JobsCount > profile.MaxNamedJobs {
+			continue
+		}
+
+		inUse.Jobs[j.ID] = j.Spec.Unit
+		if m.damaged[jobID] != "" {
+			inUse.Jobs[j.ID] = identity.Object{}
+		}
+	}
+
+	if inUse.JobsCount > 0 {
+		return inUse
+	}
+
+	delete(m.profiles, [2]string{fence.Namespace.String(), id})
+
+	return nil
+}
+
+// profileIDs returns the ID of each profile that j reads.
+func profileIDs(j *job.Job) []string {
+	var out []string
+
+	for i := range j.Spec.Profiles {
+		for _, r := range j.Spec.Profiles[i].Revisions() {
+			out = append(out, r.ID)
+		}
+	}
+
+	return out
+}
 
 // DamageJobBody implements jobtest.Domain. It marks the job id as a row whose
 // stored body does not decode, as a restore or another version of the server
@@ -512,6 +599,13 @@ func (m *memDB) DamageJobBody(_ context.Context, id job.ID) error {
 
 	return nil
 }
+
+// CutJobBody implements jobtest.Domain. It marks the job as DamageJobBody does.
+func (m *memDB) CutJobBody(ctx context.Context, id job.ID) error { return m.DamageJobBody(ctx, id) }
+
+// ReplaceInJobBody implements jobtest.Domain. The store in memory holds no text, and
+// the new body has the same meaning.
+func (*memDB) ReplaceInJobBody(context.Context, job.ID, string, string) error { return nil }
 
 // SetJobUnitID implements jobtest.Domain. It replaces the unit ID of the
 // stored job with no check. The store in memory has no inventory, so no case
@@ -688,7 +782,7 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, err
 	}
 
-	if err := checkEnd(&c); err != nil {
+	if err := c.ValidateEnd(); err != nil {
 		return job.Job{}, err
 	}
 
@@ -700,7 +794,7 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, job.ErrConflict
 	}
 
-	if _, err := job.Next(cur.State, c.Event); err != nil {
+	if _, err := cur.Next(c.Event); err != nil {
 		return job.Job{}, err
 	}
 
@@ -789,11 +883,11 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
 	next.Wait, next.WaitsFor = job.WaitNone, ""
-	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
+	if to == job.StateQueued || to == job.StateDispatched && (c.Event == job.EventRelease || c.Event == job.EventHeld) {
 		next.Wait = c.Wait
 	}
 
-	if job.SetsReason(from, to, c.Event) {
+	if job.SetsReason(from, to, c.Event) || c.SetsReason(to, next.Phases, next.Current) && from != job.StateCanceling {
 		next.Reason = c.Reason
 	}
 }
@@ -1224,6 +1318,23 @@ func (m *memDB) editQueued(
 	return nil
 }
 
+// checkNew checks the profiles of a new job and the limits of open jobs.
+func (m *memDB) checkNew(j *job.Job) error {
+	ns := j.Spec.Unit.Namespace()
+
+	for _, id := range profileIDs(j) {
+		if !m.profiles[[2]string{ns.String(), id}] {
+			return fmt.Errorf("%w: %s", profile.ErrNotFound, id)
+		}
+	}
+
+	if err := job.CheckUnitOpen(j.Spec.Unit.UnitID(), m.open(ns, j.Spec.Unit.UnitID())); err != nil {
+		return err
+	}
+
+	return job.CheckNamespaceOpen(ns, m.open(ns, ""))
+}
+
 // operationEnd is what Orphans reads of the durable operation of the current
 // phase of a job: whether it has ended, and whether the durable store does not
 // hold it.
@@ -1290,6 +1401,10 @@ func (m *memDB) lookup(id job.ID) (*job.Job, bool) {
 // fence, and a first state other than queued, or awaiting-approval with no
 // dispatch.
 func (m *memDB) admit(j *job.Job, d *durable.StartRequest, fence namespace.Fence, e []audit.Entry) error {
+	if err := job.CheckProfilePins(j.Spec.Unit, j.Spec.Profiles); err != nil {
+		return fmt.Errorf("create job %s: %w", j.ID, err)
+	}
+
 	if err := m.checkFence(fence); err != nil {
 		return err
 	}
@@ -1643,9 +1758,11 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return err
 	}
 
-	if c.Approval != nil && next.Current < len(next.Phases) {
-		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
+	if err := job.RecordNoPush(next, c, now); err != nil {
+		return fmt.Errorf("record a push with no commit: %w", err)
 	}
+
+	addApproval(next, c)
 
 	if err := checkGates(next, c.Event); err != nil {
 		return err
@@ -1655,8 +1772,8 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return m.dispatch(ctx, next, c, now)
 	}
 
-	if c.Event == job.EventClaim && next.Current < len(next.Phases) {
-		if err := m.checkPhaseClaim(next, now); err != nil {
+	if c.Event == job.EventClaim {
+		if err := m.checkClaimPhase(next, now); err != nil {
 			return err
 		}
 	}
@@ -1666,6 +1783,22 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 	}
 
 	return nil
+}
+
+// addApproval appends the approval of c to the current phase of next.
+func addApproval(next *job.Job, c *job.Change) {
+	if c.Approval != nil && next.Current < len(next.Phases) {
+		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
+	}
+}
+
+// checkClaimPhase checks the claim of the current phase of next.
+func (m *memDB) checkClaimPhase(next *job.Job, now time.Time) error {
+	if next.Current >= len(next.Phases) {
+		return nil
+	}
+
+	return m.checkPhaseClaim(next, now)
 }
 
 // checkPhaseClaim checks the manual lock and the freeze for a claim of a phase that
@@ -1880,6 +2013,7 @@ func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 var changes = map[job.Event]func(next *job.Job, c *job.Change, now time.Time) error{
 	job.EventClaim:         claimChange,
 	job.EventHold:          holdChange,
+	job.EventDefer:         deferChange,
 	job.EventReplan:        replanChange,
 	job.EventPhaseDone:     finishChange,
 	job.EventLastPhaseDone: finishChange,
@@ -1903,6 +2037,9 @@ func claimChange(next *job.Job, c *job.Change, now time.Time) error {
 
 	return nil
 }
+
+// deferChange checks the wait of the current phase for its next try.
+func deferChange(next *job.Job, c *job.Change, _ time.Time) error { return c.ValidateDefer(next) }
 
 // holdChange sends the phase that changes back to its dispatch.
 func holdChange(next *job.Job, c *job.Change, _ time.Time) error {
@@ -2056,20 +2193,6 @@ func (m *memDB) checkClaim(ctx context.Context, c durable.Claim) error {
 	return nil
 }
 
-// checkEnd returns job.ErrInvalid for a change whose end is not valid or
-// whose event cannot carry an end.
-func checkEnd(c *job.Change) error {
-	if c.End == nil {
-		return nil
-	}
-
-	if !job.AllowsEnd(c.Event) {
-		return fmt.Errorf("%w: event %s cannot end an operation", job.ErrInvalid, c.Event)
-	}
-
-	return c.End.Validate()
-}
-
 // bindClaim binds the event of c.Claim to its claim, with the checks of
 // jobstore.bindClaim. It changes nothing.
 func (m *memDB) bindClaim(ctx context.Context, cur *job.Job, c *job.Change) error {
@@ -2147,7 +2270,7 @@ func (m *memDB) releaseOperation(ctx context.Context, end *job.OperationEnd) err
 // applyIn makes the change c of cur on next, with the rules of its event, then
 // ends the operation of the end of c and binds the event to its claim.
 func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, now time.Time) error {
-	to, err := job.Next(cur.State, c.Event)
+	to, err := cur.Next(c.Event)
 	if err != nil {
 		return err
 	}
@@ -2163,6 +2286,10 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 	}
 
 	if err := m.bindClaim(ctx, cur, c); err != nil {
+		return err
+	}
+
+	if err := m.checkStarter(ctx, cur, c); err != nil {
 		return err
 	}
 
@@ -2182,6 +2309,20 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 
 	if e := job.EndProxyLogs(next, cur.Current, c.End, now); e != nil {
 		m.audit[e.Namespace] = append(m.audit[e.Namespace], *e)
+	}
+
+	return nil
+}
+
+// checkStarter refuses the first claim of a phase whose starter has a
+// classification.
+func (m *memDB) checkStarter(ctx context.Context, cur *job.Job, c *job.Change) error {
+	if c.Event != job.EventClaim || cur.State != job.StateDispatched {
+		return nil
+	}
+
+	if classified, err := m.classes.IsClassified(ctx, cur.StartedByID); err != nil || classified {
+		return errors.Join(err, job.ErrStarterClassified)
 	}
 
 	return nil

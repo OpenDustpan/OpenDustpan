@@ -498,7 +498,7 @@ func TestHelperSocketPathBudget(t *testing.T) {
 			var stderr bytes.Buffer
 
 			code := stepchild.Main([]string{"bind", sDir, stepchild.HelperSocket}, &stderr, &stepchild.IO{
-				Stdin: nil, Stdout: io.Discard, Environ: nil, Sys: idAFakeSystem(),
+				Stdin: nil, Stdout: io.Discard, Environ: nil, Sys: idAFakeSystem(), Files: nil,
 			})
 			if code != 1 || !strings.Contains(stderr.String(), tt.want) {
 				t.Fatalf("the child = %d, %q, want 1 and %q", code, stderr.String(), tt.want)

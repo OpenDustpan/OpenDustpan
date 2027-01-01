@@ -227,8 +227,14 @@ func checkSchedulePort(t *testing.T, h Harness, f namespace.Fence) {
 	bound := scheduleTrigger("bound", u)
 	bound.RunAsID = selectedID
 	wantErr(t, "unchecked binding", h.Store.PutWithPool(ctx, bound, f, e), trigger.ErrRunAs)
-	_, err := h.Store.NextSlot(ctx, acme, bound.ID)
-	wantErr(t, "absent", err, trigger.ErrNotFound)
+	h.Classify(t, SaverIDOf(grace))
+	classified := scheduleTrigger("classified", u)
+	classified.LastSaver, classified.LastSaverID = grace, SaverIDOf(grace)
+	wantErr(t, "classified author", h.Store.PutWithPool(ctx, classified, f, e), trigger.ErrSaverClassified)
+	for _, id := range []trigger.ID{bound.ID, classified.ID} {
+		_, err := h.Store.NextSlot(ctx, acme, id)
+		wantErr(t, "absent", err, trigger.ErrNotFound)
+	}
 	if audited(t, h) != before {
 		t.Fatal("invalid schedule write appended a change")
 	}

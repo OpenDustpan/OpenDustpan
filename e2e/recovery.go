@@ -34,7 +34,7 @@ func NewRecoveryEnvWithSignIn(ctx context.Context, tb testing.TB, store Store) *
 
 	return startSignInEnvWith(ctx, tb, NoCLI(), store, signInEnvOptions{
 		issuer: nil, ldap: nil, ldapGroups: false, realTime: true, ipAllowlists: false,
-		secretInVariable: false, binary: true,
+		secretInVariable: false, binary: true, storedLDAP: nil,
 	})
 }
 

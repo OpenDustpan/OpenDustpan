@@ -70,6 +70,25 @@ func currentCallersOf(ctx context.Context) (Maker, bool) {
 	return starter, ok
 }
 
+// ForgetRequestCache drops the reads that the request cache of ctx keeps, so the
+// next decision reads the current state. The server calls it when the body of a
+// request ends: the reads before a slow body can be old. It does nothing for a
+// context with no cache.
+func ForgetRequestCache(ctx context.Context) {
+	c := cacheOf(ctx)
+	if c == nil {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	clear(c.subjects)
+	clear(c.roles)
+	clear(c.units)
+	c.reach = nil
+}
+
 // cacheOf returns the request cache of ctx, or nil when ctx has none. Each
 // method of a nil cache keeps nothing and finds nothing.
 func cacheOf(ctx context.Context) *requestCache {

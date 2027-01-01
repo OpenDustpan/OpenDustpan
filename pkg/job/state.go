@@ -82,7 +82,8 @@ func (s State) live() bool {
 // claims a dispatched job now.
 type WaitReason string
 
-// The reasons that hold a job. Each one but WaitGitHostBudget holds a queued job.
+// The reasons that hold a job. WaitGitHostBudget and WaitGatesUnread hold a
+// dispatched job, and each other one holds a queued job.
 const (
 	// WaitNone: nothing holds the job. The next dispatch takes it.
 	WaitNone WaitReason = ""
@@ -110,6 +111,11 @@ const (
 	// because the server cannot evaluate them. The job stays queued, and each
 	// later run asks the gates again.
 	WaitPlanGates WaitReason = "plan-gates"
+
+	// WaitGatesUnread: the server cannot read the enforced gates of the unit of a
+	// dispatched job. No claim runs the phase, and a claim after the wait reads the
+	// gates again.
+	WaitGatesUnread WaitReason = "gates-unread"
 )
 
 // maxWaitsForLen is the longest holder that a wait can name.
@@ -134,6 +140,8 @@ func (h WaitHold) Validate() error {
 		return fmt.Errorf("%w: a wait needs a reason", ErrInvalid)
 	case WaitGitHostBudget:
 		return fmt.Errorf("%w: only a dispatched job waits for the calls to the Git host", ErrInvalid)
+	case WaitGatesUnread:
+		return fmt.Errorf("%w: only a dispatched job waits for its gates", ErrInvalid)
 	case WaitPlanGates:
 		return fmt.Errorf("%w: the wait for the plan gates has its own write", ErrInvalid)
 	default:
@@ -219,6 +227,11 @@ const (
 	// that changes. No step ran under that claim. The job goes back to queued,
 	// and the phase dispatches again when the freeze or the lock ends.
 	EventHold Event = "hold"
+	// EventDefer: the server cannot decide about a claim now, for example because
+	// a storage does not answer. No step ran under that claim. The phase stays
+	// dispatched, and its operation runs again after a pause. The reason of the job
+	// says why it waits.
+	EventDefer Event = "defer"
 	// EventReplan: the plan of the next apply phase is stale. The job goes
 	// back to the plan phase, which plans again and asks for approval again.
 	EventReplan Event = "replan"
@@ -250,6 +263,9 @@ const (
 	// EventBlocked: the server refused the claim of the job because it
 	// overlaps an accepted claim. A dispatched or running job takes it.
 	EventBlocked Event = "blocked"
+	// EventHeld: a claimer could not check a dispatched job, so it gave the phase
+	// back before any executor ran it. The job records why it waits.
+	EventHeld Event = "held"
 )
 
 // Events lists every event, in the order of the table above.
@@ -263,6 +279,7 @@ func Events() []Event {
 		EventClaim,
 		EventRelease,
 		EventHold,
+		EventDefer,
 		EventReplan,
 		EventPhaseDone,
 		EventLastPhaseDone,
@@ -273,6 +290,7 @@ func Events() []Event {
 		EventStateObserved,
 		EventExpire,
 		EventBlocked,
+		EventHeld,
 	}
 }
 
@@ -305,8 +323,12 @@ var transitions = map[State]map[Event]State{
 		EventExpire:           StateExpired,
 	},
 	StateDispatched: {
-		EventClaim:  StateRunning,
-		EventHold:   StateQueued,
+		EventClaim: StateRunning,
+		EventHold:  StateQueued,
+		// The operation waits for its next try. The time in this state goes on, so
+		// the dispatch timeout still ends the job.
+		EventDefer: StateDispatched,
+		// Job.Next gives StateFailed when an earlier claim began a change.
 		EventCancel: StateCanceled,
 		EventExpire: StateExpired,
 		// The durable operation can end failed with no claim that the job
@@ -314,12 +336,15 @@ var transitions = map[State]map[Event]State{
 		EventPhaseFailed: StateFailed,
 		// The server refused the claim of the job before any executor ran it.
 		EventBlocked: StateBlocked,
+		// No executor ran the phase: the job stays where it is.
+		EventHeld: StateDispatched,
 	},
 	StateRunning: {
 		// A takeover after a lost claim: the same operation, a new token.
 		EventClaim:         StateRunning,
 		EventRelease:       StateDispatched,
 		EventHold:          StateQueued,
+		EventDefer:         StateDispatched,
 		EventPhaseDone:     StateQueued,
 		EventLastPhaseDone: StateSucceeded,
 		EventDelivered:     StateAwaitingState,
@@ -377,7 +402,8 @@ func SetsReason(from, to State, ev Event) bool {
 
 // Next returns the state of a job in the state from after the event ev. It returns an error
 // that wraps ErrFinished for any event on a terminal state, and ErrTransition
-// for an event that from does not allow.
+// for an event that from does not allow. It knows no record of the job: a Store uses
+// Job.Next.
 func Next(from State, ev Event) (State, error) {
 	if from.Terminal() {
 		return from, fmt.Errorf("%w: %s on %s", ErrFinished, ev, from)

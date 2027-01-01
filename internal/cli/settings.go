@@ -744,9 +744,11 @@ var Settings = []*Setting{
 		"(none). The server escapes the user name before it puts it in place of `{user}`.",
 	).WithFile("ldap.userFilter"),
 	stringSetting(
-		"ldap-user-name-attribute", "DUSTPAN_LDAP_USER_NAME_ATTRIBUTE", "",
+		"ldap-user-name-attribute",
+		"DUSTPAN_LDAP_USER_NAME_ATTRIBUTE",
+		"",
 		"attribute that gives the user name of a person, for example uid (DUSTPAN_LDAP_USER_NAME_ATTRIBUTE)",
-		"(none: the user name that the person typed)",
+		"(none: no user name). The server never takes the name that the person typed as the user name of the directory.",
 	).WithFile("ldap.userNameAttribute"),
 	stringSetting(
 		"ldap-email-attribute", "DUSTPAN_LDAP_EMAIL_ATTRIBUTE", "",
@@ -841,6 +843,27 @@ var Settings = []*Setting{
 		"refuse the LDAP sign-in of a person who has no principal yet, instead of making one with no grant (DUSTPAN_LDAP_NO_AUTO_CREATE)",
 		"false",
 	).WithFile("ldap.noAutoCreate"),
+	stringSetting(
+		"stored-ldap-allowed-ranges", "DUSTPAN_STORED_LDAP_ALLOWED_RANGES", "",
+		"comma-separated CIDRs that a connection to a directory of an LDAP provider of the API may reach, in addition "+
+			"to public addresses (DUSTPAN_STORED_LDAP_ALLOWED_RANGES)",
+		"(none: a connection reaches public addresses only). An administrator who makes an LDAP provider through the "+
+			"API cannot change this list. The limits of a range are those of `--ldap-allowed-ranges`.",
+	).WithFile("storedLDAP.allowedRanges"),
+	stringSetting(
+		"stored-ldap-password-refs",
+		"DUSTPAN_STORED_LDAP_PASSWORD_REFS",
+		"",
+		"comma-separated bind passwords that an LDAP provider of the API may use, each as <directory URL>=<reference>, "+
+			"for example ldaps://ldap.example.org=env:DUSTPAN_LDAP_PASSWORD_CORP; a reference is "+
+			"env:DUSTPAN_LDAP_PASSWORD_<name> or file:<absolute path> (DUSTPAN_STORED_LDAP_PASSWORD_REFS)",
+		"(none: the server refuses each LDAP provider of the API). Each entry has the form "+
+			"`<directory URL>=<reference>`, and the password goes only to a directory with this scheme, host and port. "+
+			"The list holds references and no password. The "+
+			"server reads each variable at the start and clears it. It reads a file at each sign-in, so a new "+
+			"password in a file needs no restart. The start log does not show the list, because an operator can write a "+
+			"password there by mistake.",
+	).WithFile("storedLDAP.passwordRefs").WithSensitive(),
 	stringSetting(
 		"server", "DUSTPAN_SERVER", "",
 		"base URL of the server, for example https://dustpan.example (DUSTPAN_SERVER)",

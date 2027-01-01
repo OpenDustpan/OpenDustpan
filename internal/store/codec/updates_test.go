@@ -30,6 +30,7 @@ func TestToCheckpointRowBoundsMemory(t *testing.T) {
 	deployment := bigDeployment(resources)
 
 	cp := stack.Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt:       time.Now(),
 		Features:      []string{"verbatim"},
@@ -42,8 +43,8 @@ func TestToCheckpointRowBoundsMemory(t *testing.T) {
 		Digest:        sha256.Sum256(deployment),
 		Invalid:       false,
 		BlobKey:       mustBlobKey(t, "namespaces/ns-test/pulumi/stk-test/upd-test/3"),
-		BlobSize:      0,
-		BlobMD5:       [16]byte{},
+		BlobSize:      0, Size: 0,
+		BlobMD5: [16]byte{},
 
 		AttemptStartedAt: time.Time{}, Origin: identity.StateOrigin{Job: "", Commit: ""},
 	}
@@ -90,6 +91,7 @@ func TestToCheckpointRowRefusesNoKey(t *testing.T) {
 	t.Parallel()
 
 	cp := stack.Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt:       time.Now(),
 		Features:      nil,
@@ -102,8 +104,8 @@ func TestToCheckpointRowRefusesNoKey(t *testing.T) {
 		Digest:        sha256.Sum256([]byte(`{}`)),
 		Invalid:       false,
 		BlobKey:       "",
-		BlobSize:      0,
-		BlobMD5:       [16]byte{},
+		BlobSize:      0, Size: 0,
+		BlobMD5: [16]byte{},
 
 		AttemptStartedAt: time.Time{}, Origin: identity.StateOrigin{Job: "", Commit: ""},
 	}

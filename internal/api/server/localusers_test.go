@@ -95,6 +95,29 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 		t.Fatalf("fact of the local password = %+v, want the kind password", fact)
 	}
 
+	changeLocalPassword(t, f, cookie, firstAccess)
+
+	var reset struct {
+		ResetCode string `json:"resetCode"`
+	}
+
+	f.asFresh(t, "admin", apiCall{
+		method: http.MethodPost, path: "/api/dustpan/v1/local-users/reset",
+		body: `{"principal":"` + created.PrincipalID + `","reason":"lost the password"}`, want: http.StatusCreated,
+	}, &reset)
+
+	if len(reset.ResetCode) != 43 {
+		t.Fatalf("reset code of %d characters, want 43", len(reset.ResetCode))
+	}
+}
+
+// changeLocalPassword changes the password of the local user with cookie, and
+// checks that the session keeps its ID and its start and gets a new cookie.
+func changeLocalPassword(t *testing.T, f accessFixture, cookie, firstAccess *http.Cookie) {
+	t.Helper()
+
+	before := storedSession(t, f, cookie)
+
 	read := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/server/session", http.NoBody)
 	read.AddCookie(cookie)
 
@@ -128,20 +151,15 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 		t.Fatal("the change kept the old session cookie, want a new one")
 	}
 
+	// The change moves no deadline: the session keeps its ID and its start.
+	after := storedSession(t, f, renewed)
+	if after.ID != before.ID || !after.CreatedAt.Equal(before.CreatedAt) || !after.AuthTime.Equal(before.AuthTime) {
+		t.Fatalf("session after the change = %+v, want the ID, the start and the sign-in time of %+v", after, before)
+	}
+
+	wantRenewalEntry(t, f, before, audit.OutcomeSuccess)
+
 	checkRenewalHasNoFact(t, f.handler, renewed, wantAccessCookie(t, f.handler, "renewal", changeRec), firstAccess)
-
-	var reset struct {
-		ResetCode string `json:"resetCode"`
-	}
-
-	f.asFresh(t, "admin", apiCall{
-		method: http.MethodPost, path: "/api/dustpan/v1/local-users/reset",
-		body: `{"principal":"` + created.PrincipalID + `","reason":"lost the password"}`, want: http.StatusCreated,
-	}, &reset)
-
-	if len(reset.ResetCode) != 43 {
-		t.Fatalf("reset code of %d characters, want 43", len(reset.ResetCode))
-	}
 }
 
 // TestPasswordSignInRefusals sends hostile requests to the public routes:
@@ -329,6 +347,43 @@ func TestResetNeedsTheReachOfThePerson(t *testing.T) {
 	}
 }
 
+// TestResetNamesTheBreakGlassGrant proves that a site administrator who cannot
+// reset a holder of the break-glass of a gate in error reads which grant to
+// revoke first. The hint disappears if that revoke alone would not allow the reset.
+func TestResetNamesTheBreakGlassGrant(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	carol := createRouteLocalUser(t, f)
+	f.seed(t, "sam", access.RoleSiteAdministrator, identity.ServerObject())
+	grantInstallation(t, f, carol, access.RoleInstallationGateBreaker, "grt-carol")
+
+	reset := func() string {
+		rec := f.sessionPost(t, "sam", "/api/dustpan/v1/local-users/reset",
+			`{"principal":"`+carol+`","reason":"lost the password"}`)
+
+		got := errorCodeOf(t, rec.Body.String())
+		if rec.Code != http.StatusForbidden || got != "local-user.outside-reach" {
+			t.Fatalf("reset of a holder = %d %s, want 403 local-user.outside-reach", rec.Code, got)
+		}
+
+		return rec.Body.String()
+	}
+
+	const hint = `revoke the grant \"grt-carol\", which gives installation:break-gate-error on the installation first`
+
+	if body := reset(); !strings.Contains(body, hint) {
+		t.Errorf("the answer = %s, want the text %q", body, hint)
+	}
+
+	// The person now also holds an action that the revoke does not end.
+	grantInstallation(t, f, carol, access.RoleHousekeepingBlobSweep, "grt-carol-sweep")
+
+	if body := reset(); strings.Contains(body, "revoke the grant") {
+		t.Errorf("the answer = %s, want no hint: the revoke alone does not help", body)
+	}
+}
+
 // TestUnlockNeedsTheReachOfThePerson proves that an administrator who holds
 // the action of an unlock and of the read of the counts, but not every
 // action of the person, gets 403 with the code local-user.outside-reach on
@@ -437,7 +492,7 @@ func TestStalePasswordSessionGetsThePasswordRoute(t *testing.T) {
 
 	_, secret, err := f.sessions.Start(t.Context(), e, session.Start{
 		AuthTime: now.Add(-24 * time.Hour), PrincipalID: "prn-admin", Provider: localuser.ProviderID,
-		SourceIP: "192.0.2.1", UserAgent: "test", Generation: 0, Stored: false, Reason: "", Alert: nil,
+		SourceIP: "192.0.2.1", UserAgent: "test", Generation: 0, Stored: nil, Reason: "", Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start the session: %v", err)
@@ -581,6 +636,76 @@ func lastRefusalReason(entries []audit.Entry) (string, bool) {
 	}
 
 	return "", false
+}
+
+// wantRenewalEntry fails unless the audit log has one entry of a renewal of
+// sess, with the outcome.
+func wantRenewalEntry(t *testing.T, f accessFixture, sess session.Session, outcome audit.Outcome) {
+	t.Helper()
+
+	n := 0
+
+	entries := serverEntries(t, f.store)
+	for i := range entries {
+		if entries[i].Action == session.ActionRenew &&
+			entries[i].Object == session.FullRef(sess.PrincipalID, sess.ID) &&
+			entries[i].Outcome == outcome &&
+			(outcome == audit.OutcomeSuccess) == (entries[i].Reason == "") {
+			n++
+		}
+	}
+
+	if n != 1 {
+		t.Fatalf("entries of the renewal with the outcome %s = %d, want 1", outcome, n)
+	}
+}
+
+// storedSession returns the live session of the cookie.
+func storedSession(t *testing.T, f accessFixture, cookie *http.Cookie) session.Session {
+	t.Helper()
+
+	secret, err := session.ParseSecret(cookie.Value)
+	if err != nil {
+		t.Fatalf("secret of the session cookie: %v", err)
+	}
+
+	m, err := f.sessions.Authenticate(
+		t.Context(),
+		secret,
+		audit.Entry{
+			At:            time.Time{},
+			Namespace:     "",
+			Subject:       "",
+			IDPSubject:    "",
+			TokenID:       "",
+			Action:        "",
+			Object:        "",
+			Version:       "",
+			ValuePath:     "",
+			ValueCount:    nil,
+			Changes:       nil,
+			SourceIP:      "",
+			UserAgent:     "",
+			Channel:       "",
+			Kind:          "",
+			Outcome:       "",
+			RequestID:     "",
+			ObjectID:      "",
+			PrevHash:      "",
+			Hash:          "",
+			Sequence:      0,
+			FenceVersion:  0,
+			PrincipalKind: "",
+			JobID:         "",
+			Reason:        "",
+			Origin:        nil,
+		},
+	)
+	if err != nil {
+		t.Fatalf("authenticate the session cookie: %v", err)
+	}
+
+	return m.Session
 }
 
 // checkRenewalHasNoFact proves that the renewal after a password change sets

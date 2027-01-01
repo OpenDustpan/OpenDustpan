@@ -20,7 +20,7 @@ func TestCountAfterDestroy(t *testing.T) {
 	step := func(name string, role job.StepRole, changes bool) protocol.Step {
 		return protocol.Step{
 			Name: name, Role: string(role), Args: nil, Env: nil, Dir: "", Timeout: 0, AllowFailure: false,
-			ChangesResources: changes, CountResources: false, Outputs: nil,
+			ChangesResources: changes, CountResources: false, Outputs: nil, TakesValues: false,
 		}
 	}
 

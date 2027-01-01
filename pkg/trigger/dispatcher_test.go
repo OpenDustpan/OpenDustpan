@@ -131,14 +131,21 @@ func TestDispatcherRefusalIsAuditedAndFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		saverErr    error
-		wantAudit   int
-		wantDenied  bool
-		wantAuditIn bool
+		name       string
+		saverErr   error
+		wantAudit  int
+		wantDenied bool
+		wantReason string
 	}{
-		{"a saver that lost access, with a failing audit store", trigger.ErrSaverDenied, 1, true, true},
-		{"a port that fails writes no denial entry", errGrantDown, 0, false, false},
+		{
+			"a saver that lost access, with a failing audit store", trigger.ErrSaverDenied, 1, true,
+			"the last saver of the trigger no longer holds the actions of a start",
+		},
+		{
+			"a saver classified as a service principal", trigger.ErrSaverClassified, 1, true,
+			"a classification made the last saver of the trigger a service principal",
+		},
+		{"a port that fails writes no denial entry", errGrantDown, 0, false, ""},
 	}
 
 	for _, tt := range tests {
@@ -166,7 +173,10 @@ func TestDispatcherRefusalIsAuditedAndFailsClosed(t *testing.T) {
 			}
 
 			if r.audit.calls != tt.wantAudit || r.starter.started != 0 {
-				t.Errorf("audit calls %d, starts %d; want %d and 0", r.audit.calls, r.starter.started, tt.wantAudit)
+				t.Fatalf("audit calls %d, starts %d; want %d and 0", r.audit.calls, r.starter.started, tt.wantAudit)
+			}
+			if tt.wantReason != "" && r.audit.entries[0].Reason != tt.wantReason {
+				t.Errorf("want one audit entry with reason %q", tt.wantReason)
 			}
 		})
 	}

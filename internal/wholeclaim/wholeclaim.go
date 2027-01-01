@@ -19,6 +19,10 @@ import (
 // or a base next to the mark that the workspace has no state.
 var ErrBase = errors.New("a claim of the whole workspace names its base, or that there is no state yet")
 
+// ErrEncryptionUnknown reports a workspace whose store does not know whether the client
+// encrypted the current state, for example after a restore of a portable backup.
+var ErrEncryptionUnknown = errors.New("the server does not know whether the client encrypted the state")
+
 // Request asks for the claim of a whole workspace for the apply of one job.
 // Every value comes from a stored row, and never from a runner.
 type Request struct {
@@ -83,7 +87,10 @@ func (e *LockedError) Is(target error) bool { return target == workspace.ErrClai
 //   - a HeldError with the live claim of another holder, whatever addresses
 //     that claim names, because this claim takes turns with every claim,
 //   - a workspace.TouchedBaseError, when the current state version is not the base. A first
-//     state version that came after the plan is such a version.
+//     state version that came after the plan is such a version,
+//   - ErrEncryptionUnknown, when the store does not know whether the client encrypted
+//     the current state version. For a state that the client encrypted, the
+//     exclusive writer stores its exact bytes and serial.
 func Take(ctx context.Context, tx workspace.ClaimTx, req Request) (workspace.Claim, error) {
 	if req.JobID == "" || req.At.IsZero() {
 		return workspace.Claim{}, fmt.Errorf(
@@ -110,7 +117,7 @@ func Take(ctx context.Context, tx workspace.ClaimTx, req Request) (workspace.Cla
 		return workspace.Claim{}, err
 	}
 
-	current, err := tx.CurrentVersion(ctx)
+	current, encryption, err := tx.CurrentVersion(ctx)
 	if err != nil {
 		return workspace.Claim{}, fmt.Errorf("read the current state version: %w", err)
 	}
@@ -119,6 +126,13 @@ func Take(ctx context.Context, tx workspace.ClaimTx, req Request) (workspace.Cla
 	// plan recorded that there is no state, which the check above proves.
 	if current != req.Base {
 		return workspace.Claim{}, &workspace.TouchedBaseError{Version: current}
+	}
+
+	// For a client-encrypted state, the exclusive writer stores its exact
+	// bytes and serial. Only a missing record stops the claim until the server reads
+	// the stored state and records the answer.
+	if !encryption.Known() {
+		return workspace.Claim{}, ErrEncryptionUnknown
 	}
 
 	if held != nil {

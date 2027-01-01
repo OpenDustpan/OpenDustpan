@@ -51,6 +51,7 @@ func ServedRoutes(tb testing.TB) []RouteRef {
 	inventory := coverageInventoryRoutes(tb, namespaces)
 	auditRoutes := coverageAuditRoutes(tb, namespaces)
 	contextRoutes := coverageContextRoutes(tb, namespaces)
+	decisionRecordRoutes := coverageDecisionRecordRoutes(tb, namespaces)
 	profileRoutes := coverageProfileRoutes(tb)
 	issuerRoutes := coverageIssuerRoutes(tb)
 	webhookRoutes := coverageGitHostWebhookRoutes(tb)
@@ -74,6 +75,7 @@ func ServedRoutes(tb testing.TB) []RouteRef {
 		inventory,
 		auditRoutes,
 		contextRoutes,
+		decisionRecordRoutes,
 		profileRoutes,
 		issuerRoutes,
 		webhookRoutes,
@@ -249,6 +251,7 @@ func CoverageAllowlist() []AllowEntry {
 		signInProviderAllowEntries(),
 		approvalRuleAllowEntries(),
 		gateObjectAllowEntries(),
+		decisionRecordAllowEntries(),
 		pathSetAllowEntries(),
 		ownershipRuleAllowEntries(),
 		delegationAllowEntries(),
@@ -269,6 +272,7 @@ func CoverageAllowlist() []AllowEntry {
 		settingsAllowEntries(),
 		localUserAllowEntries(),
 		passkeyAllowEntries(),
+		factorAllowEntries(),
 		passkeySignInAllowEntries(),
 		savedViewAllowEntries(),
 		gitHostAllowEntries(),

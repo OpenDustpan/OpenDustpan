@@ -88,7 +88,7 @@ the same list.
 | `--ldap-bind-dn` | `DUSTPAN_LDAP_BIND_DN` | `ldap.bindDN` | (none) |
 | `--ldap-base-dn` | `DUSTPAN_LDAP_BASE_DN` | `ldap.baseDN` | (none) |
 | `--ldap-user-filter` | `DUSTPAN_LDAP_USER_FILTER` | `ldap.userFilter` | (none). The server escapes the user name before it puts it in place of `{user}`. |
-| `--ldap-user-name-attribute` | `DUSTPAN_LDAP_USER_NAME_ATTRIBUTE` | `ldap.userNameAttribute` | (none: the user name that the person typed) |
+| `--ldap-user-name-attribute` | `DUSTPAN_LDAP_USER_NAME_ATTRIBUTE` | `ldap.userNameAttribute` | (none: no user name). The server never takes the name that the person typed as the user name of the directory. |
 | `--ldap-email-attribute` | `DUSTPAN_LDAP_EMAIL_ATTRIBUTE` | `ldap.emailAttribute` | (none: no email) |
 | `--ldap-name-attribute` | `DUSTPAN_LDAP_NAME_ATTRIBUTE` | `ldap.nameAttribute` | (none: no name) |
 | `--ldap-subject` | `DUSTPAN_LDAP_SUBJECT` | `ldap.subject` | `entryUUID`. Use `objectGUID` for Active Directory. The server refuses each other attribute. The subject must not change when a person changes a name or an email. |
@@ -103,6 +103,8 @@ the same list.
 | `--ldap-group-member-of-attribute` | `DUSTPAN_LDAP_GROUP_MEMBER_OF_ATTRIBUTE` | `ldap.groupMemberOfAttribute` | (none) |
 | `--ldap-group-name-attribute` | `DUSTPAN_LDAP_GROUP_NAME_ATTRIBUTE` | `ldap.groupNameAttribute` | (none) |
 | `--ldap-no-auto-create` | `DUSTPAN_LDAP_NO_AUTO_CREATE` | `ldap.noAutoCreate` | false |
+| `--stored-ldap-allowed-ranges` | `DUSTPAN_STORED_LDAP_ALLOWED_RANGES` | `storedLDAP.allowedRanges` | (none: a connection reaches public addresses only). An administrator who makes an LDAP provider through the API cannot change this list. The limits of a range are those of `--ldap-allowed-ranges`. |
+| `--stored-ldap-password-refs` | `DUSTPAN_STORED_LDAP_PASSWORD_REFS` | `storedLDAP.passwordRefs` | (none: the server refuses each LDAP provider of the API). Each entry has the form `<directory URL>=<reference>`, and the password goes only to a directory with this scheme, host and port. The list holds references and no password. The server reads each variable at the start and clears it. It reads a file at each sign-in, so a new password in a file needs no restart. The start log does not show the list, because an operator can write a password there by mistake. |
 
 With journaling on, the server refuses to complete an update with
 `succeeded` while the server has not stored a journal batch of the update. The

@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/remoterun"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -47,7 +48,13 @@ func RunBackup(t *testing.T, newStore func(t *testing.T) BackupStore) {
 	backedUp := w.acme
 	files, sum, descs := storetest.PortableFiles(t, s)
 
-	_, err = s.StagePortable(t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s))
+	_, err = s.StagePortable(
+		t.Context(),
+		storetest.PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		storetest.StageAs(t, s),
+	)
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}

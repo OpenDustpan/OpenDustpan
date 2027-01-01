@@ -935,6 +935,7 @@ func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol
 			GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper:      sp.pool.GitCredentials.Helper,
 			Profile:        "",
+			Profiles:       nil,
 		},
 	}
 }
@@ -976,6 +977,10 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		return none, fmt.Errorf("%w: job %s has no phase %d", runner.ErrInvalid, j.ID, sp.claim.Phase)
 	}
 
+	// Defense in depth: check the stored declaration independently of job start and the launcher.
+	if err := j.Spec.CheckDisplay(); err != nil {
+		return none, fmt.Errorf("assignment: %w", err)
+	}
 	kind := j.Phases[sp.claim.Phase].Kind
 	// Defense in depth: a restored operation and job may disagree. Never
 	// give a launcher inputs outside the version it claimed.
@@ -1007,9 +1012,11 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			TimeLimit: protocol.FromStd(phaseTimeLimit(&j, sp.claim.Phase)),
-			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
+			GitHelper: sp.pool.GitCredentials.Helper, Profile: "", Profiles: assignmentProfiles(j.Spec.Profiles),
 		},
 	}
+
+	markValueSteps(&resp.Assignment)
 
 	if err := h.checkAssignment(r, &j, &sp, sess, &resp.Assignment); err != nil {
 		return none, err
@@ -1079,14 +1086,20 @@ func stepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current i
 		outputs := make([]protocol.Output, 0, len(s.Outputs))
 		for _, o := range s.Outputs {
 			outputs = append(outputs, protocol.Output{
-				Kind: string(o.Kind), Path: o.Path, Args: o.Args, Needed: outputNeeded(o.Kind, phases, current),
+				Kind: string(
+					o.Kind,
+				),
+				Path:           o.Path(),
+				Args:           o.Args(),
+				StandardOutput: o.FromStep(),
+				Needed:         outputNeeded(o.Kind, phases, current),
 			})
 		}
 
 		out = append(out, protocol.Step{
 			Name: s.Name, Role: string(s.Role), Args: s.Args, Env: s.Env, Dir: s.Dir,
 			Timeout: protocol.FromStd(s.Timeout), AllowFailure: s.AllowFailure, ChangesResources: s.ChangesResources,
-			CountResources: false, Outputs: outputs,
+			CountResources: false, Outputs: outputs, TakesValues: false,
 		})
 	}
 

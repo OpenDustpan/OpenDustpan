@@ -38,8 +38,17 @@ func newRegistryHarness(t *testing.T, s *sqlite.Store) registrytest.Harness {
 
 			return allAuditEntries(t, s, name)
 		},
-		ID: nil, Operations: nil, ExpireHolds: nil, ExpireClaims: nil, DamageReleases: nil, Maintenance: nil,
-		HoldRows: nil, KeepStoredFiles: nil, RefuseEntries: nil, WhileLocked: nil,
+		ID:              nil,
+		Operations:      nil,
+		ExpireHolds:     nil,
+		ExpireClaims:    nil,
+		DamageReleases:  nil,
+		DamageCursor:    nil,
+		Maintenance:     nil,
+		HoldRows:        nil,
+		KeepStoredFiles: nil,
+		RefuseEntries:   nil,
+		WhileLocked:     nil,
 	}
 }
 
@@ -127,6 +136,10 @@ func registryHoldHarness(t *testing.T, s *sqlite.Store, h registrytest.Harness) 
 	h.DamageReleases = func(t *testing.T) {
 		t.Helper()
 		run(t, `UPDATE registry_releases SET archives_json = '{' || archives_json`)
+	}
+	h.DamageCursor = func(t *testing.T) {
+		t.Helper()
+		run(t, `UPDATE registry_sweep_cursor SET after_key = 'no key'`)
 	}
 	h.Maintenance = func(t *testing.T) {
 		t.Helper()

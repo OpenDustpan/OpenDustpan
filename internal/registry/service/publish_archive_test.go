@@ -115,11 +115,10 @@ var errDeleteDown = errors.New("the blob store refuses deletes")
 
 func (noDeleteBlobs) Delete(context.Context, blob.Key) error { return errDeleteDown }
 
-// TestPublish_staleStagedFilesSwept checks that no staged bytes stay after a
-// refused publish whose staged delete failed, and after a publish that stopped
-// before it moved its staged files. The service that starts after them sweeps
-// the staging directory at its next stage, after the grace period.
-func TestPublish_staleStagedFilesSwept(t *testing.T) {
+// TestPublish_staleStagedFilesStay checks that a refused publish whose staged
+// delete failed, and a publish that stopped before it moved its staged files,
+// leave their files to the registry sweep, and that no release names them.
+func TestPublish_staleStagedFilesStay(t *testing.T) {
 	t.Parallel()
 
 	e := newEnv(t, false)
@@ -151,24 +150,19 @@ func TestPublish_staleStagedFilesSwept(t *testing.T) {
 		t.Fatalf("staged files before the restart = %v, want 6", got)
 	}
 
-	// The service after the restart sweeps the staged files older than the
-	// grace period. The age of a staged file is its modification time, which
-	// is the real time, so the later clock is a fixed time far after any run.
-	later := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).Add(service.StagingGrace)
-
-	restarted, err := service.New(config(e.store, e.blobs, ns, later))
+	// A restarted service leaves the files for the registry sweep: an upload
+	// deletes no other file.
+	restarted, err := service.New(config(e.store, e.blobs, ns, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)))
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
 
-	fresh, err := restarted.Stage(t.Context(), e.caller, acme, strings.NewReader("new"))
-	if err != nil {
+	if _, err = restarted.Stage(t.Context(), e.caller, acme, strings.NewReader("new")); err != nil {
 		t.Fatalf("Stage: %v", err)
 	}
 
-	got := e.listing(t, e.ids[acme], "staging")
-	if len(got) != 1 || !strings.HasSuffix(got[0], fresh.Token) {
-		t.Fatalf("staged files after the restart = %v, want only %s", got, fresh.Token)
+	if got := e.listing(t, e.ids[acme], "staging"); len(got) != 7 {
+		t.Fatalf("staged files after the restart = %v, want 7", got)
 	}
 
 	requireNoRelease(t, e)

@@ -298,7 +298,13 @@ func TestDurableRowsRoundTripThroughAPortableBackup(t *testing.T) {
 	files, sum, descs := storetest.PortableFiles(t, s)
 	checkBackupHoldsNoDurable(t, sum, descs, files)
 
-	staged, stageErr := s.StagePortable(ctx, storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s))
+	staged, stageErr := s.StagePortable(
+		ctx,
+		storetest.PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		storetest.StageAs(t, s),
+	)
 	if stageErr != nil {
 		t.Fatalf("stage the portable backup: %v", stageErr)
 	}

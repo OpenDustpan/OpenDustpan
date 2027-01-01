@@ -30,15 +30,27 @@ type openFixture struct {
 // openNow is the fixed clock of the services of the open tests.
 func openNow() time.Time { return time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC) }
 
-func newOpenFixture(t *testing.T) openFixture {
+// newEvaluator returns the real expression engine.
+func newEvaluator(t *testing.T) *expr.Evaluator {
 	t.Helper()
 
-	return newOpenFixtureWithLimit(t, time.Minute)
+	eval, err := expr.NewWithTimeout(expr.NewLimiter(), time.Minute)
+	if err != nil {
+		t.Fatalf("expr evaluator: %v", err)
+	}
+
+	return eval
+}
+
+func newOpenFixture(t *testing.T, opts ...profile.Option) openFixture {
+	t.Helper()
+
+	return newOpenFixtureWithLimit(t, time.Minute, opts...)
 }
 
 // newOpenFixtureWithLimit returns the fixture with the time limit d for each
 // expression.
-func newOpenFixtureWithLimit(t *testing.T, d time.Duration) openFixture {
+func newOpenFixtureWithLimit(t *testing.T, d time.Duration, opts ...profile.Option) openFixture {
 	t.Helper()
 
 	m := newMem()
@@ -72,7 +84,7 @@ func newOpenFixtureWithLimit(t *testing.T, d time.Duration) openFixture {
 		Now:       openNow,
 		Retention: 0,
 		Logger:    nil,
-	})
+	}, opts...)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -534,6 +546,29 @@ func TestOpenExpressionTimeLimit(t *testing.T) {
 	}
 
 	wantNoSession(t, fx)
+}
+
+// TestOpenExpressionWorkLimit opens a profile with an expression that needs more
+// work than one run allows. The time limit is a minute, so it does not end the
+// run. The answer is a limit that names the expression, and no unknown name.
+func TestOpenExpressionWorkLimit(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixtureWithLimit(t, time.Minute)
+	list := "[" + strings.Repeat("7, ", 2999) + "8]"
+
+	createOpenProfile(t, fx, "root", "schemaVersion: 1\nvalues:\n  a: "+list+"\n  b: "+list+
+		"\n  word: s3cr3t\n  same: ${count(values.a, values.a == values.b)}\n")
+
+	_, err := openRoot(t, fx)
+	if !errors.Is(err, profile.ErrLimit) || errors.Is(err, profile.ErrReference) {
+		t.Fatalf("open error = %v, want only ErrLimit", err)
+	}
+
+	if text := err.Error(); !strings.Contains(text, `path "same" of profile "root"`) ||
+		strings.Contains(text, "s3cr3t") {
+		t.Errorf("open error = %q, want the path, the profile and no value", text)
+	}
 }
 
 func TestOpenExpressionsFailure(t *testing.T) {

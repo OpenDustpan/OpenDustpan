@@ -3,6 +3,7 @@ package session
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -56,6 +57,7 @@ type SecretSealer interface {
 // default (see OAuthSettings.WithDefaultClaims). For ModeCAS, the CAS
 // fields hold the settings, and ClientID, ClientSecret and Scopes are empty.
 // For ModeHeader, the Header fields hold them, in the same way.
+// In ModeLDAP only Directory, DisplayName and the two switches are set.
 type ProviderInput struct {
 	ID           string
 	Mode         ProviderMode
@@ -82,11 +84,13 @@ type ProviderInput struct {
 	HeaderTrustedProxies []netip.Prefix
 	AutoCreate           bool
 	Enabled              bool
+	Directory            json.RawMessage
 }
 
 // ProviderChange is a change of a sign-in provider. A nil field keeps its
 // value. Version is the version that the change read. Mode cannot change:
-// a Mode that differs from the stored one is refused.
+// a Mode that differs from the stored one is refused. Directory changes a
+// provider in ModeLDAP only; nil changes no setting of the directory.
 type ProviderChange struct {
 	Mode                 *ProviderMode
 	Issuer               *string
@@ -108,6 +112,7 @@ type ProviderChange struct {
 	AutoCreate           *bool
 	Enabled              *bool
 	Version              int64
+	Directory            json.RawMessage
 }
 
 // OAuthChange is a change of the OAuth settings of a provider in
@@ -155,7 +160,8 @@ func (c OAuthChange) apply(s OAuthSettings) OAuthSettings {
 // lists the private-network ranges that the key URL of a trusted header can be
 // in, in addition; they never apply to a CAS server. PublicURL is the public
 // URL of the server. A CAS provider needs one with https, so an empty PublicURL
-// refuses each of them.
+// refuses each of them. Directory checks providers in ModeLDAP. A nil check
+// refuses this mode.
 type ProviderAdminConfig struct {
 	Store   ProviderConfigStore
 	Secrets SecretSealer
@@ -169,6 +175,12 @@ type ProviderAdminConfig struct {
 	CASAllowed    []netip.Prefix
 	HeaderAllowed []netip.Prefix
 	Egress        egress.Rules
+	// Directory checks a provider in ModeLDAP against the rules of the
+	// installation: the syntax of each DN, filter and attribute, the addresses
+	// that the operator allows and the list of the password references. It
+	// returns ErrDirectoryInUse for a URL in use or an error that matches
+	// ErrInvalidProvider for another refusal.
+	Directory func(ctx context.Context, p ProviderConfig) error
 }
 
 // ProviderAdmin manages the sign-in providers that the API keeps. The store
@@ -190,6 +202,8 @@ type ProviderAdmin struct {
 	// allowed ranges of the CAS servers are not in it.
 	egress    egress.Rules
 	publicURL string
+	// directory is the check of the providers in ModeLDAP, or nil.
+	directory func(ctx context.Context, p ProviderConfig) error
 }
 
 // NewProviderAdmin returns a ProviderAdmin. Store, Secrets and Logger
@@ -220,6 +234,7 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 		store: cfg.Store, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
 		guard: cfg.Guard, logger: cfg.Logger, casEgress: casEgress, egress: headerEgress,
 		publicURL: cfg.PublicURL,
+		directory: cfg.Directory,
 	}, nil
 }
 
@@ -277,19 +292,22 @@ func (a *ProviderAdmin) Create(
 		return ProviderConfig{}, err
 	}
 
+	directory, err := normalizedDirectory(in.Directory)
+	if err != nil {
+		return ProviderConfig{}, err
+	}
+
 	at := a.now().UTC()
+	in.Directory = directory
 	p := initialProviderConfig(&in, mode, at)
 	if err := a.validate(p); err != nil {
 		return ProviderConfig{}, err
 	}
 
-	if mode.hasClient() {
-		sealed, err := a.secrets.Seal(ctx, SecretScope(p.ID), []byte(in.ClientSecret))
-		if err != nil {
-			return ProviderConfig{}, fmt.Errorf("seal the client secret of sign-in provider %s: %w", p.ID, err)
+	if mode.hasClient() || mode == ModeLDAP {
+		if err := a.prepare(ctx, &p, in.ClientSecret); err != nil {
+			return ProviderConfig{}, err
 		}
-
-		p.SealedSecret = sealed
 	}
 
 	changes := createdChanges(p)
@@ -329,10 +347,15 @@ func initialProviderConfig(in *ProviderInput, mode ProviderMode, at time.Time) P
 		Version:              1,
 		AutoCreate:           in.AutoCreate,
 		Enabled:              in.Enabled,
+		Directory:            in.Directory,
 	}
 
 	if p.Mode == ModeOAuth {
 		p.OAuth = p.OAuth.WithDefaultClaims()
+	}
+
+	if p.Mode == ModeLDAP {
+		p.SealedSecret = []byte{}
 	}
 
 	if p.Mode == ModeHeader {
@@ -361,10 +384,65 @@ func checkClientSecret(mode ProviderMode, clientSecret string) error {
 	}
 }
 
+// CheckDirectoryURL asks the check of the installation for the stored provider id
+// with another directory URL, before a rebind. It checks nothing for an ID with
+// no stored provider in ModeLDAP: the start checks a provider of the
+// configuration. A URL in use returns ErrDirectoryInUse. A stored password
+// reference for another directory returns ErrDirectoryPassword alone.
+// Other URL refusals match ErrInvalidProvider.
+func (a *ProviderAdmin) CheckDirectoryURL(ctx context.Context, id, url string) error {
+	if !ValidProviderID(id) || a.Static(id) {
+		return nil
+	}
+
+	p, err := a.Get(ctx, id)
+	if errors.Is(err, ErrProviderNotFound) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if p.Mode != ModeLDAP {
+		return nil
+	}
+
+	if p.Directory, err = directoryAt(p.Directory, url); err != nil {
+		return err
+	}
+
+	invalid := p.Validate()
+	if invalid != nil {
+		return invalid
+	}
+
+	err = a.checkDirectory(ctx, p)
+	if errors.Is(err, ErrDirectoryPassword) {
+		return directoryPasswordError{id: id}
+	}
+
+	return err
+}
+
+// directoryPasswordError is the refusal of a rebind to a directory that the
+// operator did not list with the password reference of the provider.
+type directoryPasswordError struct{ id string }
+
+func (e directoryPasswordError) Error() string {
+	return fmt.Sprintf("%s: sign-in provider %q keeps its directory, so ask the operator to add the entry "+
+		"<new directory URL>=<reference> to --stored-ldap-password-refs and to restart the server", ErrDirectoryPassword, e.id)
+}
+
+// Unwrap returns ErrDirectoryPassword.
+func (directoryPasswordError) Unwrap() error { return ErrDirectoryPassword }
+
 // Update applies c to the provider id. It returns ErrProviderStatic,
 // ErrProviderNotFound, ErrProviderChanged when the provider has another
 // version than c.Version, ErrIssuerChanged for an issuer that the ID did
-// not have, and ErrInvalidProvider. The store runs reach for a change that needs it
+// not have, and ErrInvalidProvider. A change to a directory can also return
+// ErrDirectoryURLFixed, ErrDirectorySubjectFixed, ErrDirectoryInUse or
+// ErrDirectoryPassword. The store runs reach for a change that needs it
 // (see ProviderConfig.NeedsReach) and returns its error.
 // The second result is true when the change
 // disabled the provider for a temporary administrator, and no site
@@ -391,7 +469,12 @@ func (a *ProviderAdmin) Update(
 	}
 
 	at := a.now().UTC()
-	p := applyChange(old, c)
+
+	p, err := applyChange(old, c)
+	if err != nil {
+		return ProviderConfig{}, false, err
+	}
+
 	p.UpdatedAt, p.Version = maxTime(at, old.UpdatedAt), old.Version+1
 
 	// A change that only disables the provider sets no field, so it checks
@@ -407,6 +490,13 @@ func (a *ProviderAdmin) Update(
 	// it writes no row, no audit entry and no new version.
 	if disable && !old.Enabled {
 		return old, false, nil
+	}
+
+	// A disable must also work for a directory that the installation refuses now.
+	if !disable {
+		if err := a.checkDirectory(ctx, p); err != nil {
+			return ProviderConfig{}, false, err
+		}
 	}
 
 	return a.write(ctx, e, &writeInput{old: old, p: p, c: c, at: at, disable: disable, reach: reach})
@@ -443,7 +533,26 @@ func checkChange(old ProviderConfig, c ProviderChange) error {
 			"so make a new provider with a new ID", ErrInvalidProvider, old.ID, old.Mode)
 	}
 
-	return nil
+	return checkDirectoryChange(old, c)
+}
+
+// checkDirectoryChange refuses a change of a setting that the mode of old does
+// not have, and a change of the URL or of the subject attribute of a directory.
+func checkDirectoryChange(old ProviderConfig, c ProviderChange) error {
+	switch {
+	case old.Mode != ModeLDAP && c.Directory != nil:
+		return fmt.Errorf(
+			"%w: only a provider in the mode %q has the settings of a directory",
+			ErrInvalidProvider,
+			ModeLDAP,
+		)
+	case old.Mode == ModeLDAP && c.ClientSecret != nil:
+		return fmt.Errorf("%w: a provider in the mode %q has no client secret", ErrInvalidProvider, ModeLDAP)
+	case c.Directory == nil:
+		return nil
+	default:
+		return checkFixedDirectory(old.ID, old.Directory, c.Directory)
+	}
 }
 
 // Delete deletes the provider id. It returns ErrProviderStatic,
@@ -522,6 +631,70 @@ func (a *ProviderAdmin) checkMerged(old, p ProviderConfig, c ProviderChange) (bo
 	}
 
 	return false, a.validate(p)
+}
+
+// prepare seals clientSecret into the new provider p. A provider in ModeLDAP has
+// no client secret: prepare checks its settings and that no other stored provider
+// has its directory.
+func (a *ProviderAdmin) prepare(ctx context.Context, p *ProviderConfig, clientSecret string) error {
+	if p.Mode == ModeLDAP {
+		if clientSecret != "" {
+			return fmt.Errorf("%w: a provider in the mode %q has no client secret", ErrInvalidProvider, ModeLDAP)
+		}
+
+		if err := a.checkDirectory(ctx, *p); err != nil {
+			return err
+		}
+
+		return a.checkDirectoryFree(ctx, p)
+	}
+
+	sealed, err := a.secrets.Seal(ctx, SecretScope(p.ID), []byte(clientSecret))
+	if err != nil {
+		return fmt.Errorf("seal the client secret of sign-in provider %s: %w", p.ID, err)
+	}
+
+	p.SealedSecret = sealed
+
+	return nil
+}
+
+// checkDirectory asks the check of the installation for a provider in ModeLDAP.
+// It refuses the mode when the server has no check.
+func (a *ProviderAdmin) checkDirectory(ctx context.Context, p ProviderConfig) error {
+	if p.Mode != ModeLDAP {
+		return nil
+	}
+
+	if a.directory == nil {
+		return fmt.Errorf("%w: this server has no sign-in method for the mode %q", ErrInvalidProvider, ModeLDAP)
+	}
+
+	if err := a.directory(ctx, p); err != nil {
+		return fmt.Errorf("check the directory of sign-in provider %s: %w", p.ID, err)
+	}
+
+	return nil
+}
+
+// checkDirectoryFree refuses the new provider p when another stored provider has
+// its directory URL, before the ID gets a record. The unique index of the store
+// refuses the second of two creates that run at the same time.
+func (a *ProviderAdmin) checkDirectoryFree(ctx context.Context, p *ProviderConfig) error {
+	list, err := a.List(ctx)
+	if err != nil {
+		return err
+	}
+
+	url := p.Binding().DirectoryURL
+
+	for i := range list {
+		if list[i].Mode == ModeLDAP && list[i].Binding().DirectoryURL == url && list[i].ID != p.ID {
+			return DirectoryInUse(p.ID, list[i].ID)
+		}
+	}
+
+	return nil
 }
 
 // writeInput is a change that passed its checks: p is old with c applied, at
@@ -661,7 +834,12 @@ func (e inUseError) Error() string {
 func (inUseError) Unwrap() error { return ErrProviderInUse }
 
 // applyChange returns old with the fields of c that are set.
-func applyChange(old ProviderConfig, c ProviderChange) ProviderConfig {
+func applyChange(old ProviderConfig, c ProviderChange) (ProviderConfig, error) {
+	directory, err := changedDirectory(old.Directory, c.Directory)
+	if err != nil {
+		return ProviderConfig{}, err
+	}
+
 	p := old
 	p.Scopes = slices.Clone(old.Scopes)
 
@@ -691,6 +869,7 @@ func applyChange(old ProviderConfig, c ProviderChange) ProviderConfig {
 	}
 
 	p.OAuth = c.OAuth.apply(old.OAuth)
+	p.Directory = directory
 
 	if c.CASServerURL != nil {
 		p.CASServerURL = *c.CASServerURL
@@ -700,7 +879,7 @@ func applyChange(old ProviderConfig, c ProviderChange) ProviderConfig {
 		p.CASSubjectAttribute = *c.CASSubjectAttribute
 	}
 
-	return c.applyHeader(p)
+	return c.applyHeader(p), nil
 }
 
 // without returns a copy of names with no name, or nil when none is left.
@@ -790,7 +969,7 @@ func createdChanges(p ProviderConfig) []audit.Change {
 	out := make([]audit.Change, 0, len(fields)+1)
 
 	for _, f := range fields {
-		if f.optional && f.value(p) == "" {
+		if (f.optional || p.Mode == ModeLDAP) && f.value(p) == "" {
 			continue
 		}
 
@@ -837,7 +1016,7 @@ type providerField struct {
 
 // providerFields returns the recorded fields of a provider.
 func providerFields() []providerField {
-	return []providerField{
+	return append([]providerField{
 		{key: "mode", value: func(p ProviderConfig) string { return string(p.Mode) }, optional: false},
 		{key: "issuer", value: func(p ProviderConfig) string { return p.Issuer }, optional: true},
 		{key: "displayName", value: func(p ProviderConfig) string { return p.DisplayName }, optional: false},
@@ -877,7 +1056,7 @@ func providerFields() []providerField {
 		{key: "header.signerArn", value: func(p ProviderConfig) string { return p.HeaderSignerARN }, optional: true},
 		{key: "header.clientID", value: func(p ProviderConfig) string { return p.HeaderClientID }, optional: true},
 		{key: "header.trustedProxies", value: headerProxiesText, optional: true},
-	}
+	}, directoryFields()...)
 }
 
 // headerProxiesText returns the proxy list of p as the audit entry shows it.

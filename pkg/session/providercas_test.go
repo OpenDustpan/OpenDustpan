@@ -174,7 +174,7 @@ func TestProviderAdminDisablesARefusedCASServer(t *testing.T) {
 // casBindingProvider returns the CAS provider campus of the session layer.
 func casBindingProvider(serverURL, attribute string) session.Provider {
 	return session.Provider{
-		ID: "campus", Issuer: "", UserinfoURL: "", DirectoryURL: "", CASServerURL: serverURL,
+		ID: "campus", Issuer: "", UserinfoURL: "", DirectoryURL: "", DirectorySubject: "", CASServerURL: serverURL,
 		CASSubjectAttribute: attribute, HeaderIssuer: "", HeaderKeySource: "",
 	}
 }

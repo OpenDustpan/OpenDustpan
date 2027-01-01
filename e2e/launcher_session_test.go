@@ -304,7 +304,8 @@ func (r *launched) endsTheSteps(ctx context.Context, t *testing.T, steps []proto
 
 	now := time.Now().UTC()
 
-	for _, step := range steps {
+	for i := range steps {
+		step := &steps[i]
 		wantNoContent(t, "begin the step "+step.Name, func() (int, []byte) {
 			return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepBegin, step.Name, 0), nil)
 		})
@@ -325,7 +326,8 @@ func (r *launched) storesThePlan(ctx context.Context, t *testing.T) {
 
 	var parts []protocol.PlanPart
 
-	for _, step := range r.launcher.Assignment.Steps {
+	for i := range r.launcher.Assignment.Steps {
+		step := &r.launcher.Assignment.Steps[i]
 		for _, out := range step.Outputs {
 			content := []byte("the plan of " + r.job)
 			parts = append(parts, planPartOf(out.Kind, content))

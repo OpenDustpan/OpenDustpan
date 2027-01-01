@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/session/sessiontest"
 )
 
 // asked is the answer of a gate that asks for a second factor.
@@ -193,9 +194,22 @@ func TestNewNeedsStatesForTheGate(t *testing.T) {
 	w := newWorld()
 
 	_, err := signinsvc.New(signinsvc.Config{
-		Bindings:   w,
-		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil, Removals: nil,
-		States: nil, SecondFactor: w.gate(), NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
+		Bindings:       w,
+		Principals:     w,
+		Accounts:       w,
+		Disabler:       w,
+		Generations:    w,
+		Sessions:       w,
+		Audit:          w,
+		TempAdmins:     w,
+		Groups:         nil,
+		Removals:       nil,
+		States:         nil,
+		SecondFactor:   w.gate(),
+		NextToSSO:      nil,
+		Locks:          nil,
+		NameKeys:       nil,
+		Logger:         slog.New(w.logs),
 		OnAuditFailure: nil,
 	})
 	if !errors.Is(err, signinsvc.ErrMissingDependency) {
@@ -248,4 +262,25 @@ func TestDirectoryBindingBeforeSecondFactor(t *testing.T) {
 
 	checkReachedNoPerson(t, h.w)
 	checkRefusedEntry(t, h.w, signinsvc.ReasonProviderBinding, ldapID, session.MethodLDAP)
+}
+
+func TestStoredDirectoryReachesSecondFactor(t *testing.T) {
+	t.Parallel()
+
+	h := newPasswordHarness(t, nil)
+	h.w.second = asked()
+	p := ldapProvider()
+	p.Stored = sessiontest.NewDirectoryConfig(ldapID, "ldaps://dir.example.org").Used()
+	res, err := h.svc.CompletePassword(t.Context(), &signinsvc.PasswordRequest{
+		Entry: callerEntry(), Provider: p, Method: h.dir, UserName: "alice",
+		Password: session.NewPassword("right"), SubjectFailureLimit: h.subjectLimit,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantPending(t, h.w, &res)
+	if len(h.w.firsts) != 1 || h.w.firsts[0].Stored != p.Stored {
+		t.Fatal("the second factor did not get the stored provider of the password")
+	}
 }

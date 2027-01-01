@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -249,6 +250,37 @@ func (g allowlistRequestGate) readInstallation(ctx context.Context) (allowRead, 
 	}
 
 	return out, nil
+}
+
+// errAddressRefused is the refusal of the address of a request after its body.
+var errAddressRefused = fmt.Errorf("%w: %w", ipallow.ErrAddressNotAllowed, identity.ErrDenied)
+
+// lateCheck returns the check of the installation list for the end of the body of r:
+// an administrator can change the list while the body arrives.
+func (g allowlistRequestGate) lateCheck(ctx context.Context, r *http.Request, addr netip.Addr) recheck.Check {
+	return recheck.Check{
+		Repeat: func() error {
+			checker := g.checker(ctx, r)
+			if checker != nil {
+				// The watch has the one entry written.
+				checker.record = nil
+			}
+
+			switch decision := checker.check(ctx, addr); {
+			case decision.Unavailable:
+				return fmt.Errorf("read the IP allowlist again: %w", namespace.ErrUnavailable)
+			case decision.Denied:
+				return errAddressRefused
+			default:
+				return nil
+			}
+		},
+		Denied: func(error) {
+			allowlistAudit{store: g.audit, limiter: g.limiter, now: g.now, logger: g.logger}.record(ctx, r,
+				allowDenial{TokenID: "", Scope: allowScopeInstallation, Address: addr})
+		},
+		Caller: anonymousCaller(), Action: allowlistDenyAction, Object: audit.ServerScope.String(), Reason: "",
+	}
 }
 
 // failedReadChecker returns the checker for a failed read of an allowlist
@@ -537,6 +569,8 @@ type requestCaller struct {
 	authn        identity.Authenticator
 	allow        allowlistRequestGate
 	jobRoutes    jobRouteGate
+	// late writes the entry of a refusal after the body of a request.
+	late lateRefusalAudit
 }
 
 // admission is the result of admit: the caller of the request, or a refusal
@@ -607,6 +641,8 @@ func (c requestCaller) admit(
 		}
 
 		tokenCheck = checker
+
+		recheck.Add(ctx, c.allow.lateCheck(ctx, r, addr))
 	}
 
 	// The authenticator checks the list of the same row as the digest.

@@ -22,8 +22,8 @@ func TestRestoreAnswerNamesTheUnprovenKey(t *testing.T) {
 	report := backup.DevStripReport{
 		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
 		PreBackupFound: nil, NotHeld: nil, UnprovenKey: nil, ErrorCode: "",
-		Jobs: nil, LeftOutJobs: nil, HeldUnits: nil, MoreHeldUnits: false,
-		Runners: nil,
+		HeldUnits: nil, MoreHeldUnits: false,
+		Jobs: nil, LeftOutJobs: nil, Runners: nil, Shreds: nil, IssuerKeys: nil, Notifications: nil, Retractions: nil,
 	}
 	record.DevReport = &report
 

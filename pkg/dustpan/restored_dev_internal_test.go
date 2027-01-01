@@ -93,6 +93,7 @@ func devPeopleRows(t *testing.T) (map[string][]map[string]any, []restoredDev) {
 
 		sum := sha256.Sum256([]byte(person.token))
 		tok := storetest.DevTokenRow(fmt.Sprintf("tok-dev%d", i), id)
+		tok["kind"] = string(accesstoken.KindPersonal)
 		tok["digest"] = hex.EncodeToString(sum[:])
 		tok["created_at_ms"] = nowMs
 
@@ -135,7 +136,7 @@ func restoreIntoProductionDatabase(t *testing.T, rows map[string][]map[string]an
 		BackupKind: installation.KindDev, AllowDev: false,
 		RestoreAt: time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC),
 	}
-	if _, err := dst.StagePortable(ctx, storetest.PortableOpener(files), sum, descs, opts); err != nil {
+	if _, err := dst.StagePortable(ctx, storetest.PortableOpener(files), backup.WantOf(sum), descs, opts); err != nil {
 		t.Fatalf("stage the backup: %v", err)
 	}
 

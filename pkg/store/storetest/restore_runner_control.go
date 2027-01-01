@@ -49,7 +49,7 @@ func testRestoreKeepsRunnerControlRows(t *testing.T, newStore RestoreFactory) {
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}
 
@@ -104,7 +104,7 @@ func testRestoreDropsRunnerCredentials(t *testing.T, newStore RestoreFactory) {
 	seeded := joinBackupRunner(t, ports, acme, "linux-1")
 	credentials := issueRunnerCredentials(t, ps.dst, ports, seeded.pool, seeded.runner)
 
-	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}
 
@@ -217,8 +217,16 @@ func issueRunnerCredentials(
 		UsedAt: time.Time{},
 	}
 
-	if _, issueErr := ports.Sessions.IssueHandoffToken(ctx, token, claimed.Claim); issueErr != nil {
-		t.Fatalf("issue the handoff token of the runner credentials: %v", issueErr)
+	ns, err := s.GetNamespace(ctx, pool.Namespace)
+	if err != nil {
+		t.Fatalf("read the namespace of the runner credentials: %v", err)
+	}
+
+	// The claim has no earlier token, so the store asks for no entry.
+	noReplacement := func(runner.HandoffReplacement) []audit.Entry { return nil }
+	err = ports.Sessions.IssueHandoffToken(ctx, token, claimed.Claim, ns.Fence(), noReplacement)
+	if err != nil {
+		t.Fatalf("issue the handoff token of the runner credentials: %v", err)
 	}
 
 	session, err := ports.Sessions.OpenSession(

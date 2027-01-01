@@ -86,7 +86,7 @@ func mutateKeepProviders(t *testing.T, ports keepProviderPorts) {
 		ClientID:     "dustpan",
 		SealedSecret: []byte("gamma sealed secret"),
 		Scopes:       nil,
-		OAuth: session.OAuthSettings{
+		Directory:    nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},

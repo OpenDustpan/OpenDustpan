@@ -91,6 +91,11 @@ func TestCancelingJobCannotCancelUpdate(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(body, "running") {
 		t.Fatalf("after refusal = %d %s, want running", status, body)
 	}
+
+	status, body = e.send(t, adminToken, stackReq(http.MethodPost, own+"/cancel", ""))
+	if status != http.StatusOK {
+		t.Fatalf("cancel by a person = %d %s, want 200", status, body)
+	}
 }
 
 // TestJobImportMeetsTheRunningUpdateOfAPerson imports state with a job token while

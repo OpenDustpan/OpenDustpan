@@ -167,15 +167,12 @@ func parseAskedPaths(paths []string) (map[string][]string, error) {
 // refusal writes one denied entry of the kind access and no value.
 func (r *openResolver) authorize(ctx context.Context, obj identity.Object, root *Profile) error {
 	if r.actor.Principal.Credential == identity.CredentialJobToken {
-		err := fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied)
-		r.recordDenied(ctx, root)
-
-		return err
+		return r.deny(ctx, root, fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied))
 	}
 
 	if err := r.svc.requireOn(ctx, r.actor, obj, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
-			r.recordDenied(ctx, root)
+			return r.deny(ctx, root, err)
 		}
 
 		return err
@@ -189,16 +186,19 @@ func (r *openResolver) authorize(ctx context.Context, obj identity.Object, root 
 // grant that ends during a long open stops the open at the next read: it
 // fails closed with identity.ErrDenied, and Open writes the denied entry.
 func (r *openResolver) recheck(ctx context.Context, id ID) error {
-	return r.svc.requireProfile(ctx, r.actor, r.ns, id, identity.ActionProfileOpen)
+	return r.svc.requireOpen(ctx, r.actor, r.ns, id)
 }
 
-// recordDenied writes the denied entry of a refused open of root. A nil root is a
-// profile that is not found: it has no entry. The caller gives the profile that it
-// read, so that no second read can stop the write of the entry.
-func (r *openResolver) recordDenied(ctx context.Context, root *Profile) {
-	if root != nil {
-		r.svc.recordAccessRefused(ctx, r.actor, r.ns, *root, audit.OutcomeDenied)
+// deny writes the entry of an open of root that denial refuses, and answers the
+// error for the caller. A nil root is a profile that is not found: it has no entry,
+// and the answer is the denial. The caller gives the profile that it read, so that
+// no second read can stop the write of the entry.
+func (r *openResolver) deny(ctx context.Context, root *Profile, denial error) error {
+	if root == nil {
+		return denial
 	}
+
+	return r.svc.refuseOpen(ctx, r.actor, r.ns, *root, denial)
 }
 
 // openAccessFixedChanges is the number of fixed changes of an access entry:
@@ -261,41 +261,70 @@ func (s *Service) accessRefusedEntry(
 // refusalEntryTime is the longest time for the write of the entry of a refusal.
 const refusalEntryTime = 5 * time.Second
 
-// recordRefusal writes the entry e of a refused request. The refusal stays the
-// answer of the request when the write fails: no fault goes into the answer, and
-// the server logs and counts the lost entry. The end of the request does not stop
-// the write, so a caller cannot hide a refusal with a closed connection.
-func (s *Service) recordRefusal(ctx context.Context, e audit.Entry) {
+// refused writes the entry e of a request that the service refuses with refusal,
+// and answers the error for the caller. Each refusal with an entry goes through
+// it, so all of them have one rule: a refusal that no audit log holds must not
+// look like a normal one. When the write fails, the answer is that fault, with no
+// text of the refusal, and the log gets a warning.
+//
+// The end of the request does not stop the write, so a caller cannot hide a
+// refusal with a closed connection.
+func (s *Service) refused(ctx context.Context, e audit.Entry, refusal error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalEntryTime)
 	defer cancel()
 
 	fence, err := s.fence(ctx, e.Namespace)
-	if err == nil {
-		_, err = s.audit.Append(ctx, fence, e)
-	}
-
 	if err != nil {
-		s.lostRefusal(ctx, identity.Action(e.Action), e.Outcome)
+		return s.noRefusalEntry(ctx, e, err)
 	}
+
+	return s.refusedAt(ctx, fence, e, refusal)
 }
 
-// lostRefusal logs and counts the entry of a refusal that was not written. The
-// warning holds no value and no error text, because they can hold data of the store.
-func (s *Service) lostRefusal(ctx context.Context, action identity.Action, outcome audit.Outcome) {
-	s.logger.WarnContext(ctx, "profile: the audit entry of a refusal was not written",
-		slog.String("action", string(action)), slog.String("outcome", string(outcome)))
-
-	if s.onLostRefusal != nil {
-		s.onLostRefusal()
+// refusedAt is refused for a caller that has the fence and a context with a time
+// limit.
+func (s *Service) refusedAt(ctx context.Context, fence namespace.Fence, e audit.Entry, refusal error) error {
+	if _, err := s.audit.Append(ctx, fence, e); err != nil {
+		return s.noRefusalEntry(ctx, e, err)
 	}
+
+	return refusal
 }
 
-// recordAccessRefused writes the audit entry of a denied or refused open:
-// the kind access with the outcome and no value.
-func (s *Service) recordAccessRefused(
-	ctx context.Context, a *Actor, ns namespace.Name, root Profile, outcome audit.Outcome,
-) {
-	s.recordRefusal(ctx, s.accessRefusedEntry(a, ns, root, outcome, ""))
+// errRefusalEntry is the fault of a refusal whose audit entry was not written.
+var errRefusalEntry = errors.New("write the audit entry of a refusal")
+
+// isRefusal reports whether err is one of the errors that refuse a request.
+func isRefusal(err error) bool {
+	return slices.ContainsFunc([]error{
+		identity.ErrDenied, ErrInvalid, ErrNotFound, ErrConflict, ErrSchemaVersion, ErrLimit, ErrProvider,
+		ErrNeverStore, ErrFinal, ErrReference, ErrUnfinished, ErrImportCycle, ErrFreshRequired, ErrInUse,
+		ErrDeletionProtected, ErrFlagChange, ErrUnknownObject, ErrRetracted, ErrSecretVariable,
+	}, func(refusal error) bool { return errors.Is(err, refusal) })
+}
+
+// noRefusalEntry answers fault, which stopped the write of the entry e of a
+// refusal, and logs that the entry is missing. The line holds no value and no error
+// text.
+func (s *Service) noRefusalEntry(ctx context.Context, e audit.Entry, fault error) error {
+	s.lostRefusal(ctx, identity.Action(e.Action), e.Outcome)
+
+	// Defense in depth: the audit log and the namespaces answer no refusal. This
+	// check does not rely on them, so a fault never answers as a refusal.
+	if isRefusal(fault) {
+		return errRefusalEntry
+	}
+
+	return fmt.Errorf("%w: %w", errRefusalEntry, fault)
+}
+
+// refuseOpen writes the audit entry of an open of root that is denied or refused
+// with refusal, and answers the error for the caller. The entry has the kind access
+// and the outcome, and no value.
+func (s *Service) refuseOpen(
+	ctx context.Context, a *Actor, ns namespace.Name, root Profile, refusal error,
+) error {
+	return s.refused(ctx, s.accessRefusedEntry(a, ns, root, refusalOutcome(refusal), ""), refusal)
 }
 
 // errOpenTime is the cause of the context of an open that took too long.
@@ -696,12 +725,34 @@ type templateLeaf struct {
 //
 // Defense in depth: the retract of the service and of the store refuses the
 // newest revision too; this check stays so that an open does not rely on
-// them, and fails closed on a retraction that a restore brought.
+// them, and fails closed on a retraction that a restore brought. A restore
+// can store a retraction with no replacement. A newer revision can exist
+// by the time a person opens the retracted revision.
 func refuseRetracted(rev Revision, name Name) error {
+	if rev.Retracted != nil && rev.Retracted.Replacement == 0 {
+		return fmt.Errorf(
+			"%w: revision %d of %s is retracted: use a revision that is not retracted or save a new revision",
+			ErrInvalid,
+			rev.Number,
+			name,
+		)
+	}
+
 	if rev.Retracted != nil {
 		return fmt.Errorf("%w: revision %d of %s is retracted: roll back to a revision that is not retracted",
 			ErrInvalid, rev.Number, name)
 	}
 
 	return nil
+}
+
+// lostRefusal logs and counts the entry of a refusal that was not written. The
+// warning holds no value and no error text, because they can hold data of the store.
+func (s *Service) lostRefusal(ctx context.Context, action identity.Action, outcome audit.Outcome) {
+	s.logger.WarnContext(ctx, "profile: the audit entry of a refusal was not written",
+		slog.String("action", string(action)), slog.String("outcome", string(outcome)))
+
+	if s.onLostRefusal != nil {
+		s.onLostRefusal()
+	}
 }

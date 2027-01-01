@@ -450,7 +450,13 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 
 	signed, err := h.signIn.passkeySignIn.FinishSignIn(
 		ctx, mfasvc.Actor{
-			Entry: entry, PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{}, Fresh: false,
+			Entry:       entry,
+			PrincipalID: "",
+			SessionID:   "",
+			Caller:      nil,
+			SignedInAt:  time.Time{},
+			Fresh:       false,
+			Generation:  0,
 		}, &mfasvc.SignInEnd{Start: start, Response: req.Response, Spend: h.spendPasskeyFailure},
 	)
 

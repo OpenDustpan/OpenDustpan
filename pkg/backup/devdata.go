@@ -257,6 +257,19 @@ type DevStripReport struct {
 	// of the backup, nil when it changed none and brought back none that an
 	// operator must check. The restore service sets it.
 	Runners *RunnerChanges `json:"runners,omitempty"`
+	// Shreds is what the restore purged and redacted again, nil when it did
+	// neither and stopped no record. The restore service sets it.
+	Shreds *ShredChanges `json:"shreds,omitempty"`
+	// IssuerKeys is what the restore did with the signing keys of the OIDC
+	// issuer, nil when it changed none and brought back none that an operator
+	// must check. The restore service sets it.
+	IssuerKeys *IssuerKeyChanges `json:"issuerKeys,omitempty"`
+	// Notifications counts the notifications of the backup that waited and that
+	// the restore ended. It is nil when none waited.
+	Notifications *EndedNotifications `json:"notifications,omitempty"`
+	// Retractions says what the restore did with the profile revisions that
+	// somebody retracted after the backup. It is nil when there were none.
+	Retractions *RetractionChanges `json:"retractions,omitempty"`
 	// ErrorCode is the catalog code of the refusal that ended the restore,
 	// empty for a restore that succeeded or that ended with an error that
 	// has no code. The restore service sets it.
@@ -369,6 +382,13 @@ const (
 	// back runners or open join tokens as the backup holds them. The server
 	// cannot know which of them ended after the backup.
 	WarnRunnersActive RestoreWarningCode = "restored-runners-active"
+	// WarnIssuerKeysActive says that a restore into an empty installation
+	// brought back signing keys of the OIDC issuer. The server cannot know which
+	// of them ended after the backup.
+	WarnIssuerKeysActive RestoreWarningCode = "restored-issuer-keys-active"
+	// WarnIssuerKeysNew says that the restore left a namespace with no signing
+	// key of the OIDC issuer, so the namespace gets new keys.
+	WarnIssuerKeysNew RestoreWarningCode = "issuer-keys-new"
 )
 
 // RestoreWarning is a warning in the answer of the restore API. The restore

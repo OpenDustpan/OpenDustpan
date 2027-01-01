@@ -10,8 +10,8 @@ const (
 	// person cannot sign in now. The answer tells nothing more, so it does not
 	// tell that a user exists.
 	SignInFailed = "sign-in.failed"
-	// SignInUnavailable means that the directory of the sign-in provider does not
-	// answer.
+	// SignInUnavailable means that the server cannot use the sign-in provider now, for
+	// example because its directory does not answer.
 	SignInUnavailable = "sign-in.unavailable"
 	// SignInProviderBusy means that too many sign-ins wait for the identity
 	// provider on this server.
@@ -51,7 +51,7 @@ func signInSpecs() []Spec {
 		},
 		{
 			Code:    SignInUnavailable,
-			Meaning: "the directory of the sign-in provider does not answer",
+			Meaning: "the sign-in provider is not available now",
 			Args:    nil,
 		},
 		{

@@ -1,10 +1,12 @@
 package profile
 
 import (
+	"slices"
 	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -17,6 +19,9 @@ const DeletedRetention = 30 * 24 * time.Hour
 // MaxPurgePage is the largest number of profiles that one call of
 // Store.Expired answers.
 const MaxPurgePage = 100
+
+// MaxNamedJobs is the largest number of jobs in InUseError.Jobs.
+const MaxNamedJobs = 10
 
 // MaxNamedAttached is the largest number of objects in InUseError.Attached.
 const MaxNamedAttached = 10
@@ -33,6 +38,15 @@ type InUseError struct {
 	Attached  []identity.Object
 	// AttachedCount is the number of attachments of the profile.
 	AttachedCount int
+	// Jobs holds the unit of jobs that are not terminal and that read the
+	// profile, at most MaxNamedJobs. The unit is empty when the server cannot
+	// read the job. The service leaves out each job that the caller may not
+	// read. JobsCount counts all readers found, even those left out of Jobs.
+	Jobs      map[job.ID]identity.Object
+	JobsCount int
+	// JobsUnchecked reports that the server did not check all jobs that did not
+	// end, because the read reached its limit.
+	JobsUnchecked bool
 }
 
 // Error implements error.
@@ -54,11 +68,54 @@ func (e *InUseError) Error() string {
 			": detach each one, then delete the profile")
 	}
 
+	if e.JobsCount > 0 {
+		reasons = append(reasons, "jobs that did not end read it: "+e.jobNumber()+e.jobNames()+
+			": wait for each one or cancel it, then delete the profile")
+	}
+
+	if e.JobsUnchecked {
+		reasons = append(reasons, "the server cannot check all jobs within the read limit: "+
+			"wait until some of them end or cancel them, then delete the profile")
+	}
+
 	return "profile " + string(e.Profile) + " is in use: " + strings.Join(reasons, "; ")
 }
 
 // Unwrap returns ErrInUse.
 func (e *InUseError) Unwrap() error { return ErrInUse }
+
+// jobNumber returns the number of jobs as text.
+func (e *InUseError) jobNumber() string {
+	if e.JobsUnchecked {
+		return "at least " + itoa(e.JobsCount)
+	}
+
+	return itoa(e.JobsCount)
+}
+
+// jobNames returns the IDs of the jobs in Jobs. It says why the text does not
+// name a job.
+func (e *InUseError) jobNames() string {
+	const hidden = " (you cannot read a job that is not named here, or the job is damaged)"
+
+	if len(e.Jobs) == 0 {
+		return hidden
+	}
+
+	names := make([]string, 0, len(e.Jobs))
+	for id := range e.Jobs {
+		names = append(names, string(id))
+	}
+
+	slices.Sort(names)
+
+	text := ", for example " + strings.Join(names, ", ")
+	if len(names) < min(e.JobsCount, MaxNamedJobs) {
+		text += hidden
+	}
+
+	return text
+}
 
 // attachedNames returns the names of the objects in Attached.
 func (e *InUseError) attachedNames() string {

@@ -107,7 +107,7 @@ func (s *Server) servicePruneSchedules() []durable.ScheduleSpec {
 		})
 	}
 
-	if s.usedTickets != nil {
+	if s.needsSignInPrune() {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: signInPruneScheduleName, Kind: kindSignInPrune, Version: jobScheduleVersion,
 			Interval: s.signInPruneEvery, Input: nil,
@@ -180,6 +180,7 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 		})
 	}
 
+	specs = append(specs, s.registrySweepSchedule()...)
 	specs = append(specs, s.claimSweepSchedule()...)
 	specs = append(specs, s.profilePurgeSchedule()...)
 	specs = append(specs, s.itemKeyCleanupSchedule()...)
@@ -205,6 +206,12 @@ func (s *Server) warningKinds() []durable.KindSpec {
 	return kinds
 }
 
+// needsSignInPrune keeps the schedule and its runner in sync when either
+// used tickets or enrollment codes need pruning.
+func (s *Server) needsSignInPrune() bool {
+	return s.usedTickets != nil || s.enrollmentCodes != nil
+}
+
 // jobKinds returns the runner kinds of the jobs that s runs. Each step runs
 // its job body once and records no result.
 func (s *Server) jobKinds() []durable.KindSpec {
@@ -222,7 +229,7 @@ func (s *Server) jobKinds() []durable.KindSpec {
 
 	kinds = append(kinds, s.expirySweepKinds()...)
 
-	if s.usedTickets != nil {
+	if s.needsSignInPrune() {
 		kinds = append(kinds, jobKind(kindSignInPrune, s.pruneUsedTicketsOnce))
 	}
 
@@ -260,6 +267,7 @@ func (s *Server) jobKinds() []durable.KindSpec {
 		kinds = append(kinds, s.supersededSweepKind())
 	}
 
+	kinds = append(kinds, s.registrySweepKind()...)
 	kinds = append(kinds, s.profilePurgeKind()...)
 	kinds = append(kinds, s.itemKeyCleanupKind()...)
 	kinds = append(kinds, s.historyExpiryKind()...)

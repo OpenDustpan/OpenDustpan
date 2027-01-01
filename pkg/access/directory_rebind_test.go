@@ -27,7 +27,7 @@ func ldapRebindAs(t *testing.T, f *fixture, caller identity.Principal) error {
 func ldapRebindWith(t *testing.T, st *sqlite.Store, check dirrebind.Check) error {
 	t.Helper()
 
-	r, err := dirrebind.New("corp-ldap", "ldaps://new.example.org", "moved", time.Unix(1, 0))
+	r, err := dirrebind.New("corp-ldap", "ldaps://new.example.org", "entryUUID", "moved", time.Unix(1, 0))
 	if err != nil {
 		t.Fatalf("new rebind: %v", err)
 	}

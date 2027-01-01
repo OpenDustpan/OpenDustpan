@@ -79,17 +79,6 @@ func wantOutcome(t *testing.T, records idempotency.Store, ref idempotency.Ref, w
 	}
 }
 
-func auditCount(t *testing.T, f fixture) int {
-	t.Helper()
-
-	got, err := f.h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
-	if err != nil {
-		t.Fatalf("AuditEntries: %v", err)
-	}
-
-	return len(got)
-}
-
 func joinedRunner(t *testing.T, f fixture) runner.Runner {
 	t.Helper()
 

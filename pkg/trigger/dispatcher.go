@@ -327,7 +327,7 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 		err = d.savers.CheckStart(access.WithRequestCache(ctx), *t)
 	}
 	if err != nil {
-		if p.actor != nil && !errors.Is(err, ErrSaverDenied) {
+		if p.actor != nil && !errors.Is(err, ErrSaverDenied) && !errors.Is(err, ErrSaverUnread) {
 			return "", fmt.Errorf("trigger %s: %w", t.ID, err)
 		}
 		return "", d.refuse(ctx, t, &actor, &p, err)
@@ -508,8 +508,12 @@ func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, p
 	switch {
 	case errors.Is(cause, ErrRunAs):
 		reason = "trigger.run-as-denied"
+	case errors.Is(cause, ErrSaverClassified):
+		reason = "a classification made the last saver of the trigger a service principal"
 	case errors.Is(cause, ErrSaverDenied):
 		reason = "the last saver of the trigger no longer holds the actions of a start"
+	case errors.Is(cause, ErrSaverUnread):
+		reason = "the classification of the last saver of the trigger cannot be read"
 	case errors.Is(cause, runner.ErrPoolRequired):
 		reason = "runner.pool-required"
 	default:

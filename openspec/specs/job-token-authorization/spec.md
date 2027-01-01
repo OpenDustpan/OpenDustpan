@@ -105,6 +105,10 @@ The server SHALL refuse the cancel of a Pulumi update with a job token, in each 
 - **WHEN** a job in its apply phase cancels an update that a person or another job started
 - **THEN** the server answers 403, the update stays running, and one denied audit entry names the job
 
+#### Scenario: The update of a canceling job
+- **WHEN** a user cancels a job while its update runs, and the job token then cancels that update
+- **THEN** the server answers 403, the update stays running, and a person can cancel it
+
 ### Requirement: No job forces the release of a lock
 
 The workspace service SHALL refuse a force-unlock that names a job, in each phase, without help from the rule of job tokens.

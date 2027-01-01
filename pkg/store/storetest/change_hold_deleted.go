@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -65,7 +66,13 @@ func testReleaseDeletedWorkspace(t *testing.T, src, dst ChangeHoldRestoreWorld) 
 	gone := deleteTestWorkspace(t, src.Workspaces, original)
 	files, sum, descs := PortableFiles(t, src.Store)
 	dst.Exec(t, restoreHoldRow(gone.ID.String(), "job-1", holdIsOpen))
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	_, err := dst.Store.StagePortable(
+		t.Context(),
+		PortableOpener(files),
+		backup.WantOf(sum),
+		descs,
+		StageAs(t, dst.Store),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

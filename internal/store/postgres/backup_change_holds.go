@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
@@ -120,7 +121,7 @@ func checkStagedHolds(ctx context.Context, pool pgQuerier, staging string) error
 // did not end opens, because no job of either side runs after a restore. It
 // returns the IDs of the restored units with an open hold, at most
 // backup.MaxHeldUnits and one more.
-func mergeChangeHolds(ctx context.Context, tx pgx.Tx, live, previous string) ([]string, error) {
+func mergeChangeHolds(ctx context.Context, tx pgx.Tx, open auditlock.Open, live, previous string) ([]string, error) {
 	now, err := storeNow(ctx, db.New(tx))
 	if err != nil {
 		return nil, err
@@ -155,7 +156,16 @@ func mergeChangeHolds(ctx context.Context, tx pgx.Tx, live, previous string) ([]
 		return nil, fmt.Errorf("merge change holds: %w", err)
 	}
 
-	if err = openOwnedHolds(ctx, tx, now, live, previous); err != nil {
+	swap := restoreJobTx{
+		q:       open.Queries(),
+		tx:      tx,
+		locked:  auditlock.Tx{},
+		open:    open,
+		attempt: nil,
+		starts:  nil,
+		logger:  nil,
+	}
+	if err = swap.openOwnedHolds(ctx, now, live, previous); err != nil {
 		return nil, fmt.Errorf("open owned change holds: %w", err)
 	}
 

@@ -60,6 +60,7 @@ const (
 	labelAdapter = "adapter"
 	labelRoute   = "route"
 	labelMethod  = "method"
+	labelKind    = "kind"
 	labelCode    = "code"
 	labelVersion = "version"
 	// labelSink names a configured audit sink, for example "siem". The
@@ -124,6 +125,8 @@ type ServerMetrics struct {
 	sweeps     *Counter
 	deleted    *Counter
 	blobWait   *Counter
+	regSweep   *Counter
+	regSweepAt *Gauge
 	signin     *Counter
 	exchange   *Counter
 	gitHost    *Counter
@@ -190,6 +193,8 @@ func NewServerMetrics(version string, startedAt time.Time) *ServerMetrics {
 		sweeps:     newSweepCounter(reg),
 		deleted:    newDeletedSweepCounter(reg),
 		blobWait:   newBlobDeleteWaitCounter(reg),
+		regSweep:   newRegistrySweepCounter(reg),
+		regSweepAt: newRegistrySweepRunGauge(reg),
 		signin:     newSignInCounterErrors(reg),
 		exchange:   newExchangeLimitCounter(reg),
 		gitHost:    newGitHostRefusedCounter(reg),
@@ -658,6 +663,57 @@ func (m *ServerMetrics) IncBlobDeleteWaiting(reason string) {
 	}
 
 	m.blobWait.Inc(reason)
+}
+
+// Kinds of dustpan_registry_sweep_deleted_total.
+const (
+	registrySweepStaged  = "staged"
+	registrySweepContent = "content"
+	// maxRegistrySweepKinds holds one series for each kind.
+	maxRegistrySweepKinds = 2
+)
+
+// newRegistrySweepCounter creates dustpan_registry_sweep_deleted_total in reg,
+// with both kinds at zero.
+func newRegistrySweepCounter(reg *Registry) *Counter {
+	c := reg.NewCounter(
+		"dustpan_registry_sweep_deleted_total",
+		"Files that the registry sweep deleted, by kind.",
+		[]string{labelKind},
+		maxRegistrySweepKinds,
+	)
+
+	for _, kind := range []string{registrySweepStaged, registrySweepContent} {
+		c.Add(0, kind)
+	}
+
+	return c
+}
+
+// newRegistrySweepRunGauge creates dustpan_registry_sweep_last_run_time_seconds in
+// reg.
+func newRegistrySweepRunGauge(reg *Registry) *Gauge {
+	g := reg.NewGauge(
+		"dustpan_registry_sweep_last_run_time_seconds",
+		"Time of the end of the last registry sweep run that this instance completed, in seconds since the epoch.",
+		nil,
+		1,
+	)
+	g.Set(0)
+
+	return g
+}
+
+// ObserveRegistrySweep records one run of the registry sweep: the staged files
+// and the content blobs that it deleted, and its end. A zero end is a run that
+// did not complete: it keeps the time of the last completed run.
+func (m *ServerMetrics) ObserveRegistrySweep(staged, content int, end time.Time) {
+	m.regSweep.Add(uint64(max(staged, 0)), registrySweepStaged)
+	m.regSweep.Add(uint64(max(content, 0)), registrySweepContent)
+
+	if !end.IsZero() {
+		m.regSweepAt.Set(float64(end.Unix()))
+	}
 }
 
 // ObserveConfigReload records one reload of the configuration file (ADR 63

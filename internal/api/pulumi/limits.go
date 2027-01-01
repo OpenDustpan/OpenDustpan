@@ -78,6 +78,6 @@ func checkpointRoute[T any](h *Handler, owner string, use func(http.ResponseWrit
 
 			return &out, nil
 		},
-		use: use,
+		use: use, start: nil,
 	}
 }

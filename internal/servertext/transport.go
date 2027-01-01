@@ -49,6 +49,12 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	filter.header(resp.Header)
 
+	if keepsBody(req, resp) {
+		resp.Body = &fileBody{body: resp.Body, filter: filter}
+
+		return resp, nil
+	}
+
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxAnswer+1))
 	err = errors.Join(err, resp.Body.Close())
 

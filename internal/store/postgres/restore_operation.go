@@ -282,37 +282,95 @@ func (s *Store) RecordRestoreReport(
 func (s *Store) SetRestoreMaintenance(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, expected, next maintenance.State,
 ) error {
-	return s.setStateIfWithin(ctx, expected, next, func(q *db.Queries) error {
-		return setMaintenanceEntered(ctx, q, f, id, next)
+	_, err := s.setStateIfWithin(ctx, expected, next, func(q *db.Queries) error {
+		row, err := fencedMaintenance(ctx, q, f, id)
+		if err != nil {
+			return err
+		}
+
+		if next == maintenance.StateNormal {
+			return endMaintenanceStay(ctx, q, id, row)
+		}
+
+		if expected == maintenance.StateMaintenance {
+			inherited, joinErr := inheritMaintenance(ctx, q, row)
+			if joinErr != nil || !inherited {
+				return joinErr
+			}
+		}
+
+		// The write of the state comes after this one, in this transaction and
+		// under its lock, and it counts this entry.
+		return storeMaintenanceStay(ctx, q, db.SetRestoreMaintenanceEnteredParams{
+			MaintenanceEntered: true, MaintenanceEntry: row.MaintenanceEntries + 1,
+			MaintenanceLeaves: row.MaintenanceLeaves, ID: id.String(),
+		})
 	})
+
+	return err
 }
 
 // LeaveRestoreMaintenance implements backup.RestoreOperations.
 func (s *Store) LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id backup.RestoreID) error {
 	return s.leaveWithin(ctx, func(q *db.Queries) error {
-		return setMaintenanceEntered(ctx, q, f, id, maintenance.StateNormal)
+		row, err := fencedMaintenance(ctx, q, f, id)
+		if err != nil {
+			return err
+		}
+
+		return endMaintenanceStay(ctx, q, id, row)
 	})
 }
 
-// setMaintenanceEntered checks the fence f of the running restore id, and sets
-// its maintenance flag for the installation state next, in the transaction of q.
-func setMaintenanceEntered(
-	ctx context.Context, q *db.Queries, f durable.StepFence, id backup.RestoreID, next maintenance.State,
-) error {
+// fencedMaintenance checks the fence f of the running restore id, and reads
+// its stay in maintenance mode with the state of the installation, in the
+// transaction of q.
+func fencedMaintenance(
+	ctx context.Context, q *db.Queries, f durable.StepFence, id backup.RestoreID,
+) (db.GetRestoreMaintenanceRow, error) {
 	if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
-		return err
+		return db.GetRestoreMaintenanceRow{}, err
 	}
 
-	if _, err := runningRestore(ctx, q, id); err != nil {
-		return err
+	return runningRestore(ctx, q, id)
+}
+
+// holdsMaintenance reports whether the restore of row holds the maintenance
+// mode that is on: it entered the mode, and the mode did not end since.
+func holdsMaintenance(row db.GetRestoreMaintenanceRow) bool {
+	return row.MaintenanceEntered && row.SameStay
+}
+
+// endsMaintenance reports whether the restore of row can end the maintenance
+// mode that is on: it holds the mode, and no other entry came after its entry.
+// A later caller has the answer that the mode is on, so the mode stays.
+func endsMaintenance(row db.GetRestoreMaintenanceRow) bool {
+	return holdsMaintenance(row) && row.MaintenanceEntry == row.MaintenanceEntries
+}
+
+// endMaintenanceStay records that the restore id does not hold maintenance
+// mode any more, before the state changes to normal.
+func endMaintenanceStay(
+	ctx context.Context,
+	q *db.Queries,
+	id backup.RestoreID,
+	row db.GetRestoreMaintenanceRow,
+) error {
+	if !endsMaintenance(row) {
+		return fmt.Errorf("restore %s cannot end maintenance mode: %w", id, maintenance.ErrStateChanged)
 	}
 
-	_, err := q.SetRestoreMaintenanceEntered(ctx, db.SetRestoreMaintenanceEnteredParams{
-		MaintenanceEntered: next == maintenance.StateMaintenance,
-		ID:                 id.String(),
+	return storeMaintenanceStay(ctx, q, db.SetRestoreMaintenanceEnteredParams{
+		MaintenanceEntered: false, MaintenanceEntry: row.MaintenanceEntry,
+		MaintenanceLeaves: row.MaintenanceLeaves, ID: id.String(),
 	})
-	if err != nil {
-		return fmt.Errorf("store the maintenance flag of restore %s: %w", id, err)
+}
+
+// storeMaintenanceStay stores the stay in maintenance mode of one running
+// restore.
+func storeMaintenanceStay(ctx context.Context, q *db.Queries, stay db.SetRestoreMaintenanceEnteredParams) error {
+	if _, err := q.SetRestoreMaintenanceEntered(ctx, stay); err != nil {
+		return fmt.Errorf("store the maintenance flag of restore %s: %w", stay.ID, err)
 	}
 
 	return nil
@@ -357,7 +415,9 @@ func (s *Store) ConfirmRestoreMaintenance(
 
 // confirmedMaintenance checks that the restore id runs and that the installation
 // is in the state want. It reports whether the restore entered maintenance mode,
-// or took the mode over from an earlier restore.
+// or took the mode over from an earlier restore. It records the stay of the
+// restore with the count of the ends of maintenance mode, which the swap
+// compares with the live count.
 func confirmedMaintenance(
 	ctx context.Context, q *db.Queries, id backup.RestoreID, want maintenance.State,
 ) (bool, error) {
@@ -366,41 +426,47 @@ func confirmedMaintenance(
 		return false, err
 	}
 
-	state, err := q.GetInstallationState(ctx)
-	if err != nil {
-		return false, fmt.Errorf(
-			"read installation state postgres database: %w",
-			storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
-		)
-	}
-
-	if maintenance.State(state) != want {
+	if maintenance.State(restore.InstallationState) != want {
 		return false, fmt.Errorf("installation state is not %q: %w", want, maintenance.ErrStateChanged)
 	}
 
-	if entered := restore.MaintenanceEntered; entered || want != maintenance.StateMaintenance {
-		return entered, nil
+	entered := holdsMaintenance(restore)
+
+	// The row holds the state and the count of the leaves of one snapshot.
+	// The swap compares the count, so a leave after this read stops it.
+	stay := db.SetRestoreMaintenanceEnteredParams{
+		MaintenanceEntered: entered, MaintenanceEntry: restore.MaintenanceEntry,
+		MaintenanceLeaves: restore.MaintenanceLeaves, ID: id.String(),
+	}
+	if err := storeMaintenanceStay(ctx, q, stay); err != nil {
+		return false, err
 	}
 
-	return inheritMaintenance(ctx, q, id)
+	return entered, nil
 }
 
-// inheritMaintenance gives the restore id the maintenance mode that an earlier
-// restore entered and kept, because its live data did not pass its checks. It
-// reports whether there is one. The restore id then leaves that mode when its
-// own data passes the checks. The maintenance mode of an operator stays.
-func inheritMaintenance(ctx context.Context, q *db.Queries, id backup.RestoreID) (bool, error) {
+// inheritMaintenance runs under the lock of the join, before the state write
+// counts it. The unchecked restore can pass its stay on only if it still owns
+// the last entry. An operator who joins after this write gets a later entry,
+// even if the restore has not confirmed the step yet.
+func inheritMaintenance(
+	ctx context.Context, q *db.Queries, restore db.GetRestoreMaintenanceRow,
+) (bool, error) {
 	kept, found, err := uncheckedRow(ctx, q)
 	if err != nil || !found || !kept.entered {
 		return false, err
 	}
 
-	params := db.SetRestoreMaintenanceEnteredParams{MaintenanceEntered: true, ID: id.String()}
-	if _, err := q.SetRestoreMaintenanceEntered(ctx, params); err != nil {
-		return false, fmt.Errorf("store the maintenance flag of restore %s: %w", id, err)
+	n, err := q.JoinUncheckedRestore(ctx, db.JoinUncheckedRestoreParams{
+		ID:                kept.id.String(),
+		MaintenanceEntry:  restore.MaintenanceEntries,
+		MaintenanceLeaves: restore.MaintenanceLeaves,
+	})
+	if err != nil {
+		return false, fmt.Errorf("join unchecked restore: %w", err)
 	}
 
-	return true, nil
+	return n == 1, nil
 }
 
 // MarkRestoreApplying implements backup.RestoreOperations.
@@ -735,6 +801,20 @@ func (s *Store) RestoreMaintenanceEntered(ctx context.Context, id backup.Restore
 	return row.MaintenanceEntered, nil
 }
 
+// HoldsRestoreMaintenance implements backup.RestoreOperations.
+func (s *Store) HoldsRestoreMaintenance(ctx context.Context, id backup.RestoreID) (bool, error) {
+	row, err := s.queries.GetRestoreMaintenance(ctx, id.String())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, backup.ErrRestoreNotFound
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("select restore: %w", err)
+	}
+
+	return holdsMaintenance(row), nil
+}
+
 // UncheckedRestore implements backup.RestoreOperations.
 func (s *Store) UncheckedRestore(ctx context.Context) (backup.RestoreID, bool, error) {
 	row, found, err := uncheckedRow(ctx, s.queries)
@@ -781,15 +861,15 @@ func leaveUnchecked(ctx context.Context, q *db.Queries, id backup.RestoreID) err
 		return err
 	}
 
-	n, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
-		State: string(maintenance.StateNormal), State_2: string(maintenance.StateMaintenance),
+	_, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
+		Next: string(maintenance.StateNormal), Expected: string(maintenance.StateMaintenance),
 	})
-	if err != nil {
-		return fmt.Errorf("leave the maintenance mode of restore %s: %w", id, maintenance.ErrUnavailable)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("installation is not in maintenance mode: %w", maintenance.ErrStateChanged)
 	}
 
-	if n == 0 {
-		return fmt.Errorf("installation is not in maintenance mode: %w", maintenance.ErrStateChanged)
+	if err != nil {
+		return fmt.Errorf("leave the maintenance mode of restore %s: %w", id, maintenance.ErrUnavailable)
 	}
 
 	keeper, found, err := uncheckedRow(ctx, q)
@@ -1079,17 +1159,15 @@ func refuseSwappedEnd(ctx context.Context, q *db.Queries, f durable.StepFence, e
 }
 
 // closeRestore ends the running restore end.ID in the transaction of q. With
-// end.LeaveMaintenance, and when row says that the restore entered
-// maintenance mode, it leaves maintenance mode first.
+// end.LeaveMaintenance, and when row says that the restore holds the
+// maintenance mode that it entered, it leaves maintenance mode first.
 func (s *Store) closeRestore(
 	ctx context.Context, q *db.Queries, end backup.RestoreEnd, row db.GetRestoreMaintenanceRow,
 ) error {
 	// The lock of the state row orders this end and a leave by an operator. Each
-	// of them takes it before it reads or changes a mark.
-	_, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
-		State: string(maintenance.StateMaintenance), State_2: string(maintenance.StateMaintenance),
-	})
-	if err != nil {
+	// of them takes it before it reads or changes a mark. It locks the row
+	// without counting an entry of maintenance mode.
+	if _, err := q.LockInstallationState(ctx); err != nil {
 		return fmt.Errorf("lock the installation state for restore %s: %w", end.ID, maintenance.ErrUnavailable)
 	}
 
@@ -1101,6 +1179,8 @@ func (s *Store) closeRestore(
 		return err
 	}
 
+	// Only the restore changes its flag, so the flag of this read is current.
+	// The rest of the stay is read under the lock of the state.
 	if row.MaintenanceEntered && end.LeaveMaintenance && !keep {
 		if err := s.leaveAtRestoreEnd(ctx, q, end.ID); err != nil {
 			return err
@@ -1153,26 +1233,46 @@ func uncheckedRow(ctx context.Context, q *db.Queries) (uncheckedKeeper, bool, er
 }
 
 // leaveAtRestoreEnd moves the installation from maintenance to normal
-// operation at the end of restore id, in the transaction of q, with a
-// compare-and-set: a state that is already normal stays. While a change of the
-// audit chain waits, the restore ends and maintenance mode stays: the log then
-// says why, and what ends the mode.
+// operation at the end of restore id, in the transaction of q, when the
+// restore can end the mode. It does nothing when the mode ended, or when
+// another caller entered it after the restore. While a change of the audit
+// chain waits, the restore ends and maintenance mode stays. The log then says
+// why, and what ends the mode.
 func (s *Store) leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
-	switch err := checkNoChainWait(ctx, q); {
-	case errors.Is(err, maintenance.ErrHeld):
+	waitErr := checkNoChainWait(ctx, q)
+	held := errors.Is(waitErr, maintenance.ErrHeld)
+
+	if waitErr != nil && !held {
+		return fmt.Errorf("leave maintenance mode at the end of restore %s: %w", id, waitErr)
+	}
+
+	// The check of the wait locked the state. An earlier read can be older than
+	// a leave and a new entry of an operator, so the row is read under the lock.
+	row, err := runningRestore(ctx, q, id)
+	if err != nil {
+		return err
+	}
+
+	if !endsMaintenance(row) {
+		s.logger.InfoContext(ctx, "The restore does not end maintenance mode, because the mode ended during the "+
+			"restore or because another caller entered it too. If the mode is on, an administrator must leave it",
+			slog.String("restore_id", id.String()))
+
+		return nil
+	}
+
+	if held {
 		s.logger.WarnContext(ctx, "The installation stays in maintenance mode after the restore, because a change of "+
 			"the audit chain waits. When that change ends, an administrator must leave maintenance mode",
 			slog.String("restore_id", id.String()))
 
 		return nil
-	case err != nil:
-		return fmt.Errorf("leave maintenance mode at the end of restore %s: %w", id, err)
 	}
 
 	params := db.SetInstallationStateIfParams{
-		State: string(maintenance.StateNormal), State_2: string(maintenance.StateMaintenance),
+		Next: string(maintenance.StateNormal), Expected: string(maintenance.StateMaintenance),
 	}
-	if _, err := q.SetInstallationStateIf(ctx, params); err != nil {
+	if _, err := q.SetInstallationStateIf(ctx, params); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf(
 			"leave maintenance mode at the end of restore %s: %w",
 			id,
@@ -1542,7 +1642,8 @@ func checkWidenedSetting(ctx context.Context, tx pgx.Tx, d backup.SwapDecision) 
 
 // checkSwapStart runs the checks at the start of the swap of area a with the
 // fence f, in the transaction of q, before the first change: the fence, the
-// installation state, and then staged, the error of a staged schema that does
+// installation state, that maintenance mode did not end since the restore
+// recorded its stay, and then staged, the error of a staged schema that does
 // not exist, or nil.
 func (s *Store) checkSwapStart(
 	ctx context.Context, q *db.Queries, f durable.StepFence, a backup.StagingArea, staged error,
@@ -1572,6 +1673,17 @@ func (s *Store) checkSwapStart(
 
 	if maintenance.State(state) != maintenance.StateMaintenance {
 		return fmt.Errorf("swap restore area %s in state %q: %w", a, state, maintenance.ErrStateChanged)
+	}
+
+	// The read comes after the lock, so no leave can commit between them.
+	row, err := runningRestore(ctx, q, a.Restore)
+	if err != nil {
+		return err
+	}
+
+	if !row.SameStay {
+		return fmt.Errorf("swap restore area %s: maintenance mode ended since the restore found it on: %w", a,
+			maintenance.ErrStateChanged)
 	}
 
 	return staged

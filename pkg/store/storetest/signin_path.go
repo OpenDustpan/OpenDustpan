@@ -14,7 +14,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
-	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -83,7 +82,7 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 		ClientID:     "dustpan",
 		SealedSecret: []byte("sealed secret"),
 		Scopes:       nil,
-		OAuth: session.OAuthSettings{
+		Directory:    nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
@@ -121,7 +120,7 @@ func disableOf(id string, version int64, at time.Time) session.ProviderConfig {
 		ClientID:     "",
 		SealedSecret: nil,
 		Scopes:       nil,
-		OAuth: session.OAuthSettings{
+		Directory:    nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
@@ -464,9 +463,7 @@ func runSignInPathRestore(t *testing.T, newStore RestoreFactory, path setting.Gu
 	dst := signInPathPortsOf(t, r.dst)
 	area := r.stage(t, r.held.Claim.Token)
 
-	if err := r.dst.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	r.enterForSwap(t, r.held.Claim)
 
 	d := backup.PlainSwap(false)
 	d.Guard = path

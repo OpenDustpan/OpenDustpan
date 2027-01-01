@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
@@ -62,7 +64,15 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	}
 
 	if len(refs) > 0 {
-		inUse := &InUseError{Profile: p.Name, Referrers: refs, Attached: nil, AttachedCount: 0}
+		inUse := &InUseError{
+			Profile:       p.Name,
+			Referrers:     refs,
+			Attached:      nil,
+			AttachedCount: 0,
+			Jobs:          nil,
+			JobsCount:     0,
+			JobsUnchecked: false,
+		}
 
 		return s.refuseLifecycle(ctx, e, s.hideNames(ctx, a, t.Namespace, p.ID, inUse))
 	}
@@ -77,7 +87,7 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 		if errors.Is(err, ErrInUse) || errors.Is(err, ErrDeletionProtected) {
 			err = s.hideNames(ctx, a, t.Namespace, p.ID, err)
 
-			return s.refuseLifecycle(ctx, e, s.readableAttached(ctx, a, t.Namespace, err))
+			return s.refuseLifecycle(ctx, e, s.readableUses(ctx, a, t.Namespace, err))
 		}
 
 		return fmt.Errorf("delete profile %s: %w", p.Name, err)
@@ -93,9 +103,9 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	return nil
 }
 
-// readableAttached returns err with only the attached objects that a may read. A
-// check that cannot answer leaves the object out.
-func (s *Service) readableAttached(ctx context.Context, a *Actor, ns namespace.Name, err error) error {
+// readableUses returns err with only the attached objects and the jobs that a may
+// read. A check that cannot answer leaves the object or the job out.
+func (s *Service) readableUses(ctx context.Context, a *Actor, ns namespace.Name, err error) error {
 	inUse, ok := errors.AsType[*InUseError](err)
 	if !ok {
 		return err
@@ -124,6 +134,15 @@ func (s *Service) readableAttached(ctx context.Context, a *Actor, ns namespace.N
 
 		if s.requireOn(ctx, a, *o, action) == nil {
 			shown.Attached = append(shown.Attached, *o)
+		}
+	}
+
+	shown.Jobs = map[job.ID]identity.Object{}
+
+	for id := range inUse.Jobs {
+		unit := inUse.Jobs[id]
+		if unit.IsUnit() && s.requireOn(ctx, a, unit, identity.ActionJobRead) == nil {
+			shown.Jobs[id] = unit
 		}
 	}
 
@@ -253,10 +272,20 @@ func (s *Service) checkRestoredBlock(
 }
 
 // ListDeleted reads one page of the deleted profiles of the namespace in q
-// that are in their recovery window or wait for the purge.
+// that are in their recovery window or wait for the purge. It leaves out each profile
+// whose read an access limit refuses the caller.
 func (s *Service) ListDeleted(ctx context.Context, a *Actor, q DeletedFilter) (DeletedPage, error) {
 	if err := s.require(ctx, a, q.Namespace, identity.ActionProfileRead); err != nil {
 		return DeletedPage{}, err
+	}
+
+	if gate.LimitsExist(ctx, s.authz) {
+		page, err := s.unlimitedDeleted(ctx, a, q)
+		if err != nil {
+			return DeletedPage{}, fmt.Errorf("list deleted profiles: %w", err)
+		}
+
+		return page, nil
 	}
 
 	page, err := s.store.ListDeleted(ctx, q)
@@ -330,7 +359,5 @@ func (s *Service) refuseLifecycle(ctx context.Context, e audit.Entry, err error)
 
 	e.Outcome, e.Reason = audit.OutcomeFailure, refusalReason(err)
 
-	s.recordRefusal(ctx, e)
-
-	return err
+	return s.refused(ctx, e, err)
 }

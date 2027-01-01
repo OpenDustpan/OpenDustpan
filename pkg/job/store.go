@@ -49,7 +49,7 @@ type Change struct {
 	MergedAt time.Time
 	// Approval is set when the change records an approval.
 	Approval *Approval
-	// End is set on EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone,
+	// End is set on EventRelease, EventHeld, EventHold, EventDefer, EventBlocked, EventPhaseFailed, EventPhaseDone,
 	// EventLastPhaseDone and EventDelivered of a claimed phase: the store
 	// ends the durable operation of the claim in the transaction of the
 	// change, and so the end and the event commit together or not at all.
@@ -95,7 +95,8 @@ type OperationEnd struct {
 	// it.
 	Refusal ReleaseReason
 	// Delay is the time of EndRelease before the next claim, on the clock of
-	// the store. A delay above zero adds 1 to Phase.Waits. It is zero for the
+	// the store. A delay above zero on EventRelease adds 1 to
+	// Phase.Waits. The delay is zero for the
 	// other kinds, and at most MaxPostpone.
 	Delay time.Duration
 	// Avoid keeps the released operation from some runners for a time. It
@@ -104,6 +105,10 @@ type OperationEnd struct {
 	// refusal, which keeps an earlier one. Only EndRelease with a
 	// Refusal accepts it.
 	Avoid *durable.Avoidance
+	// NoPush is the cause of a direct push that made no commit, or empty. The store
+	// writes Job.NoPush with it in the transaction of the end (RecordNoPush). Only
+	// DurableClaimer.EndWithoutPush sets it.
+	NoPush NoPushCause
 	// Reported is true for the end that the holder of the claim reported as
 	// the result of the phase. Only such an end can confirm a change. Each
 	// other end of a phase that began a change leaves the change hold of the
@@ -120,7 +125,7 @@ type OperationEnd struct {
 // Validate returns ErrInvalid for an end that names no operation, no owner or
 // no token, or a kind that is unknown, for a delay that its kind cannot have, for a
 // Refusal that does not count as a refusal, and for an Avoid on another end than a
-// refused release.
+// refused release, or for an invalid NoPush.
 func (e *OperationEnd) Validate() error {
 	if err := e.UnstoredState.Validate(); err != nil {
 		return err
@@ -137,11 +142,11 @@ func (e *OperationEnd) Validate() error {
 	if e.Delay != 0 {
 		return e.validateDelay()
 	}
-	if e.Avoid != nil {
+	if e.Avoid != nil && e.NoPush == "" {
 		return e.validateAvoid()
 	}
 
-	return nil
+	return e.checkNoPush()
 }
 
 // Refuse returns refusals with the refusal of e at the end, at the time now of the
@@ -165,6 +170,8 @@ func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
 	return append(out, last)
 }
 
+// validateClaim returns ErrInvalid for an end that names no operation, no owner
+// or no token.
 func (e *OperationEnd) validateClaim() error {
 	if e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0 {
 		return fmt.Errorf("%w: the end of an operation needs a claim with an operation, an owner and a token",
@@ -186,7 +193,8 @@ func (e *OperationEnd) validateKind() error {
 // cannot have. The store applies one rule to the operation: of a delay and an Avoid, one
 // would get lost.
 func (e *OperationEnd) validateDelay() error {
-	if e.Delay < 0 || e.Delay > MaxPostpone || e.Kind != EndRelease || e.Refusal != "" || e.Avoid != nil {
+	if e.Delay < 0 || e.Delay > MaxPostpone || e.Kind != EndRelease || e.Refusal != "" || e.Avoid != nil ||
+		e.NoPush != "" {
 		return fmt.Errorf("%w: the end %q of operation %s cannot have a delay of %s", ErrInvalid, e.Kind,
 			e.Claim.Operation, e.Delay)
 	}
@@ -225,11 +233,49 @@ func (c *Change) ValidateClaim() error {
 	}
 }
 
+// SetsReason reports whether the store replaces the reason of the job with c.Reason when
+// c moves the job to the state to, with the phase current of phases. An end records why
+// the job ended, a replan why it plans again, and a wait for the next try why it waits.
+// The claim or the hold of a phase that changes resources then clears the text of that
+// wait. Dispatch already clears the replan reason through SetsReason.
+func (c *Change) SetsReason(to State, phases []Phase, current int) bool {
+	if to.Terminal() || c.Event == EventReplan || c.Event == EventDefer {
+		return true
+	}
+
+	stops := c.Event == EventClaim || c.Event == EventHold
+
+	return stops && current >= 0 && current < len(phases) && phases[current].Kind.Changes()
+}
+
+// ValidateDefer returns ErrInvalid for an EventDefer on j that does not say why the
+// phase waits, or whose end does not give the operation back after a pause. Without
+// the pause, the next poll takes the same operation again and no other job of the
+// pool runs. It also refuses a phase whose change began.
+//
+// Defense in depth: the claimer fails a phase that began a change and never lets it
+// wait. This check stays so that a new caller of the store cannot repeat a change, and
+// it does not rely on the claimer.
+func (c *Change) ValidateDefer(j *Job) error {
+	if j.Current < 0 || j.Current >= len(j.Phases) || !j.Phases[j.Current].Kind.Changes() ||
+		j.CurrentPhaseChangeBegan() {
+		return fmt.Errorf("%w: job %s has no phase that can wait for its change", ErrInvalid, j.ID)
+	}
+
+	if c.Reason == "" || c.End == nil || c.End.Kind != EndFail || c.End.Refusal != "" || c.End.Failure.Final ||
+		c.End.Failure.RetryAfter <= 0 {
+		return fmt.Errorf("%w: event %s needs a reason and an end with a pause", ErrInvalid, EventDefer)
+	}
+
+	return nil
+}
+
 // AllowsEnd reports whether ev can carry Change.End: the events that end or
 // give back a claimed phase.
 func AllowsEnd(ev Event) bool {
 	switch ev { //nolint:exhaustive // Every other event ends no claim.
-	case EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone, EventLastPhaseDone, EventDelivered:
+	case EventRelease, EventHeld, EventHold, EventDefer, EventBlocked, EventPhaseFailed, EventPhaseDone,
+		EventLastPhaseDone, EventDelivered:
 		return true
 	default:
 		return false
@@ -449,9 +495,9 @@ type Store interface {
 	// person before CancelDamaged. It returns ErrNotFound for an unknown
 	// job, and ErrInvalid for a row that decodes.
 	GetDamaged(ctx context.Context, id ID) (DamagedRow, namespace.Name, error)
-	// Apply makes c with Next, and appends e, in one transaction. It returns
+	// Apply makes c with Job.Next, and appends e, in one transaction. It returns
 	// ErrNotFound for an unknown job, ErrConflict when the job is not at
-	// c.Version, and the error of Next for an event that the state does not
+	// c.Version, and the error of Job.Next for an event that the state does not
 	// allow. It checks these rules in the transaction of the change:
 	//   - An approval of a destroy needs an MFA proof with no agent. The
 	//     proof must not be after the approval or the database clock, and
@@ -510,8 +556,19 @@ type Store interface {
 	//     of the plan phase before it and the state version that the plan read.
 	//     It is a UnitHeldError while another holder has a live claim or the lock
 	//     of the workspace, and ErrPlanStale, as in EventDispatch, for another
-	//     current state version. The caller applies EventBlocked after the first
-	//     and EventHold after the second. A takeover keeps the claim.
+	//     current state version. It is ErrStateEncryptionUnknown while the store does
+	//     not know whether the client encrypted the current state. The caller applies
+	//     EventBlocked after UnitHeld, EventHold after ErrPlanStale, and after
+	//     ErrStateEncryptionUnknown it reads the state and claims again. When it
+	//     cannot read the state now, it applies EventDefer. A takeover keeps the
+	//     claim.
+	//   - EventClaim and EventHold of a phase that changes resources replace the
+	//     reason of the job with c.Reason, so the text of an EventDefer goes away.
+	//   - EventDefer of a phase that changes resources, with c.Reason and with
+	//     c.End of the kind EndFail that is not final and has a pause: the phase
+	//     stays dispatched, and its operation runs again after the pause. It is
+	//     ErrInvalid for another phase or end, and when a claim of the phase
+	//     began a change.
 	//   - EventHold of a phase that changes resources, with c.End of the kind
 	//     EndComplete: it counts the claim, keeps its token in
 	//     Phase.HeldToken and clears the operation of the phase, so that the
@@ -542,8 +599,13 @@ type Store interface {
 	//   - EventClaim with c.Claim: it checks the claim in the same transaction,
 	//     before it applies the event (see Change.Claim). A claim that is not
 	//     live is ErrClaimLost, with durable.ErrClaimLost.
+	//   - EventClaim of a dispatched phase: ErrStarterClassified when the
+	//     starter of the job (Job.StartedByID) has a classification as a
+	//     service principal. The adapter reads it in the transaction of the
+	//     change. A takeover of a running phase is not refused.
 	//   - EventCancel of a job with a live durable operation: it applies
-	//     durable.Store.Cancel to the operation.
+	//     durable.Store.Cancel to the operation. A dispatched job whose earlier
+	//     claim began a change ends failed (Job.Next).
 	//   - EventMerged and EventDelivered: when the last final state version
 	//     of the unit closes the job (Job.ClosedBy), it also applies
 	//     EventStateObserved with that version, sets the Verification to

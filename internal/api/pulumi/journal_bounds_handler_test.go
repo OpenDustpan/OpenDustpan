@@ -32,6 +32,7 @@ func replayFixture(t *testing.T, replayer stack.JournalReplayer) updateFixture {
 		allowAll(),
 		tokenAuthenticator{},
 		fixtureOptions{
+			gate:   nil,
 			manual: nil, jobs: nil,
 			checker:   nil,
 			limit:     0,

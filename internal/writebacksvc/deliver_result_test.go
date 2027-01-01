@@ -41,6 +41,17 @@ func (w *delivery) mustRelease() {
 	}
 }
 
+// mustEndWithoutPush runs one phase of a canceled job and checks that the run said that its push
+// made no commit.
+func (w *delivery) mustEndWithoutPush(cause job.NoPushCause) {
+	w.t.Helper()
+
+	if err := w.runOnce(); err != nil || w.noPush != cause || w.released != 0 || w.outcome != nil || w.writes != 0 {
+		w.t.Fatalf("RunOnce = %v, no push = %q, released = %d, outcome = %+v; want the cause %q", err, w.noPush,
+			w.released, w.outcome, cause)
+	}
+}
+
 // TestDeliverCancelBetweenTries cancels the job after a search found no commit.
 // The next try must not write.
 func TestDeliverCancelBetweenTries(t *testing.T) {
@@ -71,7 +82,7 @@ func TestDeliverCancelBetweenTries(t *testing.T) {
 	// The cancel arrives after the record of the intent.
 	w := newPush(t)
 	w.afterIntent = func() { w.cancel = true }
-	w.mustRelease()
+	w.mustEndWithoutPush(job.NoPushNotSent)
 
 	if w.count("Commit") != 0 {
 		t.Errorf("calls = %v, want no Commit", w.calls)
@@ -83,7 +94,7 @@ func TestDeliverCancelBetweenTries(t *testing.T) {
 func TestDeliverUnknownPush(t *testing.T) {
 	t.Parallel()
 
-	for _, find := range [][]error{down(5), {forge.ErrAuth}, {forge.ErrTooLarge}} {
+	for _, find := range [][]error{down(5), refusedToken(2), {forge.ErrTooLarge}} {
 		w := newPush(t)
 		w.fail["Commit"], w.fail["FindCommit"] = down(1), find
 		w.after["Commit"] = func() { w.writes++ }
@@ -509,7 +520,7 @@ func TestDeliverFailedReviewSearch(t *testing.T) {
 	w := newDelivery(t)
 	w.open(jobBranch, mainRef)
 	w.reviews[0].State = forge.ReviewMerged
-	w.job.Phases[0].Claims, w.fail["FindReviewCommit"] = 1, []error{forge.ErrAuth}
+	w.job.Phases[0].Claims, w.fail["FindReviewCommit"] = 1, refusedToken(2)
 	w.mustFail("connection is not usable")
 
 	if w.count("Commit") != 0 || w.count("FindCommit") != 0 {

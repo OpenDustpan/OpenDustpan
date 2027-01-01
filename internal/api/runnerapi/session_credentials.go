@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -79,6 +80,10 @@ type issuedToken struct {
 	secret  jobtoken.Secret
 	expires time.Time
 	git     *protocol.GitCredential
+	// profiles are the values of the profiles of the job.
+	profiles profile.JobValues
+	// opened names the revisions that gave the values.
+	opened []protocol.AssignmentProfile
 }
 
 // issueInput is what the issue of the token of one step reads.
@@ -150,9 +155,13 @@ func (h *Handler) credentials(w http.ResponseWriter, r *http.Request, c *call) {
 
 	h.logger.InfoContext(ctx, "launcher got a job token", slog.String("session", c.session.ID),
 		slog.String("step", req.Step))
-	h.writeJSON(ctx, w, http.StatusOK, protocol.CredentialsResponse{
+
+	out := protocol.CredentialsResponse{
 		Token: got.secret.Reveal(), ExpiresAt: got.expires.UTC(), Files: nil, Git: got.git,
-	})
+		Variables: nil, Values: nil, Secrets: nil, Profiles: got.opened, Withheld: nil,
+	}
+	addProfiles(&out, &got.profiles)
+	h.writeJSON(ctx, w, http.StatusOK, out)
 }
 
 // tokenJob returns the job of the phase sp, which must still take new credentials.
@@ -217,17 +226,9 @@ func (h *Handler) issueToken(
 		return none, failure
 	}
 
-	if sp.claim.Phase < 0 || sp.claim.Phase >= len(j.Phases) {
-		err = fmt.Errorf("%w: job %s has no phase %d", runner.ErrInvalid, j.ID, sp.claim.Phase)
-
-		return none, &credentialsFailure{err: err, job: jobID, reason: reasonUnknownStep}
-	}
-
-	st, ok := stepOfPhase(&j, sp.claim.Phase, step)
-	if !ok {
-		err = fmt.Errorf("%w: the phase has no step of this name", runner.ErrInvalid)
-
-		return none, &credentialsFailure{err: err, job: jobID, reason: reasonUnknownStep}
+	st, stepFailure := toolStepOf(&j, sp.claim.Phase, step)
+	if stepFailure != nil {
+		return none, stepFailure
 	}
 
 	// Defense in depth: the store checks the live unit row too. This check
@@ -250,11 +251,18 @@ func (h *Handler) issueToken(
 	return h.issueWithGit(r, &issueInput{sess: sess, phase: &sp, job: &j, starter: &starter, step: st})
 }
 
-// issueWithGit gets the git credential of the step, then issues its job
-// token. The git credential comes first: a forge that does not answer fails
-// the request with no job token issued.
+// issueWithGit opens the profiles of the job, gets the git credential of the
+// step, and then issues its job token. The token comes last: a refused open, or
+// a forge that does not answer, fails the request with no job token issued. The
+// issue checks the claim and the job again, so a claim that ended during the open
+// fails the request too, and no value leaves the server.
 func (h *Handler) issueWithGit(r *http.Request, in *issueInput) (issuedToken, *credentialsFailure) {
 	var none issuedToken
+
+	profiles, failure := h.openProfiles(r, in)
+	if failure != nil {
+		return none, failure
+	}
 
 	git, failure := h.gitCredential(r, in)
 	if failure != nil {
@@ -266,7 +274,7 @@ func (h *Handler) issueWithGit(r *http.Request, in *issueInput) (issuedToken, *c
 		return none, failure
 	}
 
-	got.git = git
+	got.git, got.profiles, got.opened = git, profiles, assignmentProfiles(in.job.Spec.Profiles)
 
 	return got, nil
 }
@@ -407,7 +415,7 @@ func (h *Handler) issue(r *http.Request, in *issueInput) (issuedToken, *credenti
 		ExpiresAt: stepDeadline, Fence: in.phase.claim.Fence, Entry: e,
 	})
 	if err == nil {
-		return issuedToken{secret: secret, expires: expires, git: nil}, nil
+		return issuedToken{secret: secret, expires: expires, git: nil, profiles: none.profiles, opened: nil}, nil
 	}
 
 	switch {

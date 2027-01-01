@@ -122,9 +122,14 @@ func checkStartedGeneration(t *testing.T, s StateStore, sessions *session.Sessio
 		generation uint64
 		stored     bool
 	}{{0, false}, {0, true}, {want, false}} {
+		var stored *session.ProviderConfig
+		if tc.stored {
+			used := newProviderConfig("corp")
+			stored = &used
+		}
 		got, _, err := sessions.Start(t.Context(), entry("ses-1", at(5)), session.Start{
 			AuthTime: at(5), PrincipalID: "prn-1", Provider: "corp", SourceIP: "192.0.2.1", UserAgent: "test",
-			Generation: tc.generation, Stored: tc.stored, Alert: nil, Reason: "",
+			Generation: tc.generation, Stored: stored, Alert: nil, Reason: "",
 		})
 		if err != nil {
 			t.Fatalf("start with %+v: %v", tc, err)

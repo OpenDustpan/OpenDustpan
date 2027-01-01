@@ -54,6 +54,10 @@ type Subject struct {
 	// BreakGlassAccount is true for a session of a break-glass account.
 	// Such a session is outside the access limits, and meets each gate.
 	BreakGlassAccount bool
+	// Housekeeping is true for a housekeeping principal of the server that acts
+	// in the process of the server. An access limit holds for it only when the
+	// text of the limit names the credential kind CredentialServer.
+	Housekeeping bool
 	// Job is the job of a job token, and nil for each other credential.
 	Job *JobClaim
 }
@@ -235,6 +239,7 @@ type Service struct {
 	units      UnitSource
 	subjects   SubjectSource
 	fences     FenceSource
+	namespaces func(ctx context.Context) ([]namespace.Name, error)
 	kindReader KindReader
 	isDev      DevSubjectMatcher
 	breakGlass BreakGlassStore
@@ -251,6 +256,9 @@ type ServiceConfig struct {
 	Units     UnitSource
 	Subjects  SubjectSource
 	Fences    FenceSource
+	// Namespaces returns the name of each namespace of the installation, and its
+	// store errors wrapped. A list of every namespace checks each one for a limit.
+	Namespaces func(ctx context.Context) ([]namespace.Name, error)
 	// KindReader reads the installation kind. Evaluate reads it once for each
 	// call.
 	KindReader KindReader
@@ -288,10 +296,19 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}
 
 	s := &Service{
-		breakGlass: bg, authz: nil,
-		store: cfg.Store, engine: cfg.Engine, producers: slices.Clone(cfg.Producers), units: cfg.Units,
-		subjects: cfg.Subjects, fences: cfg.Fences, kindReader: cfg.KindReader, isDev: cfg.IsDev, now: now,
-		log: cfg.Log,
+		breakGlass: bg,
+		authz:      nil,
+		store:      cfg.Store,
+		engine:     cfg.Engine,
+		producers:  slices.Clone(cfg.Producers),
+		units:      cfg.Units,
+		subjects:   cfg.Subjects,
+		fences:     cfg.Fences,
+		namespaces: cfg.Namespaces,
+		kindReader: cfg.KindReader,
+		isDev:      cfg.IsDev,
+		now:        now,
+		log:        cfg.Log,
 	}
 
 	// The access limits hold for the break-glass action too, so the grants of
@@ -307,7 +324,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 // logger, is nil.
 func checkPorts(cfg *ServiceConfig) error {
 	if cfg.Store == nil || cfg.Engine == nil || cfg.Units == nil || cfg.Subjects == nil || cfg.Fences == nil ||
-		cfg.KindReader == nil || cfg.IsDev == nil || cfg.Log == nil {
+		cfg.Namespaces == nil || cfg.KindReader == nil || cfg.IsDev == nil || cfg.Log == nil {
 		return fmt.Errorf("%w: the gate service needs each port and a logger", ErrInvalid)
 	}
 
@@ -530,9 +547,9 @@ type limitedAuthorizer struct {
 }
 
 // LimitedAuthorizer returns an identity.Authorizer that asks inner first,
-// and asks svc for the access limits when inner allows. ListObjects gives
-// the scope of inner and does not filter it by the access limits, so its
-// callers Authorize the namespace of the list first.
+// and asks svc for the access limits when inner allows. ListObjects leaves out a
+// namespace that a limit forbids, for an action on namespaces only. The caller of
+// a list of other objects asks identity.Probe for each object.
 //
 //nolint:ireturn // The decorator is an identity.Authorizer, and its callers take that port.
 func LimitedAuthorizer(inner identity.Authorizer, svc *Service) identity.Authorizer {
@@ -669,6 +686,15 @@ func ProbeLimits(
 	return nil
 }
 
+// LimitsExist reports whether an access limit can refuse a call that authz decides. A
+// list asks it before it reads what ProbeLimits needs for each object. It returns true
+// when the server cannot read whether a limit exists: ProbeLimits then decides.
+func LimitsExist(ctx context.Context, authz identity.Authorizer) bool {
+	limited, ok := authz.(limitedAuthorizer)
+
+	return ok && !limited.svc.noLimits(ctx)
+}
+
 // decideAccess is CheckAccess, or ProbeAccess when how records nothing.
 func (s *Service) decideAccess(ctx context.Context, call AccessCall, how recording) error {
 	// A server with no access limit in any scope needs no more reads. When it
@@ -732,19 +758,4 @@ func limitDenial(err error) error {
 	}
 
 	return err
-}
-
-// ListObjects returns the scope of inner, with no filter of the access
-// limits.
-func (a limitedAuthorizer) ListObjects(
-	ctx context.Context,
-	p identity.Principal,
-	action identity.Action,
-) (identity.Scope, error) {
-	scope, err := a.inner.ListObjects(ctx, p, action)
-	if err != nil {
-		return identity.Scope{}, fmt.Errorf("grants: %w", err)
-	}
-
-	return scope, nil
 }

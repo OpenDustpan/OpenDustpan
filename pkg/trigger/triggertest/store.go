@@ -48,6 +48,7 @@ func storeCases() []suiteCase {
 		{"store: a write appends an audit entry", caseAudit},
 		{"store: the last saver round trips and a replace sets the new saver", caseLastSaver},
 		{"store: put refuses a saver that is empty, too long, hidden, not UTF-8 or a service principal", casePutSaver},
+		{"store: put refuses an author with a classification", caseClassifiedAuthor},
 		{"store: put refuses an audit entry of another namespace and an invalid entry", casePutAuditEntry},
 		{"store: put refuses a saver ID that is empty, too long, hidden or not UTF-8", casePutSaverID},
 		{
@@ -652,6 +653,44 @@ func caseAudit(t *testing.T, h Harness, _ *Recorder) {
 	if got := h.Audited(t, string(acme)); got != twoAudited {
 		t.Fatalf("audit entries after a delete = %d, want %d", got, twoAudited)
 	}
+}
+
+// caseClassifiedAuthor saves with an author that has a classification: new
+// triggers of each kind and a replace of a trigger of another author. No
+// trigger here has a run-as principal.
+func caseClassifiedAuthor(t *testing.T, h Harness, _ *Recorder) {
+	t.Helper()
+
+	fence := h.Namespace(t, string(acme))
+	a, b := unit(acme, "a"), unit(acme, "b")
+	kept := scheduleTrigger("s1", a)
+	putAll(t, h, fence, kept)
+	h.Classify(t, SaverIDOf(grace))
+
+	before := audited(t, h)
+
+	refused := []trigger.Trigger{
+		scheduleTrigger("s1", a), scheduleTrigger("s2", a), followsTrigger("f1", b, a), reviewTrigger("r1", a),
+	}
+	for i := range refused {
+		tr := &refused[i]
+		tr.LastSaver, tr.LastSaverID = grace, SaverIDOf(grace)
+		err := h.Store.Put(t.Context(), *tr, fence, auditOf("trigger:put"))
+		wantErr(t, "put "+string(tr.ID), err, trigger.ErrSaverClassified)
+	}
+
+	if n := audited(t, h); n != before {
+		t.Errorf("audit entries = %d, want %d", n, before)
+	}
+
+	got, err := h.Store.List(t.Context(), a)
+	must(t, "list", err)
+
+	if len(got) != 1 || got[0] != kept {
+		t.Errorf("triggers = %+v, want only the trigger of the other author", got)
+	}
+
+	putAll(t, h, fence, scheduleTrigger("s3", a))
 }
 
 func caseLastSaver(t *testing.T, h Harness, _ *Recorder) {

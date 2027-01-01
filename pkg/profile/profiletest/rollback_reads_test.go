@@ -208,10 +208,10 @@ func TestRollbackFaults(t *testing.T) {
 	}
 }
 
-// TestRollbackRefusalHidesTheFaultOfItsEntry rolls back to a revision that imports a
+// TestRollbackRefusalReturnsTheFaultOfItsEntry rolls back to a revision that imports a
 // profile that is gone, as a caller with no profile:read, while the audit store is
-// down. The answer is the same denial as with a working store.
-func TestRollbackRefusalHidesTheFaultOfItsEntry(t *testing.T) {
+// down. The audit fault replaces the denial.
+func TestRollbackRefusalReturnsTheFaultOfItsEntry(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
@@ -225,15 +225,15 @@ func TestRollbackRefusalHidesTheFaultOfItsEntry(t *testing.T) {
 	f.m.failAppend = true
 
 	_, _, got := f.svc.Rollback(t.Context(), actor("writeonly"), target, 2, 1)
-	if got == nil || got.Error() != want.Error() || errors.Is(got, errAppend) {
-		t.Errorf("rollback = %v, want only %v", got, want)
+	if !errors.Is(got, errAppend) || errors.Is(got, identity.ErrDenied) {
+		t.Errorf("rollback = %v, want only %v", got, errAppend)
 	}
 }
 
-// TestSaveRefusalHidesTheFaultOfItsEntry proves that a create and a save with a read
-// that the checks refuse answer the refusal when the audit entry cannot be written.
+// TestSaveRefusalReturnsTheFaultOfItsEntry proves that a create and a save with a read
+// that the checks refuse answer the fault when the audit entry cannot be written.
 // The write of the entry has a fault, or the read of the namespace before it.
-func TestSaveRefusalHidesTheFaultOfItsEntry(t *testing.T) {
+func TestSaveRefusalReturnsTheFaultOfItsEntry(t *testing.T) {
 	t.Parallel()
 
 	const hidden = "schemaVersion: 1\nimports: [hidden-base]\n"
@@ -257,8 +257,8 @@ func TestSaveRefusalHidesTheFaultOfItsEntry(t *testing.T) {
 				profile.Change{Base: 1, Document: []byte(hidden), Reason: ""})
 
 			for call, err := range map[string]error{"create": createErr, "save": saveErr} {
-				if !errors.Is(err, profile.ErrInvalid) || errors.Is(err, tc.fault) {
-					t.Errorf("%s = %v, want the refusal with no fault %v", call, err, tc.fault)
+				if errors.Is(err, profile.ErrInvalid) || !errors.Is(err, tc.fault) {
+					t.Errorf("%s = %v, want only the fault %v", call, err, tc.fault)
 				}
 			}
 		})

@@ -107,17 +107,24 @@ func TestKeepOutputRefusesAnIncompleteOutput(t *testing.T) {
 func TestValidOutputProgram(t *testing.T) {
 	t.Parallel()
 
-	good := protocol.Output{Kind: "plan-display", Path: "", Args: []string{"tofu", "show"}, Needed: false}
+	good := protocol.Output{
+		Kind:           "plan-display",
+		Path:           "",
+		Args:           []string{"tofu", "show"},
+		StandardOutput: false,
+		Needed:         false,
+	}
 	if !validOutputProgram(good) {
 		t.Fatal("the check refuses a good program")
 	}
 
 	for name, change := range map[string]func(o *protocol.Output){
-		"the plan to apply": func(o *protocol.Output) { o.Kind = "plan-apply" },
-		"a path too":        func(o *protocol.Output) { o.Path = "plan.json" },
-		"a relative path":   func(o *protocol.Output) { o.Args = []string{"bin/tofu"} },
-		"a NUL byte":        func(o *protocol.Output) { o.Args = []string{"tofu", "a\x00"} },
-		"no program":        func(o *protocol.Output) { o.Args = []string{""} },
+		"the plan to apply":   func(o *protocol.Output) { o.Kind = "plan-apply" },
+		"standard output too": func(o *protocol.Output) { o.StandardOutput = true },
+		"a path too":          func(o *protocol.Output) { o.Path = "plan.json" },
+		"a relative path":     func(o *protocol.Output) { o.Args = []string{"bin/tofu"} },
+		"a NUL byte":          func(o *protocol.Output) { o.Args = []string{"tofu", "a\x00"} },
+		"no program":          func(o *protocol.Output) { o.Args = []string{""} },
 	} {
 		o := good
 		change(&o)
@@ -197,7 +204,7 @@ func planRun(t *testing.T, steps ...protocol.Step) *phaseRun {
 func displayFrom(name string, args ...string) protocol.Step {
 	s := stepOf()
 	s.Name, s.Timeout = name, protocol.FromStd(time.Minute)
-	s.Outputs = []protocol.Output{{Kind: "plan-display", Path: "", Args: args, Needed: false}}
+	s.Outputs = []protocol.Output{{Kind: "plan-display", Path: "", Args: args, StandardOutput: false, Needed: false}}
 
 	return s
 }
@@ -415,5 +422,62 @@ func TestRunOutputDropsTheErrorOutput(t *testing.T) {
 	if res := r.runOutput(t.Context(), &step, cmd, k, log); cmd.Process == nil || cmd.Stderr != nil {
 		t.Fatalf("result = %+v, started = %v, error output = %v, want a start and none", res, cmd.Process != nil,
 			cmd.Stderr)
+	}
+}
+
+func TestLauncherRefusesStandardOutput(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*protocol.Assignment, *protocol.Step){
+		"capture unavailable": nil,
+		"tool":                func(a *protocol.Assignment, _ *protocol.Step) { a.Tool = "opentofu" },
+		"phase":               func(a *protocol.Assignment, _ *protocol.Step) { a.Phase = "apply" },
+		"part":                func(_ *protocol.Assignment, s *protocol.Step) { s.Outputs[0].Kind = "plan-apply" },
+		"role":                func(_ *protocol.Assignment, s *protocol.Step) { s.Role = "hook" },
+		"custom":              func(_ *protocol.Assignment, s *protocol.Step) { s.Name = "custom" },
+		"path":                func(_ *protocol.Assignment, s *protocol.Step) { s.Outputs[0].Path = "plan" },
+		"program":             func(_ *protocol.Assignment, s *protocol.Step) { s.Outputs[0].Args = []string{"true"} },
+		"missing":             func(_ *protocol.Assignment, s *protocol.Step) { s.Outputs = nil },
+		"secrets": func(_ *protocol.Assignment, s *protocol.Step) {
+			s.Outputs = nil
+			s.Args = []string{"pulumi", "install", "--show-secrets"}
+		},
+		"save": func(_ *protocol.Assignment, s *protocol.Step) {
+			s.Outputs = nil
+			s.Args = []string{"pulumi", "preview", "--save-plan=x"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := stepOf()
+			st.Name, st.Role = "preview", "tool"
+			st.Args = []string{
+				"pulumi",
+				"preview",
+				"--non-interactive",
+				"--stack=acme/web/dev",
+				"--json",
+				"--show-sames",
+				"--show-replacement-steps",
+			}
+			st.Outputs = []protocol.Output{
+				{Kind: "plan-display", StandardOutput: true, Args: nil, Path: "", Needed: false},
+			}
+			valid := assignmentOf("job-1", "plan")
+			valid.Tool, valid.Unit, valid.Steps = "pulumi", "pulumi:acme/web/dev", []protocol.Step{st}
+			r := guardRun(t, newGuardTransport(), valid)
+			a := &r.sess.Assignment
+			s := &a.Steps[0]
+			if change != nil {
+				change(a, s)
+			}
+			err := r.checkOutputs(s)
+			want := protocol.ErrDisplay.Error()
+			if change == nil {
+				want = "cannot capture"
+			}
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("start check = %v, want %s", err, want)
+			}
+		})
 	}
 }

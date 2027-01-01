@@ -34,6 +34,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/session/sessiontest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -148,6 +149,11 @@ func RunBackup(t *testing.T, newStore BackupFactory) {
 		{name: "canceled operations fail their running rows", test: testBackupFailEndedCanceled},
 		{name: "live operations keep their running rows", test: testBackupFailEndedLive},
 		{name: "an expired claim keeps its running row", test: testBackupFailEndedExpiredClaim},
+		{name: "a failed backup has one audit entry", test: testBackupFailedEntry},
+		{name: "a refused end of a backup has no audit entry", test: testBackupRefusedEndNoEntry},
+		{name: "an ended operation gives one audit entry", test: testBackupEndedEntry},
+		{name: "a backup starts after a failed one", test: testBackupAfterFailed},
+		{name: "the last good backup is the newest that succeeded", test: testLastGoodBackup},
 		{name: "a backup row survives close and reopen", test: testBackupRowSurvivesReopen},
 		{name: "the running work read returns none for an empty store", test: testRunningNone},
 		{name: "the running work read returns the running backup", test: testRunningBackup},
@@ -832,14 +838,31 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 func requireSeededDelivery(t *testing.T, s BackupStore, acme namespace.Name) {
 	t.Helper()
 
-	keeper, ok := s.(interface{ NotificationSinks() notify.SinkStore })
+	got, ok := seededDelivery(t, s, acme)
 	if !ok {
 		return
 	}
 
+	if got.Redeliveries != seedDeliveryRedeliveries {
+		t.Fatalf("redeliveries of the restored delivery = %d, want %d", got.Redeliveries, seedDeliveryRedeliveries)
+	}
+}
+
+// seededDelivery reads the seeded delivery of s. It reports false for a store
+// with no notification port.
+func seededDelivery(t *testing.T, s BackupStore, acme namespace.Name) (notify.Delivery, bool) {
+	t.Helper()
+
+	var none notify.Delivery
+
+	keeper, ok := s.(interface{ NotificationSinks() notify.SinkStore })
+	if !ok {
+		return none, false
+	}
+
 	deliveries, ok := keeper.NotificationSinks().(notify.Deliveries)
 	if !ok {
-		return
+		return none, false
 	}
 
 	ns := mustGetNamespace(t, s, acme)
@@ -856,10 +879,7 @@ func requireSeededDelivery(t *testing.T, s BackupStore, acme namespace.Name) {
 		t.Fatalf("history of %s holds no delivery %s: %+v", seedSubscriptionID, seedDeliveryID, got)
 	}
 
-	if got[i].Redeliveries != seedDeliveryRedeliveries {
-		t.Fatalf("redeliveries of the restored delivery = %d, want %d",
-			got[i].Redeliveries, seedDeliveryRedeliveries)
-	}
+	return got[i], true
 }
 
 // DriftSeeder is the capability of a backup store that can write a drift result
@@ -1286,7 +1306,7 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			ClientID:     "dustpan",
 			SealedSecret: []byte("sealed secret"),
 			Scopes:       []string{"profile"},
-			OAuth: session.OAuthSettings{
+			Directory:    nil, OAuth: session.OAuthSettings{
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
 			},
@@ -1320,6 +1340,7 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			ClientID:     "dustpan",
 			SealedSecret: []byte("sealed secret of hub"),
 			Scopes:       []string{"read:user"},
+			Directory:    nil,
 			OAuth: session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 				AuthorizationURL: "https://hub.example/login/oauth/authorize",
 				TokenURL:         "https://hub.example/login/oauth/access_token",
@@ -1335,15 +1356,27 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			HeaderKeyURL:         "",
 			HeaderSignerARN:      "",
 			HeaderClientID:       "",
-			HeaderTrustedProxies: nil, Unreadable: nil,
-			Version:    1,
-			AutoCreate: false,
-			Enabled:    true,
+			HeaderTrustedProxies: nil,
+			Unreadable:           nil,
+			Version:              1,
+			AutoCreate:           false,
+			Enabled:              true,
 		}
 
 		e = ServerChange(now(), "sign-in-provider:hub")
 		if err := pc.CreateProviderConfig(ctx, plain, e, allowReach); err != nil {
 			t.Fatalf("create plain OAuth sign-in provider: %v", err)
+		}
+
+		dir := sessiontest.NewDirectoryConfig("dir", "ldaps://dir.example.org")
+		createErr := pc.CreateProviderConfig(
+			ctx,
+			dir,
+			ServerChange(now(), "sign-in-provider:dir"),
+			allowReach,
+		)
+		if createErr != nil {
+			t.Fatalf("create LDAP sign-in provider: %v", createErr)
 		}
 	}
 }
@@ -1713,7 +1746,7 @@ func seedBackupRecord(t *testing.T, s BackupStore) backup.Record {
 	}
 
 	return mustFinishBackup(t, s, backupFinish{
-		ID: seeded.ID, State: backup.StateSucceeded, Error: "", EndedAt: now().Add(time.Hour), Attempt: "",
+		ID: seeded.ID, State: backup.StateSucceeded, EndedAt: now().Add(time.Hour), Attempt: "",
 	})
 }
 
@@ -1864,7 +1897,6 @@ func mustCreateBackup(t *testing.T, s BackupStore, r backup.Record) backup.Recor
 type backupFinish struct {
 	ID      backup.ID
 	State   backup.State
-	Error   string
 	EndedAt time.Time
 	Attempt string
 }
@@ -1898,14 +1930,29 @@ func mustFinishClaimed(t *testing.T, s BackupStore, claim durable.Claim, finish 
 		}
 	}
 
+	end := succeededEnd(finish.EndedAt, attempt)
+	if finish.State == backup.StateFailed {
+		end = failedEnd(finish.EndedAt)
+	}
+
 	got, err := s.FinishBackup(
-		t.Context(), claim.Step(backup.StepFinish), finish.ID, finish.State, finish.Error, finish.EndedAt, attempt,
+		t.Context(), claim.Step(backup.StepFinish), finish.ID, end,
 	)
 	if err != nil {
 		t.Fatalf("finish backup %s: %v", finish.ID, err)
 	}
 
 	return got
+}
+
+// succeededEnd returns the end of a good backup.
+func succeededEnd(at time.Time, attempt string) backup.End {
+	return backup.End{EndedAt: at, Failure: backup.Failure{}, Attempt: attempt}
+}
+
+// failedEnd returns the end of a failed backup.
+func failedEnd(at time.Time) backup.End {
+	return backup.End{EndedAt: at, Failure: backup.StoppedFailure(), Attempt: ""}
 }
 
 // backupStartRequest returns the start request of the operation that runs
@@ -2098,12 +2145,12 @@ func requireStillRunning(t *testing.T, s BackupStore, id backup.ID, claim durabl
 func mustFailEnded(t *testing.T, s BackupStore, endedAt time.Time) int {
 	t.Helper()
 
-	n, err := s.FailEndedBackups(t.Context(), endedAt)
+	ids, err := s.FailEndedBackups(t.Context(), endedAt)
 	if err != nil {
 		t.Fatalf("fail ended backups: %v", err)
 	}
 
-	return n
+	return len(ids)
 }
 
 // failBackupOperation ends the operation of claim failed with message.
@@ -2195,7 +2242,7 @@ func testBackupEndedShape(t *testing.T, newStore BackupFactory) {
 
 	endedAt := now().Add(time.Hour)
 	mustFinishBackup(t, s, backupFinish{
-		ID: running.ID, State: backup.StateSucceeded, Error: "", EndedAt: endedAt, Attempt: "",
+		ID: running.ID, State: backup.StateSucceeded, EndedAt: endedAt, Attempt: "",
 	})
 	requireEndedStored(t, witness, backup.TableBackups, running.ID.String(), endedAt)
 }
@@ -2231,7 +2278,6 @@ func testBackupRegistry(t *testing.T, newStore BackupFactory) {
 	finished := mustFinishClaimed(t, s, claim, backupFinish{
 		ID:      first.ID,
 		State:   backup.StateSucceeded,
-		Error:   "",
 		EndedAt: endedAt, Attempt: "",
 	})
 
@@ -2256,7 +2302,7 @@ func checkBackupFinishErrors(t *testing.T, s BackupStore, claim durable.Claim, i
 	ctx := t.Context()
 	probe := claim.Step("probe")
 
-	if _, err := s.FinishBackup(ctx, probe, id, backup.StateFailed, "again", endedAt, ""); !errors.Is(
+	if _, err := s.FinishBackup(ctx, probe, id, failedEnd(endedAt)); !errors.Is(
 		err, backup.ErrNotRunning,
 	) {
 		t.Fatalf("finish a finished backup: err = %v, want ErrNotRunning", err)
@@ -2265,7 +2311,7 @@ func checkBackupFinishErrors(t *testing.T, s BackupStore, claim durable.Claim, i
 	missing := backup.ID(ident.NewID("bkp-"))
 	missingProbe := bareBackupClaim(t, s, missing).Step("probe")
 
-	_, err := s.FinishBackup(ctx, missingProbe, missing, backup.StateFailed, "no", endedAt, "")
+	_, err := s.FinishBackup(ctx, missingProbe, missing, failedEnd(endedAt))
 	if !errors.Is(err, backup.ErrNotFound) {
 		t.Fatalf("finish a missing backup: err = %v, want ErrNotFound", err)
 	}
@@ -2302,11 +2348,10 @@ func failSecondBackup(t *testing.T, s BackupStore) backup.Record {
 	secondDone := mustFinishBackup(t, s, backupFinish{
 		ID:      second.ID,
 		State:   backup.StateFailed,
-		Error:   "copy blobs: connection reset",
 		EndedAt: failedAt, Attempt: "",
 	})
 
-	if secondDone.State != backup.StateFailed || secondDone.Error != "copy blobs: connection reset" ||
+	if secondDone.State != backup.StateFailed || secondDone.Error != backup.StoppedFailure().Text() ||
 		!secondDone.EndedAt.Equal(failedAt) {
 		t.Fatalf("failed backup = %+v, want the error text and end time", secondDone)
 	}
@@ -2347,7 +2392,7 @@ func testBackupOneRunning(t *testing.T, newStore BackupFactory) {
 	}
 
 	mustFinishBackup(t, s, backupFinish{
-		ID: first.ID, State: backup.StateSucceeded, Error: "", EndedAt: now(), Attempt: "",
+		ID: first.ID, State: backup.StateSucceeded, EndedAt: now(), Attempt: "",
 	})
 	mustCreateBackup(t, s, second)
 }
@@ -2478,7 +2523,7 @@ func testBackupFinishRecordsStep(t *testing.T, newStore BackupFactory) {
 	endedAt := now().Add(time.Hour)
 
 	finished := mustFinishClaimed(t, s, claim, backupFinish{
-		ID: r.ID, State: backup.StateSucceeded, Error: "", EndedAt: endedAt, Attempt: "",
+		ID: r.ID, State: backup.StateSucceeded, EndedAt: endedAt, Attempt: "",
 	})
 
 	if finished.State != backup.StateSucceeded || !finished.EndedAt.Equal(endedAt) {
@@ -2494,7 +2539,7 @@ func testBackupFinishRecordsStep(t *testing.T, newStore BackupFactory) {
 	}
 
 	_, err := s.FinishBackup(
-		t.Context(), claim.Step(backup.StepFinish), r.ID, backup.StateFailed, "again", endedAt.Add(time.Hour), "",
+		t.Context(), claim.Step(backup.StepFinish), r.ID, failedEnd(endedAt.Add(time.Hour)),
 	)
 	if !errors.Is(err, durable.ErrStepDone) {
 		t.Fatalf("finish with a recorded step: err = %v, want durable.ErrStepDone", err)
@@ -2734,7 +2779,7 @@ func refuseInvalidBackupAttempt(
 		// The finish refuses the same attempt before it compares it with the
 		// row: ErrInvalidAttempt, not ErrClaimLost.
 		_, finishErr := s.FinishBackup(
-			t.Context(), live.Step(backup.StepFinish), id, backup.StateSucceeded, "", now(), bad,
+			t.Context(), live.Step(backup.StepFinish), id, succeededEnd(now(), bad),
 		)
 		if !errors.Is(finishErr, backup.ErrInvalidAttempt) {
 			t.Fatalf("finish with invalid attempt %q: err = %v, want ErrInvalidAttempt", bad, finishErr)
@@ -2760,7 +2805,7 @@ func refuseFinishedBackupAttempt(
 	// A row that is not running reports ErrNotRunning and records no step.
 	// The running row finishes first: one backup runs at a time.
 	_, liveErr := s.FinishBackup(
-		t.Context(), live.Step(backup.StepFinish), id, backup.StateSucceeded, "", now(), attempt,
+		t.Context(), live.Step(backup.StepFinish), id, succeededEnd(now(), attempt),
 	)
 	if liveErr != nil {
 		t.Fatalf("finish backup %s: %v", id, liveErr)
@@ -2774,7 +2819,7 @@ func refuseFinishedBackupAttempt(
 	}
 
 	_, finishErr := s.FinishBackup(
-		t.Context(), failedClaim.Step(backup.StepFinish), failed.ID, backup.StateFailed, "stop", now(), "",
+		t.Context(), failedClaim.Step(backup.StepFinish), failed.ID, failedEnd(now()),
 	)
 	if finishErr != nil {
 		t.Fatalf("finish the failed row: %v", finishErr)
@@ -2803,8 +2848,10 @@ func testBackupFinishAttemptCompare(t *testing.T, newStore BackupFactory) {
 	}
 
 	_, err := s.FinishBackup(
-		t.Context(), claim.Step(backup.StepFinish), r.ID, backup.StateSucceeded, "", now().Add(time.Hour),
-		backup.AttemptOf(claim.Token+1),
+		t.Context(),
+		claim.Step(backup.StepFinish),
+		r.ID,
+		succeededEnd(now().Add(time.Hour), backup.AttemptOf(claim.Token+1)),
 	)
 	if !errors.Is(err, durable.ErrClaimLost) {
 		t.Fatalf("finish with another attempt: err = %v, want durable.ErrClaimLost", err)
@@ -2821,7 +2868,7 @@ func testBackupFinishAttemptCompare(t *testing.T, newStore BackupFactory) {
 	}
 
 	finished, err := s.FinishBackup(
-		t.Context(), claim.Step(backup.StepFinish), r.ID, backup.StateSucceeded, "", now().Add(time.Hour), attempt,
+		t.Context(), claim.Step(backup.StepFinish), r.ID, succeededEnd(now().Add(time.Hour), attempt),
 	)
 	if err != nil {
 		t.Fatalf("finish backup %s with the recorded attempt: %v", r.ID, err)
@@ -2857,7 +2904,7 @@ func testBackupFinishStaleClaim(t *testing.T, newStore BackupFactory) {
 	}
 
 	for name, fence := range fences {
-		_, err := s.FinishBackup(t.Context(), fence, r.ID, backup.StateSucceeded, "", endedAt, "")
+		_, err := s.FinishBackup(t.Context(), fence, r.ID, succeededEnd(endedAt, ""))
 		if !errors.Is(err, durable.ErrClaimLost) {
 			t.Fatalf("finish with %s: err = %v, want durable.ErrClaimLost", name, err)
 		}
@@ -2866,7 +2913,7 @@ func testBackupFinishStaleClaim(t *testing.T, newStore BackupFactory) {
 	}
 
 	mustFinishClaimed(t, s, live, backupFinish{
-		ID: r.ID, State: backup.StateSucceeded, Error: "", EndedAt: endedAt, Attempt: "",
+		ID: r.ID, State: backup.StateSucceeded, EndedAt: endedAt, Attempt: "",
 	})
 }
 
@@ -2884,7 +2931,7 @@ func testBackupFinishCanceled(t *testing.T, newStore BackupFactory) {
 	}
 
 	_, err := s.FinishBackup(
-		t.Context(), claim.Step(backup.StepFinish), r.ID, backup.StateSucceeded, "", now().Add(time.Hour), "",
+		t.Context(), claim.Step(backup.StepFinish), r.ID, succeededEnd(now().Add(time.Hour), ""),
 	)
 	if !errors.Is(err, durable.ErrCanceled) {
 		t.Fatalf("finish after a cancel: err = %v, want durable.ErrCanceled", err)
@@ -2929,7 +2976,7 @@ func testBackupFinishForeignFence(t *testing.T, newStore BackupFactory) {
 	}
 
 	for name, fence := range fences {
-		_, finishErr := s.FinishBackup(t.Context(), fence, r.ID, backup.StateSucceeded, "", now().Add(time.Hour), "")
+		_, finishErr := s.FinishBackup(t.Context(), fence, r.ID, succeededEnd(now().Add(time.Hour), ""))
 		if !errors.Is(finishErr, durable.ErrClaimLost) {
 			t.Fatalf("finish with a fence of an %s: err = %v, want durable.ErrClaimLost", name, finishErr)
 		}
@@ -2943,7 +2990,7 @@ func testBackupFinishForeignFence(t *testing.T, newStore BackupFactory) {
 	live := bareBackupClaim(t, s, otherBackup)
 	liveFence := live.Step(backup.StepFinish)
 
-	_, err = s.FinishBackup(t.Context(), liveFence, r.ID, backup.StateSucceeded, "", now().Add(time.Hour), "")
+	_, err = s.FinishBackup(t.Context(), liveFence, r.ID, succeededEnd(now().Add(time.Hour), ""))
 	if !errors.Is(err, durable.ErrClaimLost) {
 		t.Fatalf("finish with a live fence of another backup: err = %v, want durable.ErrClaimLost", err)
 	}
@@ -2955,44 +3002,38 @@ func testBackupFinishForeignFence(t *testing.T, newStore BackupFactory) {
 	}
 }
 
-// testBackupFinishRollsBack refuses a finish of a missing row and a finish
-// with a state that is not an end state, both with a live fence: the step
-// stays unrecorded, so the same fence finishes the row afterwards.
+// testBackupFinishRollsBack refuses a finish of a missing row with a live
+// fence. The running row stays as it is and ends afterwards.
 func testBackupFinishRollsBack(t *testing.T, newStore BackupFactory) {
 	t.Helper()
 
 	s := newStore(t)
 	r := newBackupRecord(backup.ID(ident.NewID("bkp-")), now())
 	claim := startBackupWithClaim(t, s, r)
-	fence := claim.Step(backup.StepFinish)
 	endedAt := now().Add(time.Hour)
 
 	missing := backup.ID(ident.NewID("bkp-"))
 	missingFence := bareBackupClaim(t, s, missing).Step(backup.StepFinish)
 
-	if _, err := s.FinishBackup(t.Context(), missingFence, missing, backup.StateFailed, "no", endedAt, ""); !errors.Is(
+	if _, err := s.FinishBackup(t.Context(), missingFence, missing, failedEnd(endedAt)); !errors.Is(
 		err, backup.ErrNotFound,
 	) {
 		t.Fatalf("finish a missing backup: err = %v, want ErrNotFound", err)
 	}
 
-	requireStillRunning(t, s, r.ID, claim)
-
-	if _, err := s.FinishBackup(t.Context(), fence, r.ID, backup.StateRunning, "", endedAt, ""); !errors.Is(
-		err, backup.ErrNotRunning,
-	) {
-		t.Fatalf("finish with the state running: err = %v, want ErrNotRunning", err)
+	if _, done := mustOperation(t, s, missingFence.Operation).Step(missingFence.Step); done {
+		t.Fatalf("the missing backup recorded step %q after a refusal", missingFence.Step)
 	}
 
 	requireStillRunning(t, s, r.ID, claim)
 
 	mustFinishClaimed(t, s, claim, backupFinish{
-		ID: r.ID, State: backup.StateSucceeded, Error: "", EndedAt: endedAt, Attempt: "",
+		ID: r.ID, State: backup.StateSucceeded, EndedAt: endedAt, Attempt: "",
 	})
 }
 
 // testBackupFailEndedFailed fails the running row of an operation that ended
-// failed, with the last error of the operation and the given end time. A
+// failed, with the fixed text of a stopped backup and the given end time. A
 // finished row stays as it is, and a second call finds nothing to change.
 func testBackupFailEndedFailed(t *testing.T, newStore BackupFactory) {
 	t.Helper()
@@ -3007,7 +3048,7 @@ func testBackupFailEndedFailed(t *testing.T, newStore BackupFactory) {
 	done := newBackupRecord(backup.ID(ident.NewID("bkp-")), now().Add(time.Hour))
 	doneClaim := startBackupWithClaim(t, s, done)
 	finished := mustFinishClaimed(t, s, doneClaim, backupFinish{
-		ID: done.ID, State: backup.StateSucceeded, Error: "", EndedAt: now().Add(2 * time.Hour), Attempt: "",
+		ID: done.ID, State: backup.StateSucceeded, EndedAt: now().Add(2 * time.Hour), Attempt: "",
 	})
 
 	running := newBackupRecord(backup.ID(ident.NewID("bkp-")), now())
@@ -3020,9 +3061,9 @@ func testBackupFailEndedFailed(t *testing.T, newStore BackupFactory) {
 	}
 
 	got := mustGetBackup(t, s, running.ID)
-	if got.State != backup.StateFailed || got.Error != "write blobs: connection reset" ||
+	if got.State != backup.StateFailed || got.Error != backup.EndedWithoutFinishText ||
 		!got.EndedAt.Equal(endedAt) || !got.StartedAt.Equal(running.StartedAt) || got.Target != running.Target {
-		t.Fatalf("backup of a failed operation = %+v, want failed with the operation error and end time", got)
+		t.Fatalf("backup of a failed operation = %+v, want failed with the constant text and the end time", got)
 	}
 
 	if untouched := mustGetBackup(t, s, done.ID); untouched != finished {
@@ -3173,7 +3214,6 @@ func testBackupRowSurvivesReopen(t *testing.T, newStore BackupFactory) {
 	finished := mustFinishBackup(t, s, backupFinish{
 		ID:      done.ID,
 		State:   backup.StateSucceeded,
-		Error:   "",
 		EndedAt: now().Add(2 * time.Hour), Attempt: "",
 	})
 	running := newBackupRecord(backup.ID(ident.NewID("bkp-")), now())

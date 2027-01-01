@@ -30,8 +30,9 @@ func restoreKind(t *testing.T, stores swapStores, kind RestoreKind, change func(
 
 	change()
 
-	if _, err := ps.dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
-		t.Fatalf("stage portable backup: %v", err)
+	_, stageErr := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
+	if stageErr != nil {
+		t.Fatalf("stage portable backup: %v", stageErr)
 	}
 
 	ApplyStagedAs(t, ps.dst, kind)
@@ -59,7 +60,8 @@ func newRunnerCase(t *testing.T, s RestoreStore) runnerCase {
 
 	seeder, ok := s.(RunnerSeeder)
 	if !ok {
-		t.Skip("the store keeps no runners")
+		skipPartialStore(t, s)
+		t.Fatal("the store keeps no runners")
 	}
 
 	ns := newNamespace(t, s, "acme")
@@ -74,8 +76,15 @@ func newRunnerCase(t *testing.T, s RestoreStore) runnerCase {
 func (c runnerCase) addPool(t *testing.T, name string) string {
 	t.Helper()
 
+	return c.addPoolFor(t, name, runner.PurposeJobs)
+}
+
+// addPoolFor creates a pool with purpose and returns its ID.
+func (c runnerCase) addPoolFor(t *testing.T, name string, purpose runner.Purpose) string {
+	t.Helper()
+
 	pool, err := c.ports.Pools.CreatePool(t.Context(), runner.Pool{
-		PodCheck: "", ID: "", Namespace: c.ns.Name, Name: name, Purpose: runner.PurposeJobs,
+		PodCheck: "", ID: "", Namespace: c.ns.Name, Name: name, Purpose: purpose,
 		Lease: runner.DefaultLease, Concurrency: 1, Isolation: []runner.Isolation{runner.IsolationKubernetes},
 		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
 		CreatedAt:      now(), UpdatedAt: now(),
@@ -365,7 +374,8 @@ func (e earlierRestore) write(t *testing.T, s RestoreStore) {
 
 	raw, ok := s.(rawExecer)
 	if !ok {
-		t.Skip("the store runs no raw statement")
+		skipPartialStore(t, s)
+		t.Fatal("the store runs no raw statement")
 	}
 
 	const id = backup.RestoreID("rst-aaaaaaaaaaaaaaaaaaaa")

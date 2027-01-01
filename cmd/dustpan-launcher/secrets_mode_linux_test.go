@@ -130,6 +130,7 @@ func testSecretsRefusal(t *testing.T, parent, mask, reason string) {
 			AllowFailure:     false,
 			ChangesResources: false,
 			CountResources:   false,
+			TakesValues:      false,
 			Outputs:          nil,
 		},
 	}

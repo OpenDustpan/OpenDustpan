@@ -55,8 +55,9 @@ type Route struct {
 	// refusal to the audit log.
 	Check func(r *http.Request, p identity.Principal, obj identity.Object) error
 	// Denied, when it is set with ObjectFor, runs after the wrapper denied
-	// the caller p. It gets the object that Resolve returned.
-	Denied func(r *http.Request, p identity.Principal, obj identity.Object)
+	// the caller p. It gets the object that Resolve returned. A fault that it
+	// returns is the answer in place of the denial.
+	Denied func(r *http.Request, p identity.Principal, obj identity.Object) error
 }
 
 const (
@@ -200,8 +201,8 @@ func (h *Handler) onSession(rt Route) Route {
 // endDeniedSession ends the open session in the path after the wrapper denied
 // its read. The service ends a session that it denies itself, but a denial of
 // the wrapper never reaches the service.
-func (h *Handler) endDeniedSession(r *http.Request, p identity.Principal, obj identity.Object) {
-	h.opens.EndDeniedSession(r.Context(), actorOf(r, p), obj.Namespace(), r.PathValue("session"))
+func (h *Handler) endDeniedSession(r *http.Request, p identity.Principal, obj identity.Object) error {
+	return h.opens.EndDeniedSession(r.Context(), actorOf(r, p), obj.Namespace(), r.PathValue("session"))
 }
 
 // readRoute makes one authorized GET row. A read does not take the
@@ -329,17 +330,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 
 	if rt.ObjectFor != nil {
 		steps.Authorize = func(r *http.Request, p identity.Principal, obj identity.Object) error {
-			target, err := rt.ObjectFor(r, p, obj)
-			if err != nil {
-				return err
-			}
-
-			err = h.kit().AuthorizeAll(r, p, target, rt.Actions)
-			if rt.Denied != nil && errors.Is(err, identity.ErrDenied) {
-				rt.Denied(r, p, obj)
-			}
-
-			return err
+			return h.authorizeFor(r, rt, p, obj)
 		}
 	}
 
@@ -356,6 +347,27 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	return route.Enforce(h.kit(), h.writeError, steps)
 }
 
+// authorizeFor authorizes each action of rt on the object that rt.ObjectFor returns
+// for the caller p, and runs rt.Denied after a denial. A fault of rt.Denied is then
+// the answer: a denial that no audit log holds must not look like a normal one.
+func (h *Handler) authorizeFor(r *http.Request, rt Route, p identity.Principal, obj identity.Object) error {
+	target, err := rt.ObjectFor(r, p, obj)
+	if err != nil {
+		return err
+	}
+
+	err = h.kit().AuthorizeAll(r, p, target, rt.Actions)
+	if rt.Denied == nil || !errors.Is(err, identity.ErrDenied) {
+		return err
+	}
+
+	if fault := rt.Denied(r, p, obj); fault != nil {
+		return fault
+	}
+
+	return err
+}
+
 // serveKeyed serves a mutating request that has the Idempotency-Key header.
 // The caller has authorized it: a replay never skips the check of the action.
 func (h *Handler) serveKeyed(
@@ -369,7 +381,9 @@ func (h *Handler) serveKeyed(
 		return
 	}
 
-	err := h.idem.Handle(w, r, idempotent.Call{
+	// ProfileID is empty for the namespace, the object of a create, and of a name that no
+	// profile has now.
+	err := h.idem.HandleObject(w, r, obj.ProfileID(), idempotent.Call{
 		Principal:    p.Subject,
 		Build:        rt.Answer(obj),
 		SecretAnswer: rt.SecretAnswer,

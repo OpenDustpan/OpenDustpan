@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -175,9 +176,16 @@ type Tx interface {
 	// match the stored ID. The caller checks the returned kind.
 	PrincipalKind(ctx context.Context, subject, expectedID string) (kind identity.Kind, found bool, err error)
 
+	// Classified reports whether the principal with the stable ID principalID
+	// has a classification as a service principal. An unknown principal has none.
+	Classified(ctx context.Context, principalID string) (bool, error)
+
 	// UnitNamespace returns the namespace of the live unit with the stable ID
 	// unitID, and false when no live unit has the ID.
 	UnitNamespace(ctx context.Context, unitID string) (namespace.Name, bool, error)
+
+	// ProfileLive reports that the namespace ns has the live profile id.
+	ProfileLive(ctx context.Context, ns namespace.Name, id profile.ID) (bool, error)
 
 	// Job returns the job id, and false when none exists.
 	Job(ctx context.Context, id job.ID) (Row, bool, error)
@@ -1082,7 +1090,9 @@ func RedactIn(
 		return history.Redaction{}, err
 	}
 
-	if found {
+	// A record with no target came from a backup and removed nothing. The new
+	// record takes its place (see InsertRedaction).
+	if found && len(existing.Targets) > 0 {
 		return existing, fmt.Errorf("%s: %w", target.What, history.ErrRedacted)
 	}
 

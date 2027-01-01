@@ -11,6 +11,8 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/pagetoken"
+	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -172,7 +174,9 @@ func decodeContinuation(token string, q stackListQuery) (stack.PageCursor, error
 // of r (see stackTagFilter), after the stack of the continuationToken of r.
 // The answer has a continuationToken while a later page exists, and null on
 // the last page.
-func (h *Handler) serveStackPage(ctx context.Context, w http.ResponseWriter, r *http.Request, q stackListQuery) {
+func (h *Handler) serveStackPage(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, p identity.Principal, q stackListQuery,
+) {
 	tag, filtered, tagErr := stackTagFilter(r.URL.Query())
 	if tagErr != nil {
 		h.writeError(ctx, w, tagErr)
@@ -203,7 +207,7 @@ func (h *Handler) serveStackPage(ctx context.Context, w http.ResponseWriter, r *
 		page.After = &after
 	}
 
-	stacks, err := h.stacks.Page(ctx, page)
+	stacks, err := h.unlimitedPage(ctx, p, page)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -221,4 +225,78 @@ func (h *Handler) serveStackPage(ctx context.Context, w http.ResponseWriter, r *
 	resp.Stacks = summarize(stacks)
 
 	h.writeJSON(ctx, w, http.StatusOK, resp)
+}
+
+// unlimitedPage returns the stacks of q without each stack whose read an access limit
+// refuses p. It reads on until it has q.Limit stacks or the store has no more, so the
+// continuation token never names a hidden stack and its absence means the last page.
+func (h *Handler) unlimitedPage(
+	ctx context.Context, p identity.Principal, q stack.PageQuery,
+) ([]stack.Stack, error) {
+	if !gate.LimitsExist(ctx, h.authz) {
+		return h.stacks.Page(ctx, q)
+	}
+
+	out := make([]stack.Stack, 0, q.Limit)
+
+	for {
+		rows, err := h.stacks.Page(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+
+		if out, err = h.appendUnlimited(ctx, p, out, rows, q.Limit); err != nil {
+			return nil, err
+		}
+
+		if len(out) >= q.Limit || len(rows) < q.PageLimit() {
+			return out, nil
+		}
+
+		last := rows[len(rows)-1].Ref
+		q.After = &stack.PageCursor{Namespace: last.Namespace, Project: last.Project, Name: last.Stack}
+	}
+}
+
+// appendUnlimited appends to out each stack of rows whose read no access limit refuses
+// p, until out holds limit stacks.
+func (h *Handler) appendUnlimited(
+	ctx context.Context, p identity.Principal, out, rows []stack.Stack, limit int,
+) ([]stack.Stack, error) {
+	for i := range rows {
+		if len(out) >= limit {
+			return out, nil
+		}
+
+		free, err := h.unlimited(ctx, p, &rows[i])
+		if err != nil {
+			return nil, err
+		}
+
+		if free {
+			out = append(out, rows[i])
+		}
+	}
+
+	return out, nil
+}
+
+// unlimited reports whether no access limit refuses p the read of st. A limit that the
+// server cannot read is an error, never an allow.
+func (h *Handler) unlimited(ctx context.Context, p identity.Principal, st *stack.Stack) (bool, error) {
+	obj, err := unitObject(st.Ref)
+	if err != nil {
+		return false, err
+	}
+
+	err = gate.ProbeLimits(ctx, h.authz, p, identity.ActionUnitRead, obj.WithUnitID(st.ID.String()))
+	if errors.Is(err, identity.ErrDenied) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("access limits of the stack %s: %w", st.Ref, err)
+	}
+
+	return true, nil
 }

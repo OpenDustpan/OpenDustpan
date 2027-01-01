@@ -581,6 +581,10 @@ type Checkpoint struct {
 	BlobKey blob.Key
 	// BlobSize is the size of the stored gzip bytes.
 	BlobSize int64
+	// Size is the size of the deployment before the compression. A read from the
+	// store fills it, and a write ignores it: the store takes the size of
+	// Deployment.
+	Size int64
 	// BlobMD5 is the MD5 of the stored gzip bytes, for backups.
 	BlobMD5 [md5.Size]byte
 	// AttemptStartedAt is the time at which the write attempt of the blob
@@ -593,6 +597,10 @@ type Checkpoint struct {
 	// with the state version it publishes for the write; a read gives it as
 	// zero.
 	Origin identity.StateOrigin
+	// Expect names the state that the write must replace, or is nil when the
+	// write expects none. The store checks it in the transaction of the write
+	// and does not keep it. A read gives it as nil.
+	Expect *StateDigest
 }
 
 // CheckpointInput is a checkpoint as a client submits it.

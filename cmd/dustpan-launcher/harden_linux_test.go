@@ -96,6 +96,7 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Profile:        "",
 				FileSet:        nil,
 				Variables:      false,
+				Profiles:       nil,
 			},
 		})
 	case r.URL.Path == protocol.PathSessionRenew:
@@ -167,6 +168,7 @@ func TestEachStepHasNoNewPrivs(t *testing.T) {
 			ChangesResources: false,
 			CountResources:   false,
 			Outputs:          nil,
+			TakesValues:      false,
 		})
 	}
 
@@ -319,7 +321,7 @@ func TestNoInheritedDescriptorReachesAStep(t *testing.T) {
 	srv := newSessionServer()
 	srv.steps = []protocol.Step{{
 		Name: "fds", Role: "hook", Args: []string{ls, "-1", "/proc/self/fd"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil, TakesValues: false,
 	}}
 
 	ts := httptest.NewTLSServer(srv)

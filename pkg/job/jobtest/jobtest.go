@@ -17,6 +17,7 @@ package jobtest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -76,6 +78,20 @@ type Harness struct {
 	// database. A harness whose database keeps none leaves it nil, and the cases of
 	// a start with a key do not run.
 	KeyRecords idempotency.Store
+	// Classes reads the classification of a principal. Run needs it and
+	// Classify. A harness that does not go to Run leaves both nil.
+	Classes starterClasses
+	// Classify gives the stored person with the ID a classification.
+	Classify func(t *testing.T, principalID string)
+	// Tokens is the store of the job tokens. A harness whose database keeps no
+	// job tokens leaves it nil, and the case of a classified starter then issues
+	// no token.
+	Tokens jobtoken.Store
+}
+
+// starterClasses reads the classification of a principal, for a claimer.
+type starterClasses interface {
+	IsClassified(ctx context.Context, principalID string) (bool, error)
 }
 
 // StateWriter writes the state of a unit through the store of its tool. The
@@ -143,11 +159,23 @@ type Domain interface {
 	// show what a takeover does after a begin that an earlier claim
 	// recorded.
 	RecordStepBegin(ctx context.Context, pc job.PhaseClaim, r job.StepRecord) error
+	// CreateProfile writes a live profile with the ID, with revision 1 and with
+	// no audit entry.
+	CreateProfile(ctx context.Context, ns namespace.Name, id string) error
+	// DeleteProfile deletes the profile with the ID, as profile.Store.Delete
+	// does, with the entry e.
+	DeleteProfile(ctx context.Context, fence namespace.Fence, id string, e audit.Entry) error
 	// DamageJobBody replaces the body of the job id with text that this
 	// version cannot decode, as a restore or another version of the server
 	// wrote it. The SQL adapters run a direct update of the body column; the
 	// suite uses it to put a damaged row in the store.
 	DamageJobBody(ctx context.Context, id job.ID) error
+	// CutJobBody removes the last byte of the body of the job id. The body
+	// does not decode, and it still holds the IDs of the profiles.
+	CutJobBody(ctx context.Context, id job.ID) error
+	// ReplaceInJobBody replaces each old in the body of the job id with text and
+	// checks nothing, as another version of the server can leave a row.
+	ReplaceInJobBody(ctx context.Context, id job.ID, old, text string) error
 	// SetJobUnitID replaces the unit ID of the stored row of the job id with
 	// unitID and checks nothing, as a restore or another version of the
 	// server can leave a row: a job row names its unit by the unit ID only.
@@ -184,6 +212,7 @@ func createRuleCases() []suiteCase {
 		{"a key with another request hash conflicts", testCreateKeyHashConflict},
 		{"a job that waits for approval is stored awaiting-approval", testCreateAwaitingApproval},
 		{"a job in another first state is refused", testCreateBadState},
+		{"Pulumi preview output", testPreviewOutput},
 		{"Create refuses a service principal's none approval of a destroy", testCreateNoneServiceDestroy},
 	}
 }
@@ -249,14 +278,83 @@ func namespaceCases() []suiteCase {
 	}
 }
 
+// pinCases returns the cases of the profile pins of a new job.
+func pinCases() []suiteCase {
+	return []suiteCase{
+		{"a create with the pin of another unit", testCreateForeignPins},
+		{"a repeat of a create with other profile pins gives the first job", testCreateKeyOtherPins},
+	}
+}
+
 // Run executes the conformance suite against harnesses from newHarness.
 func Run(t *testing.T, newHarness Factory) {
 	t.Helper()
 
-	cases := slices.Concat([]suiteCase{
+	cases := slices.Concat(
+		profileCases(),
+		coreCases(),
+		namespaceCases(),
+		pinCases(),
+		concurrentCases(),
+		freezeCases(),
+		denyStartCases(),
+		activeJobCases(),
+		createRuleCases(),
+		keyRetentionCases(),
+		reconcileCases(),
+		holdCases(),
+		planDecisionCases(),
+		approveCases(),
+		damagedCases(),
+		claimerCases(),
+		missingNamespaceCases(),
+		inventoryCases(),
+		cancelCases(),
+		sourceCases(),
+		endClaimCases(),
+		claimBoundCases(),
+		claimGateCases(),
+		claimStarterCases(),
+		claimCases(),
+		blockedCases(),
+		labelsCases(),
+		executionSourceCases(),
+		destroyResultCases(),
+	)
+
+	runCases(t, newHarness, cases)
+
+	// The in-memory job store fakes no state version, so it also implements
+	// no reader of one. A harness whose store reads final versions runs the
+	// cases of that port.
+	if _, ok := newHarness(t).Jobs.(job.FinalVersionReader); ok {
+		runCases(t, newHarness, finalVersionCases())
+	}
+
+	runNoticeCases(t, newHarness)
+
+	// A state version comes from the store of a tool. A harness without one
+	// runs no case that reads a version.
+	if newHarness(t).WriteState == nil {
+		return
+	}
+
+	runCases(t, newHarness, stateVersionCases())
+	runCases(t, newHarness, takeCases())
+}
+
+// coreCases returns the cases of a job create, its change and its phases.
+func coreCases() []suiteCase {
+	return []suiteCase{
 		{"create stores a queued job and get returns it", testCreateGet},
-		{"create keeps the trigger reference of a job, and a job with none reads back with none", testCreateTrigger},
-		{"create keeps the list of defaulted values, and a job with none reads back with none", testCreateDefaulted},
+		{
+			"create keeps the trigger reference of a job, and a job with none reads back with none",
+			testCreateTrigger,
+		},
+		{
+			"create keeps the list of defaulted values, and a job with none reads back with none",
+			testCreateDefaulted,
+		},
 		{"create keeps the ref protected flag, and an absent flag reads false", testCreateRefProtected},
 		{"get of an unknown ID is ErrNotFound", testGetUnknown},
 		{"two creates with one key and one spec give one job", testCreateKeyOnce},
@@ -300,30 +398,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a running job whose operation fails ends failed at the reconcile", testRunningOperationFails},
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
-	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), activeJobCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), planDecisionCases(), approveCases(), damagedCases(), claimerCases(),
-		missingNamespaceCases(), inventoryCases(), cancelCases(), sourceCases(),
-		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases(),
-		executionSourceCases(), destroyResultCases())
-
-	runCases(t, newHarness, cases)
-
-	// The in-memory job store fakes no state version, so it also implements
-	// no reader of one. A harness whose store reads final versions runs the
-	// cases of that port.
-	if _, ok := newHarness(t).Jobs.(job.FinalVersionReader); ok {
-		runCases(t, newHarness, finalVersionCases())
 	}
-
-	runNoticeCases(t, newHarness)
-
-	// A state version comes from the store of a tool. A harness without one
-	// runs no case that reads a version.
-	if newHarness(t).WriteState == nil {
-		return
-	}
-
-	runCases(t, newHarness, stateVersionCases())
-	runCases(t, newHarness, takeCases())
 }
 
 // blockedCases returns the cases of a job that a refused claim blocked.
@@ -386,6 +461,7 @@ func stateVersionCases() []suiteCase {
 		{"claimer: the claim of a plan phase records the state version", testClaimerPlanVersion},
 		{"the reconcile sends a queued job with a stale plan back to its plan phase", testReconcileStalePlan},
 		{"the reason of a replan names the state version of the plan and the current one", testReconcileReplanReason},
+		{"dispatch clears the replan reason before the next claim", testReplanReasonLifetime},
 		{"a damaged row does not stop a state version from closing the good jobs", testDamagedClose},
 		{"final version after a final write", testFinalVersionAfterFinal},
 		{"an intermediate version is not recorded", testFinalVersionIntermediate},
@@ -428,11 +504,46 @@ type fixture struct {
 	unit  identity.Object
 }
 
+// createNamespace creates the namespace name with the profiles of testPins.
+func createNamespace(t *testing.T, h Harness, name namespace.Name) (namespace.Fence, error) {
+	t.Helper()
+
+	fence, err := h.Domain.CreateNamespace(t.Context(), name)
+	if err != nil {
+		return namespace.Fence{}, fmt.Errorf("create namespace %s: %w", name, err)
+	}
+
+	return fence, createProfiles(t.Context(), h.Domain, name)
+}
+
+// createProfiles makes the profiles of testPins in the namespace.
+func createProfiles(ctx context.Context, d Domain, name namespace.Name) error {
+	for _, id := range []string{baseProfile, importedProfile, unitProfile} {
+		if err := d.CreateProfile(ctx, name, id); err != nil {
+			return fmt.Errorf("create profile %s: %w", id, err)
+		}
+	}
+
+	return nil
+}
+
+// NewPins makes three profiles in the namespace of unit and returns the pins of a
+// job that reads them. The suites of other ports use it.
+func NewPins(t *testing.T, d Domain, unit identity.Object) []job.ProfilePin {
+	t.Helper()
+
+	if err := createProfiles(t.Context(), d, unit.Namespace()); err != nil {
+		t.Fatal(err)
+	}
+
+	return testPins(unit)
+}
+
 // setUp creates the namespace acme with the unit network.
 func setUp(t *testing.T, h Harness) fixture {
 	t.Helper()
 
-	fence, err := h.Domain.CreateNamespace(t.Context(), "acme")
+	fence, err := createNamespace(t, h, "acme")
 	if err != nil {
 		t.Fatalf("CreateNamespace: %v", err)
 	}
@@ -466,18 +577,18 @@ func newJob(unit identity.Object, op job.Operation, key string) *job.Job {
 		Spec:        spec(unit, op),
 		State:       job.StateQueued,
 		Wait:        job.WaitNone, WaitsFor: "",
-		Reason:           "",
-		Phases:           make([]job.Phase, len(phases)),
-		Current:          0,
-		StartedBy:        "al",
-		Source:           job.SourceAPI,
-		Agent:            "",
-		AgentMode:        "",
-		BreakGlass:       nil,
-		Trigger:          nil,
-		Delivery:         nil,
-		Closed:           nil,
-		Intent:           nil,
+		Reason:     "",
+		Phases:     make([]job.Phase, len(phases)),
+		Current:    0,
+		StartedBy:  "al",
+		Source:     job.SourceAPI,
+		Agent:      "",
+		AgentMode:  "",
+		BreakGlass: nil,
+		Trigger:    nil,
+		Delivery:   nil,
+		Closed:     nil,
+		Intent:     nil, NoPush: nil,
 		Cleanup:          nil,
 		Verification:     job.VerificationNone,
 		VerificationNote: nil,
@@ -516,7 +627,7 @@ func spec(unit identity.Object, op job.Operation) job.Spec {
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 		}},
 		Pool:         "rpl-default",
-		Profile:      "prf-default",
+		Profiles:     testPins(unit),
 		Edits:        nil,
 		Delivery:     "",
 		Defaulted:    nil,
@@ -719,4 +830,83 @@ func freeze(t *testing.T, h Harness, f fixture) job.Freeze {
 	}
 
 	return fr
+}
+
+// baseProfile is the ID of the profile that the tests attach to the namespace.
+const baseProfile = "prf-1"
+
+const (
+	// importedProfile is the ID of the profile that baseProfile imports.
+	importedProfile = "prf-2"
+	// unitProfile is the ID of the profile that the tests attach to the unit.
+	unitProfile = "prf-3"
+)
+
+// testPins returns the profile pins of a test job: a profile of the namespace
+// with one import, and a profile of a unit.
+func testPins(unit identity.Object) []job.ProfilePin {
+	const imported = 7
+
+	read := job.ProfilePinRead{
+		By:        baseProfile,
+		Reference: "aws@stable",
+		Target:    job.ProfileRevision{ID: importedProfile, Name: "aws", Revision: imported},
+	}
+
+	base := mustPin(&job.ProfilePinParams{
+		Attachment: "pat-1", Authority: "prn-base", Object: identity.NamespaceObject(unit.Namespace()),
+		Root:  job.ProfileRevision{ID: baseProfile, Name: "shared/base", Revision: 1},
+		Reads: []job.ProfilePinRead{read},
+	})
+
+	// A unit of a fake can have no ID, and then no attachment names it.
+	if unit.UnitID() == "" {
+		return []job.ProfilePin{base}
+	}
+
+	return []job.ProfilePin{base, mustPin(&job.ProfilePinParams{
+		Attachment: "pat-2", Authority: "prn-network", Object: unit,
+		Root: job.ProfileRevision{ID: unitProfile, Name: "network", Revision: 1}, Reads: nil,
+	})}
+}
+
+func mustPin(p *job.ProfilePinParams) job.ProfilePin {
+	pin, err := job.NewProfilePin(*p)
+	if err != nil {
+		panic(err)
+	}
+
+	return pin
+}
+
+func testPreviewOutput(t *testing.T, h Harness) {
+	t.Helper()
+	f := setUp(t, h)
+	unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "pulumi", "web/dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.unit = unit
+	j := newJob(unit, job.OperationPlan, "")
+	step := &j.Spec.Steps[0]
+	const preview = "preview"
+	step.Name = preview
+	step.Args = []string{
+		"pulumi",
+		preview,
+		"--non-interactive",
+		"--stack=acme/web/dev",
+		"--json",
+		"--show-sames",
+		"--show-replacement-steps",
+	}
+	step.Outputs = []job.Output{job.StandardOutput()}
+	stored := create(t, h, f, j, nil)
+	got, err := h.Jobs.Get(t.Context(), stored.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Spec.Steps) != 1 || len(got.Spec.Steps[0].Outputs) != 1 || !got.Spec.Steps[0].Outputs[0].FromStep() {
+		t.Fatal("the job lost the preview output")
+	}
 }

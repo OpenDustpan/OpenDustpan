@@ -17,6 +17,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/stucktest"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -60,7 +61,7 @@ func stageOwnExport(t *testing.T) (*Store, string) {
 		t.Fatalf("export portable: %v", err)
 	}
 
-	if _, err := s.StagePortable(ctx, sink.read, sum, files, storetest.StageAs(t, s)); err != nil {
+	if _, err := s.StagePortable(ctx, sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s)); err != nil {
 		t.Fatalf("stage portable: %v", err)
 	}
 

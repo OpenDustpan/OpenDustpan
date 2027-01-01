@@ -53,6 +53,7 @@ func (f *claimFixture) registryFor(
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: f.workspaces, Versions: f.versions, Deleted: f.deleted, Manual: nil, Plans: plans, Store: f.store,
 		CheckApplyJob: checkApplyJob,
+		Clock:         nil,
 		Now:           func() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }, Lease: 0,
 	})
 	if err != nil {
@@ -264,6 +265,7 @@ func TestRegisterWithNoPlanDoesNotRelyOnTheStore(t *testing.T) {
 		Workspaces: f.workspaces, Versions: f.versions, Deleted: f.deleted, Manual: nil,
 		Plans: planAnswer("", false, claimplan.ErrUnproven), Store: laxStore{f.store},
 		CheckApplyJob: answerApplyJob(nil),
+		Clock:         nil,
 		Now:           func() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }, Lease: 0,
 	})
 	if err != nil {

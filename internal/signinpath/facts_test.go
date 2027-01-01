@@ -12,12 +12,14 @@ func TestFacts(t *testing.T) {
 	t.Parallel()
 
 	var zero signinpath.Facts
-	if got := signinpath.NewFacts(nil, nil); got != zero || got.ConfiguredProviders() != "" {
+	if got := signinpath.NewFacts(nil, nil); got != zero {
 		t.Fatalf("facts of an empty configuration = %+v, want the zero value", got)
 	}
 
-	got := signinpath.NewFacts([]string{"okta", "corp"}, new("false"))
-	if got.ConfiguredProviders() != "\ncorp\nokta\n" || got.StaticPasswordSignIn() != "false" {
+	none := signinpath.ProvidersOf(nil)
+
+	got := signinpath.NewFacts([]string{"okta", "corp"}, nil).SignIn(none, "")
+	if got.Providers != "\ncorp\nokta\n" {
 		t.Fatalf("facts = %+v", got)
 	}
 }

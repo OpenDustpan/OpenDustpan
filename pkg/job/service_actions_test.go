@@ -77,6 +77,17 @@ func checkCancelEntry(t *testing.T, r *rig) {
 	}
 }
 
+// cancelTellsCase is one case of TestServiceActionsCancelTellsOfAPush.
+type cancelTellsCase struct {
+	state    job.State
+	delivery job.Delivery
+	begun    bool
+	step     string
+	recorded bool
+	reason   string
+	want     string
+}
+
 // TestServiceActionsCancelTellsOfAPush cancels a write-back that waits for its
 // next claim after its delivery began. The reason names what to search for, also
 // when the reason of the caller is long. The audit entry keeps the reason of the caller.
@@ -88,48 +99,58 @@ func TestServiceActionsCancelTellsOfAPush(t *testing.T) {
 	long := strings.Repeat("x", audit.MaxReasonLen)
 	trailer := job.TrailerJob + ": " + string(approveID)
 
-	for _, tc := range []struct {
-		state    job.State
-		delivery job.Delivery
-		begun    bool
-		step     string
-		reason   string
-		want     string
-	}{
-		{job.StateDispatched, job.DeliveryDirectPush, true, job.WriteBackStepCommit, "wrong unit", trailer},
-		{job.StateDispatched, job.DeliveryDirectPush, true, job.WriteBackStepCommit, long, trailer},
-		{job.StateDispatched, job.DeliveryReviewRequest, true, job.WriteBackStepReview, "wrong unit", branch},
-		{job.StateDispatched, job.DeliveryDirectPush, false, "other", "wrong unit", ""},
-		{job.StateDispatched, job.DeliveryReviewRequest, true, job.WriteBackStepCommit, "wrong unit", ""},
+	for _, tc := range []cancelTellsCase{
+		{job.StateDispatched, job.DeliveryDirectPush, true, job.WriteBackStepCommit, false, "wrong unit", trailer},
+		{job.StateDispatched, job.DeliveryDirectPush, true, job.WriteBackStepCommit, false, long, trailer},
+		{job.StateDispatched, job.DeliveryReviewRequest, true, job.WriteBackStepReview, false, "wrong unit", branch},
+		{
+			job.StateDispatched, job.DeliveryReviewRequest, true, job.WriteBackStepReview, true, "wrong unit",
+			"recorded its review request",
+		},
+		{job.StateDispatched, job.DeliveryDirectPush, false, "other", false, "wrong unit", ""},
+		{job.StateDispatched, job.DeliveryReviewRequest, true, job.WriteBackStepCommit, false, "wrong unit", ""},
 		// The executor of a running phase tells the result when it ends.
-		{job.StateRunning, job.DeliveryDirectPush, true, job.WriteBackStepCommit, "wrong unit", ""},
+		{job.StateRunning, job.DeliveryDirectPush, true, job.WriteBackStepCommit, false, "wrong unit", ""},
 	} {
-		r := cancelRig(t)
-		r.seed(func(j *job.Job) {
-			j.State, j.Spec.Delivery = tc.state, tc.delivery
-			j.Phases = []job.Phase{phaseOf(job.PhaseDeliver, 1, []job.StepRecord{begun(tc.step, 1)})}
-			if tc.begun {
-				j.Intent = &job.DeliveryIntent{Branch: branch, Changes: "sha256:1"}
-			}
-		})
+		runCancelTellsCase(t, tc, branch)
+	}
+}
 
-		if _, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, tc.reason); err != nil {
-			t.Fatalf("Cancel = %v", err)
+// runCancelTellsCase cancels the write-back of tc and checks the reason of the change.
+func runCancelTellsCase(t *testing.T, tc cancelTellsCase, branch string) {
+	t.Helper()
+
+	r := cancelRig(t)
+	r.seed(func(j *job.Job) {
+		j.State, j.Spec.Delivery = tc.state, tc.delivery
+		j.Phases = []job.Phase{phaseOf(job.PhaseDeliver, 1, []job.StepRecord{begun(tc.step, 1)})}
+		if tc.begun {
+			j.Intent = &job.DeliveryIntent{Branch: branch, Changes: "sha256:1"}
 		}
 
-		reason := r.store.applies[0].Reason
-		if tells := strings.Contains(reason, "It is not known"); tells != (tc.want != "") ||
-			!strings.Contains(reason, tc.want) || !strings.Contains(reason, "canceled by carol at ") {
-			t.Errorf("%s %s: reason = %q, want %q and the person", tc.state, tc.delivery, reason, tc.want)
+		if tc.recorded {
+			d := goodDelivery()
+			d.Delivery, d.ReviewRequest = tc.delivery, "7"
+			j.Delivery = &d
 		}
+	})
 
-		if err := audit.ValidateReason(reason); err != nil {
-			t.Errorf("%s %s: the reason is not valid: %v", tc.state, tc.delivery, err)
-		}
+	if _, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, tc.reason); err != nil {
+		t.Fatalf("Cancel = %v", err)
+	}
 
-		if e := r.store.applyEntries[0][0]; e.Reason != tc.reason {
-			t.Errorf("%s %s: the entry has the reason %q, want the one of the caller", tc.state, tc.delivery, e.Reason)
-		}
+	reason := r.store.applies[0].Reason
+	if tells := strings.Contains(reason, "It is not known"); tells != (tc.want != "") ||
+		!strings.Contains(reason, tc.want) || !strings.Contains(reason, "canceled by carol at ") {
+		t.Errorf("%s %s: reason = %q, want %q and the person", tc.state, tc.delivery, reason, tc.want)
+	}
+
+	if err := audit.ValidateReason(reason); err != nil {
+		t.Errorf("%s %s: the reason is not valid: %v", tc.state, tc.delivery, err)
+	}
+
+	if e := r.store.applyEntries[0][0]; e.Reason != tc.reason {
+		t.Errorf("%s %s: the entry has the reason %q, want the one of the caller", tc.state, tc.delivery, e.Reason)
 	}
 }
 
@@ -238,6 +259,36 @@ func TestServiceActionsCancelFailsClosedOnAStoreFault(t *testing.T) {
 	}
 }
 
+func TestServiceActionsCancelRetriesConflict(t *testing.T) {
+	t.Parallel()
+
+	r := cancelRig(t)
+	seeded := r.seed(nil)
+	r.store.conflicts = 1
+
+	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkCancelChange(t, r, seeded.Version+1)
+	checkCancelEntry(t, r)
+}
+
+func TestServiceActionsCancelBoundsConflicts(t *testing.T) {
+	t.Parallel()
+
+	r := cancelRig(t)
+	r.seed(nil)
+	r.store.conflicts = 6
+
+	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit")
+	if !errors.Is(err, job.ErrConflict) || r.store.conflicts != 1 || len(r.store.applyEntries) != 0 {
+		t.Fatalf("Cancel = %v, conflicts left = %d, entries = %v, want conflict after five tries and no entry",
+			err, r.store.conflicts, r.store.applyEntries)
+	}
+}
+
 func TestServiceActionsCancelNeedsTheFence(t *testing.T) {
 	t.Parallel()
 
@@ -287,7 +338,7 @@ type reviewCancel struct {
 	unread  bool // the audit entry says that the server could not read the review request
 }
 
-func (tc *reviewCancel) run(t *testing.T) {
+func (tc reviewCancel) run(t *testing.T, conflicts int) {
 	t.Helper()
 
 	r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
@@ -297,6 +348,7 @@ func (tc *reviewCancel) run(t *testing.T) {
 			r.authz.allow[string(action)+" "+r.unit.String()] = true
 		}
 	})
+	r.store.conflicts = conflicts
 	r.seed(func(j *job.Job) {
 		j.State = job.StateDispatched
 		if tc.waits {
@@ -305,15 +357,26 @@ func (tc *reviewCancel) run(t *testing.T) {
 	})
 
 	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit")
-	if !errors.Is(err, tc.err) || len(r.store.applies) != 1 || (tc.reader.calls == 1) != tc.waits {
-		t.Fatalf("Cancel = %v with %d changes and %d reads; want %v and one change", err, len(r.store.applies),
-			tc.reader.calls, tc.err)
+	wantReads := 0
+	if tc.waits {
+		wantReads = conflicts + 1
+	}
+
+	if !errors.Is(err, tc.err) || len(r.store.applies) != 1 || tc.reader.calls != wantReads {
+		t.Fatalf(
+			"Cancel = %v with %d changes and %d reads; want %v, one change and %d reads",
+			err,
+			len(r.store.applies),
+			tc.reader.calls,
+			tc.err,
+			wantReads,
+		)
 	}
 
 	tc.check(t, r)
 }
 
-func (tc *reviewCancel) check(t *testing.T, r *rig) {
+func (tc reviewCancel) check(t *testing.T, r *rig) {
 	t.Helper()
 
 	got := r.store.applies[0]
@@ -411,7 +474,16 @@ func TestServiceActionsCancelReadsTheReview(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tc.run(t)
+			tc.run(t, 0)
+		})
+
+		if tc.want != job.EventMerged && tc.want != job.EventRejected {
+			continue
+		}
+
+		t.Run(tc.name+" after a conflict", func(t *testing.T) {
+			t.Parallel()
+			tc.run(t, 1)
 		})
 	}
 }

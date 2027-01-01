@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -99,7 +100,7 @@ func restoreForMarker(t *testing.T, s storetest.PortableRestoreStore, kind store
 	_, err := s.StagePortable(
 		ctx,
 		storetest.PortableOpener(files),
-		sum,
+		backup.WantOf(sum),
 		descs,
 		storetest.StageAs(t, s),
 	)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -41,19 +42,13 @@ func CheckSwapRetryAfterFaults(t *testing.T, s SwapFaultStore, ports RunnerPorts
 
 	ctx := t.Context()
 	seeded := seedTwoStateVersions(t, s)
-	staged := StageRestoreArea(t, s)
+	staged := stageInNormal(t, s)
 
 	// The runner joins after the export, in normal operation.
-	if err := s.SetState(ctx, maintenance.StateNormal); err != nil {
-		t.Fatalf("leave maintenance mode: %v", err)
-	}
-
 	joined := joinBackupRunner(t, ports, mustGetNamespace(t, s, seeded.ns.Name), "linux-1")
 	issueRunnerCredentials(t, s, ports, joined.pool, joined.runner)
 
-	if err := s.SetState(ctx, maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	enterForSwap(t, s, staged.Swap, staged.ID)
 
 	before := mustGetNamespace(t, s, seeded.ns.Name)
 
@@ -110,7 +105,7 @@ func checkClaimTouchOfRestore(t *testing.T, s SwapFaultStore, seeded twoStateVer
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: s, Versions: s, Deleted: nil, Manual: nil, Plans: nil, CheckApplyJob: nil,
-		Store: s, Now: nil, Lease: 0,
+		Store: s, Clock: nil, Now: time.Now, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

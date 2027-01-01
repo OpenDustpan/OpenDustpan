@@ -24,7 +24,7 @@ func casInput(serverURL string) session.ProviderInput {
 		},
 		CASServerURL: serverURL, CASSubjectAttribute: "employeeNumber",
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
-		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Directory: nil,
 	}
 }
 
@@ -158,7 +158,7 @@ func TestProviderServiceRefusesACASServerOnLoopback(t *testing.T) {
 	cfg := defaultSettings()
 	cfg.secretWrapper, cfg.now = wrapper, time.Now
 
-	admin, err := newProviderAdmin(cfg, stores, "https://dustpan.example")
+	admin, err := newProviderAdmin(cfg, stores, "https://dustpan.example", nil)
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
 	}

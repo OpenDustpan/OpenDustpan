@@ -80,6 +80,25 @@ type Principal struct {
 	// JobID is the job whose token authenticated the request. It is empty
 	// for every other credential.
 	JobID string
+	// bootstrapSubject is the mark of a bootstrap administrator. Only the
+	// check of a static token sets it, to the subject of that token. The
+	// empty value means that the principal is not one, so a principal that
+	// other code builds, or that a decoder reads, does not have the mark.
+	// IsBootstrap compares it with Subject, so a copy that gets another
+	// subject loses the mark.
+	bootstrapSubject string
+}
+
+// IsBootstrap reports whether a static token of this package (NewStaticToken
+// or NewStaticTokens) authenticated p, and p still has the subject of that
+// token. No other code can set this fact. Encoding does not keep it.
+//
+// It is one fact about the origin of p, and it does not show that p is
+// unchanged: a copy with another kind or credential still answers true. For
+// a right of the bootstrap administrator, call principal.IsBootstrapIdentity,
+// which also checks every other field.
+func (p Principal) IsBootstrap() bool {
+	return p.bootstrapSubject != "" && p.bootstrapSubject == p.Subject
 }
 
 // Kind is the kind of a principal record. Its values equal the kinds of a
@@ -237,7 +256,8 @@ const (
 	ActionNamespaceManageGates Action = "namespace:manage-gates"
 	// ActionNamespaceBreakGateError allows asking for a break-glass pass for the
 	// gates in error of a change in a namespace, except a final gate of the
-	// installation. Its object is a namespace. No built-in role holds it.
+	// installation. Its object is a namespace. Of the built-in roles, only
+	// the gate breaker holds it.
 	ActionNamespaceBreakGateError Action = "namespace:break-gate-error"
 	// ActionNamespaceManageProxyRules allows saving the proxy rule set of a
 	// namespace. Its object is a namespace. A read of the set needs
@@ -317,8 +337,16 @@ const (
 	ActionInstallationManageGates Action = "installation:manage-gates"
 	// ActionInstallationBreakGateError allows asking for a break-glass pass
 	// that also passes a final gate of the installation in error. Its object
-	// is ServerObject. No built-in role holds it.
+	// is ServerObject. Of the built-in roles, only the installation gate
+	// breaker holds it.
 	ActionInstallationBreakGateError Action = "installation:break-gate-error"
+	// ActionInstallationGrantGateBreaker allows giving and taking away
+	// ActionNamespaceBreakGateError and ActionInstallationBreakGateError
+	// without holding them. It does not allow asking for a pass, and it does
+	// not replace the action that the write of a grant or a role needs. Its
+	// object is ServerObject. Of the built-in roles, only the site
+	// administrator holds it.
+	ActionInstallationGrantGateBreaker Action = "installation:grant-gate-breaker"
 	// ActionServerManageSettings allows changing the installation settings
 	// through the settings resource. Its object is ServerObject. The audit
 	// entries of the settings name it: the start entry and the entry of a
@@ -433,6 +461,11 @@ const (
 	// holder can act as the principal, with every grant that the principal
 	// has now or gets later.
 	ActionPrincipalManageTokens Action = "principal:manage-tokens"
+	// ActionPrincipalIssueEnrollmentCode allows issuing, showing and revoking
+	// the enrollment code of a person, which lets a person with no factor
+	// enroll the first one. Its object is ServerObject. A holder also needs a
+	// fresh step and a reach that covers the person.
+	ActionPrincipalIssueEnrollmentCode Action = "principal:issue-enrollment-code"
 	// ActionTokenManageOwn allows a person to list, create, rotate and
 	// revoke its own personal tokens (ADR 53, decisions 3 and 10). Its
 	// object is CallerObject. Every authenticated person holds it with no
@@ -522,6 +555,9 @@ const (
 	// ActionServerSweepSource allows the sweep of the old code of runner jobs.
 	// Its object is the installation.
 	ActionServerSweepSource Action = "server:sweep-source"
+	// ActionServerSweepRegistry allows the sweep of the registry files that no
+	// release names. Its object is the installation.
+	ActionServerSweepRegistry Action = "server:sweep-registry"
 	// ActionServerPruneNameLocks allows the prune of expired name locks. Its
 	// object is the installation.
 	ActionServerPruneNameLocks Action = "server:prune-name-locks"
@@ -822,7 +858,7 @@ func Actions() []Action {
 		ActionServerBackup, ActionServerObserve, ActionServerReadInstances, ActionServerDeleteInstance,
 		ActionServerReadAudit, ActionServerMaintenance, ActionServerRestore, ActionServerReadSettings,
 		ActionInstallationStoreCheck, ActionInstallationReadGates, ActionInstallationManageGates,
-		ActionInstallationBreakGateError,
+		ActionInstallationBreakGateError, ActionInstallationGrantGateBreaker,
 		ActionServerManageSettings,
 		ActionNamespaceReadSettings, ActionNamespaceManageSettings,
 		ActionServerSetAuditChain, ActionServerDisableAuditChain,
@@ -833,7 +869,8 @@ func Actions() []Action {
 		ActionNamespaceManagePrincipals, ActionNamespaceManagePrincipalTokens,
 		ActionNamespaceManageTrustRules, ActionNamespaceReadAccess, ActionCollectionReadAccess,
 		ActionUnitReadAccess, ActionRoleRead, ActionServerReadTokens, ActionServerManageTokens,
-		ActionServerManageServiceTokens, ActionPrincipalManageTokens, ActionTokenManageOwn,
+		ActionServerManageServiceTokens, ActionPrincipalManageTokens, ActionPrincipalIssueEnrollmentCode,
+		ActionTokenManageOwn,
 		ActionCallerManagePreferences, ActionCallerManageGitHostLinks, ActionCallerManageSignIn,
 		ActionCollectionRead, ActionCollectionCreate, ActionCollectionUpdate, ActionCollectionDelete,
 		ActionCollectionCreateUnit, ActionNamespaceReadPlacementRules, ActionNamespaceManagePlacementRules,
@@ -841,6 +878,7 @@ func Actions() []Action {
 		ActionServerManageSignIn, ActionServerRestoreAccess,
 		ActionServerSweepArtifacts, ActionServerSweepBlobs, ActionServerSweepCheckpoints,
 		ActionServerSweepSource,
+		ActionServerSweepRegistry,
 		ActionServerPruneNameLocks, ActionServerExpireTemporaryAdministrators, ActionServerSweepAgentReveals,
 		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor,
 		ActionUnitRunPlan,
@@ -1607,14 +1645,15 @@ func NewStaticToken(subject, token string) (*StaticToken, error) {
 	return &StaticToken{
 		principal: Principal{
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
-			Subject:        subject,
-			DisplayName:    subject,
-			Admin:          true,
-			TokenID:        "",
-			TokenExpiresAt: time.Time{},
-			Kind:           "",
-			Credential:     "",
-			JobID:          "",
+			Subject:          subject,
+			DisplayName:      subject,
+			Admin:            true,
+			TokenID:          "",
+			TokenExpiresAt:   time.Time{},
+			Kind:             "",
+			Credential:       "",
+			JobID:            "",
+			bootstrapSubject: subject,
 		},
 		token: []byte(token),
 	}, nil
@@ -1709,6 +1748,7 @@ func NewStaticTokens(tokens ...string) (*StaticTokens, error) {
 				Kind:                   "",
 				Credential:             "",
 				JobID:                  "",
+				bootstrapSubject:       subject,
 			},
 		)
 		hashes = append(hashes, sum)

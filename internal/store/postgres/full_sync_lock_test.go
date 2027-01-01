@@ -66,7 +66,7 @@ VALUES ('@server', 'principal.fullSync', 'true', 1)`)
 		res, claimErr := s.GroupClaimApplier(nil, protectAll, allowCover).ApplyGroupClaims(t.Context(),
 			groupClaimsEntry(principal.AuditActionClaimAdd, "principal:prn-alice"), principal.GroupClaims{
 				PrincipalID: "prn-alice", Source: principal.MembershipSourceClaim, SourceID: "corp",
-				Groups: []string{"eng-team"}, Present: true,
+				Groups: []string{"eng-team"}, Present: true, SourceCheck: nil,
 			})
 		done <- answer{res: res, err: claimErr}
 	}()

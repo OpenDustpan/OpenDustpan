@@ -1,4 +1,15 @@
+provider.changed
+provider.directory-fixed
+provider.directory-in-use
 provider.directory-url-invalid
+provider.exists
 provider.has-people
+provider.in-use
+provider.invalid
+provider.issuer-changed
 provider.not-directory
+provider.not-found
+provider.password-other-directory
 provider.rebind-invalid
+provider.static
+provider.subject-fixed

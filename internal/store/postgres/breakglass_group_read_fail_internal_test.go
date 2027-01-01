@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/pgtest"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -44,13 +45,13 @@ func TestGuardBreakGlassGroupFailsClosedWhenTheGrantReadFails(t *testing.T) {
 	s := new(Store)
 	ran := false
 
-	guarded := s.guardBreakGlassGroup(t.Context(), "grp-any", func(*db.Queries) error {
+	guarded := s.guardBreakGlassGroup(t.Context(), "grp-any", func(serverAuditTx) error {
 		ran = true
 
 		return nil
 	})
 
-	got := guarded(db.New(failingDBTX{}))
+	got := guarded(serverAuditTx{q: db.New(failingDBTX{}), open: auditlock.Open{}})
 	if got == nil {
 		t.Fatal("guard on unreadable grants = nil, want an error")
 	}
@@ -109,13 +110,13 @@ func TestGuardBreakGlassGroupFailsClosedWhenTheMemberCountFails(t *testing.T) {
 
 	ran := false
 
-	guarded := s.guardBreakGlassGroup(ctx, "grp-fail", func(*db.Queries) error {
+	guarded := s.guardBreakGlassGroup(ctx, "grp-fail", func(serverAuditTx) error {
 		ran = true
 
 		return nil
 	})
 
-	got := guarded(db.New(failingMemberCountDB{DBTX: s.pool}))
+	got := guarded(serverAuditTx{q: db.New(failingMemberCountDB{DBTX: s.pool}), open: auditlock.Open{}})
 	if got == nil {
 		t.Fatal("guard with a failing member count = nil, want an error")
 	}

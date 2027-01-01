@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,8 +43,17 @@ func claimGateCases() []suiteCase {
 		{"claim hold: a deliver phase that began its commit goes on", testClaimHoldDeliver},
 		{"claim hold: a unit that left the inventory fails the job", testClaimUnitGone},
 		{"claim hold: the store refuses a hold that no claim gives", testClaimHoldHostile},
+		{"claim defer: a phase that waits leaves its pool free and says why", testDefer},
+		{"claim defer: the claim after the pause runs the phase", testDeferEnds},
+		{"claim defer: a freeze after the pause clears the reason", testDeferThenHold},
+		{"claim defer: the store refuses a wait that no claim gives", testDeferHostile},
 		{"claim gates: the answer of the guard decides each claim", testClaimGates},
 		{"claim gates: a guard that cannot read the gates gives the phase back", testClaimGatesUnreadable},
+		{"claim gates: a job whose gates cannot be read waits longer each time", testClaimUnreadWaits},
+		{"claim gates: the wait of such a job has two limits", testClaimUnreadLimits},
+		{"claim gates: the jobs behind such a job run", testClaimUnreadOthers},
+		{"claim gates: a takeover of a job whose gates cannot be read gets no wait", testClaimUnreadTakeover},
+		{"claim gates: such a wait keeps the runners that refused the phase away", testClaimUnreadKeepsRefusal},
 		{"claim gates: a gate saved after a claim stops the takeover", testClaimGateTakeover},
 		{"claim gates: a job that needs a missing part of the server fails", testClaimMissingPart},
 		{"claim gates: a write-back meets the parts and the gates of its own only", testClaimWriteBack},
@@ -96,6 +106,19 @@ func gateAt(id, point string) job.EnforcedGate {
 	return job.EnforcedGate{Scope: "unit:acme/opentofu/network", ID: id, Point: point}
 }
 
+// moreGates is more gates than fit in the reason of a refused claim: it has room
+// for 7 gates of gateAt.
+const moreGates = 12
+
+func manyGates() []job.EnforcedGate {
+	gates := make([]job.EnforcedGate, moreGates)
+	for i := range gates {
+		gates[i] = gateAt("g"+strconv.Itoa(i), "state.write")
+	}
+
+	return gates
+}
+
 // claimGateCase is one answer of the guard and what the claim must do.
 type claimGateCase struct {
 	name     string
@@ -143,6 +166,7 @@ func claimGateTable() []claimGateCase {
 			nil, false, true, "odd at state.read",
 		},
 		{"a claimer with no guard", nil, nil, true, true, "the server has no gate guard"},
+		{"more gates than the reason names", manyGates(), nil, false, true, "; more gates that cover the unit: 5"},
 	}
 }
 
@@ -440,7 +464,10 @@ func testClaimGatesUnreadable(t *testing.T, h Harness) {
 
 		guard.set(nil, nil)
 
-		a, err = c.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&j)))
+		recovered := h
+		recovered.Claimer = c
+
+		a, err = claimAgain(t, recovered, runnerOne, runnerKind(&j))
 		if err != nil || a.Job.ID != j.ID {
 			t.Fatalf("case %d: Claim after the guard recovers = %s, %v; want job %s",
 				i, a.Job.ID, err, j.ID)

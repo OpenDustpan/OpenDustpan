@@ -72,6 +72,7 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 		name string
 	}{
 		{name: "restores table creates, finishes, gets and lists", test: testRestoreRegistry},
+		{name: "a backup before a restore is not the last good backup", test: testLastGoodBackupBeforeRestore},
 		{
 			name: "a row that is not ended stores NULL, a row that is ended stores its time",
 			test: testRestoreEndedShape,
@@ -141,10 +142,6 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			test: testRestoreDropsRunnerCredentials,
 		},
 		{
-			name: "a restore keeps retired runners, ended join tokens and replaced runner keys ended",
-			test: testRestoreKeepsRunnersEnded,
-		},
-		{
 			name: "a restore keeps the live runner key also when its time is earlier",
 			test: testRestoreKeepsLiveRunnerKey,
 		},
@@ -152,13 +149,25 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			name: "a restore into an empty installation keeps the runners of the backup",
 			test: testRestoreRunnersIntoEmpty,
 		},
+		{name: "a restore counts the notifications that waited", test: testRestoreCountsWaitingNotifications},
+		{name: "a restore reports the retracted profile revisions", test: testRestoreReportsRetractions},
+		{
+			name: "a restore retracts no profile revision that has another document",
+			test: testRestoreLeavesOtherRevisionsOpen,
+		},
+		{
+			name: "a restore keeps a profile revision retracted that has a wrong digest in the backup",
+			test: testRestoreComparesTheDocument,
+		},
+		{
+			name: "a restore keeps a profile revision retracted that has another number in the backup",
+			test: testRestoreRetractsARenumberedDocument,
+		},
 		{name: "a restore leaves no replay record", test: testRestoreEmptiesIdempotencyRecords},
 		{name: "a restore leaves no job token", test: testRestoreEmptiesJobTokens},
 		{name: "each kind of restore leaves the same data", test: testRestoreKindsLeaveTheSameData},
 		{name: "a restore keeps the touched-base check of the apply claims", test: testRestoreKeepsTheTouchedBaseCheck},
 		{name: "a backup holds no open session and a restore leaves none", test: testRestoreEmptiesOpenSessions},
-		{name: "a restore that replaces the access tables ends every session", test: testReplaceRestoreEndsSessions},
-		{name: "a restore that keeps the access tables ends every session", test: testKeepRestoreEndsSessions},
 		{name: "a restore that ends no session writes no entry of ended sessions", test: testRestoreEndsNoSession},
 		{name: "round trip over every table keeps every row", test: testRestoreRoundTrip},
 		{name: "a restore without restore-access keeps the access tables", test: testRestoreKeepsAccessTables},
@@ -188,6 +197,8 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			tc.test(t, newStore)
 		})
 	}
+
+	runEndedRecords(t, newStore)
 
 	for _, tc := range restoreOperationCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -591,7 +602,7 @@ func testRestoreThenBackup(t *testing.T, newStore RestoreFactory) {
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage a snapshot with a running backup and a checking restore: %v", err)
 	}
 
@@ -696,8 +707,9 @@ func applySnapshot(t *testing.T, ps portableStores) {
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
-		t.Fatalf("stage the snapshot: %v", err)
+	_, stageErr := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
+	if stageErr != nil {
+		t.Fatalf("stage the snapshot: %v", stageErr)
 	}
 
 	if err := ps.dst.ApplyStaging(t.Context()); err != nil {
@@ -793,7 +805,7 @@ func testRestoreApplySwapsStaged(t *testing.T, newStore RestoreFactory) {
 
 	other := newNamespace(t, pdst, "other")
 
-	staged, err := pdst.StagePortable(ctx, sink.read, sum, files, StageAs(t, pdst))
+	staged, err := pdst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, pdst))
 	if err != nil {
 		t.Fatalf("stage restore: %v", err)
 	}
@@ -978,7 +990,7 @@ func seedBreakGlassReplace(
 	sink, sum, files := exportPortable(t, src)
 
 	if !tc.revoke {
-		if _, err := dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, dst)); err != nil {
+		if _, err := dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, dst)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1039,7 +1051,7 @@ func runBreakGlassKeepAccessCase(t *testing.T, newStore RestoreFactory, tc break
 	if tc.revoke {
 		_, applyErr = applyNoticeBackup(t, store, revExport{sink: sink, sum: sum, files: files}, backup.PlainSwap(true))
 	} else {
-		if _, err := store.StagePortable(ctx, sink.read, sum, files, StageAs(t, store)); err != nil {
+		if _, err := store.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, store)); err != nil {
 			t.Fatal(err)
 		}
 		_, applyErr = store.ApplyStagingKeepingAccess(ctx)
@@ -1148,7 +1160,7 @@ func seedWorkingBreakGlass(t *testing.T, s breakGlassSeeder, id string) {
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := s.AddPasskey(ctx, passkey, ServerChange(now(), "passkey:pky-"+id)); err != nil {
+	if _, err := s.AddPasskey(ctx, passkey, 0, ServerChange(now(), "passkey:pky-"+id)); err != nil {
 		t.Fatalf("add passkey of %q: %v", id, err)
 	}
 
@@ -1330,7 +1342,7 @@ func testRestoreKeepsInstallationState(t *testing.T, newStore RestoreFactory) {
 
 		sink, sum, files := exportPortable(t, ps.src)
 
-		if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+		if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 			t.Fatalf("stage restore: %v", err)
 		}
 
@@ -1474,7 +1486,7 @@ func seedTargetControlRows(t *testing.T, dst RestoreStore) targetControlRows {
 
 	targetBackup := mustCreateBackup(t, dst, newBackupRecord(backup.ID(ident.NewID("bkp-")), now()))
 	done := mustFinishBackup(t, dst, backupFinish{
-		ID: targetBackup.ID, State: backup.StateSucceeded, Error: "", EndedAt: now().Add(time.Hour), Attempt: "",
+		ID: targetBackup.ID, State: backup.StateSucceeded, EndedAt: now().Add(time.Hour), Attempt: "",
 	})
 	restore := mustCreateRestore(
 		t, dst, newRestoreRecord(backup.RestoreID(ident.NewID("rst-")), backup.ID(ident.NewID("bkp-")), now()),
@@ -1497,7 +1509,7 @@ func seedSourceControlRows(t *testing.T, src RestoreStore) (backup.ID, backup.Re
 
 	srcBackup := mustCreateBackup(t, src, newBackupRecord(backup.ID(ident.NewID("bkp-")), now()))
 	mustFinishBackup(t, src, backupFinish{
-		ID: srcBackup.ID, State: backup.StateSucceeded, Error: "", EndedAt: now().Add(time.Hour), Attempt: "",
+		ID: srcBackup.ID, State: backup.StateSucceeded, EndedAt: now().Add(time.Hour), Attempt: "",
 	})
 	srcRestore := mustCreateRestore(
 		t, src, newRestoreRecord(backup.RestoreID(ident.NewID("rst-")), backup.ID(ident.NewID("bkp-")), now()),
@@ -1656,7 +1668,7 @@ func restoreChain(
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage restore: %v", err)
 	}
 
@@ -1733,7 +1745,7 @@ func testRestoreApplyReRecordsBackup(t *testing.T, newStore RestoreFactory) {
 
 	newNamespace(t, pdst, "other")
 
-	if _, stageErr := pdst.StagePortable(ctx, sink.read, sum, files, StageAs(t, pdst)); stageErr != nil {
+	if _, stageErr := pdst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, pdst)); stageErr != nil {
 		t.Fatalf("stage restore: %v", stageErr)
 	}
 
@@ -1744,7 +1756,7 @@ func testRestoreApplyReRecordsBackup(t *testing.T, newStore RestoreFactory) {
 	}
 
 	finished := mustFinishBackup(t, pdst, backupFinish{
-		ID: pre.ID, State: backup.StateSucceeded, Error: "", EndedAt: now().Add(time.Hour), Attempt: "",
+		ID: pre.ID, State: backup.StateSucceeded, EndedAt: now().Add(time.Hour), Attempt: "",
 	})
 
 	if applyErr := pdst.ApplyStaging(ctx); applyErr != nil {
@@ -1876,7 +1888,7 @@ func testRestoreApplyReleasesWorkspaceLocks(t *testing.T, newStore RestoreFactor
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage restore: %v", err)
 	}
 
@@ -1948,7 +1960,7 @@ func testRestoreApplyReleasesEmptyIDLock(t *testing.T, newStore RestoreFactory) 
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err = ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err = ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage restore: %v", err)
 	}
 
@@ -2002,7 +2014,7 @@ func testRestoreApplyExpiresUpdateLeases(t *testing.T, newStore RestoreFactory) 
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage restore: %v", err)
 	}
 
@@ -2060,7 +2072,7 @@ func testRestoreKeepingApplyCountsExpiredLeases(t *testing.T, newStore RestoreFa
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage restore: %v", err)
 	}
 
@@ -2124,9 +2136,7 @@ func swapRecordWithRunningUpdate(t *testing.T, newStore RestoreFactory, keepAcce
 	r := newStagedRestoreWith(t, newStore, seedRunningUpdate)
 	area := r.stage(t, r.held.Claim.Token)
 
-	if err := r.dst.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	r.enterForSwap(t, r.held.Claim)
 
 	swap := r.held.Claim.Step(backup.RestoreStepSwap)
 
@@ -2269,8 +2279,9 @@ func testRestoreEmptiesJobTokens(t *testing.T, newStore RestoreFactory) {
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
-		t.Fatalf("stage portable backup: %v", err)
+	_, stageErr := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
+	if stageErr != nil {
+		t.Fatalf("stage portable backup: %v", stageErr)
 	}
 
 	if err := ps.dst.ApplyStaging(t.Context()); err != nil {
@@ -2326,8 +2337,9 @@ func testRestoreEmptiesOpenSessions(t *testing.T, newStore RestoreFactory) {
 		}
 	}
 
-	if _, err := ps.dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
-		t.Fatalf("stage portable backup: %v", err)
+	_, stageErr := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
+	if stageErr != nil {
+		t.Fatalf("stage portable backup: %v", stageErr)
 	}
 
 	if err := ps.dst.ApplyStaging(t.Context()); err != nil {

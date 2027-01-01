@@ -50,7 +50,7 @@ const (
 // faAuthenticator signs in the fixed tokens of the tests.
 type faAuthenticator struct{}
 
-func (faAuthenticator) AuthenticateToken(_ context.Context, token string) (identity.Principal, error) {
+func (faAuthenticator) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
 	p := identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Subject: token, DisplayName: token,
 		Admin: false, TokenID: "", TokenExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
@@ -58,7 +58,10 @@ func (faAuthenticator) AuthenticateToken(_ context.Context, token string) (ident
 
 	switch token {
 	case "boot":
-		// The static bootstrap administrator: no token ID, no kind, no credential.
+		return staticAdmin(ctx, token)
+	case "embedder-admin":
+		// An administrator of another authenticator: no token ID, no kind, no
+		// credential, as the static bootstrap administrator.
 		p.Admin = true
 	case "personal-admin":
 		p.Admin = true
@@ -73,6 +76,24 @@ func (faAuthenticator) AuthenticateToken(_ context.Context, token string) (ident
 		p.Kind = identity.KindPerson
 	default:
 		return identity.Principal{}, identity.ErrUnauthenticated
+	}
+
+	return p, nil
+}
+
+// staticAdmin returns the bootstrap administrator with the subject subject. It
+// comes from the real static token.
+func staticAdmin(ctx context.Context, subject string) (identity.Principal, error) {
+	token := strings.Repeat("b", 32)
+
+	authn, err := identity.NewStaticToken(subject, token)
+	if err != nil {
+		return identity.Principal{}, fmt.Errorf("static token: %w", err)
+	}
+
+	p, err := authn.AuthenticateToken(ctx, token)
+	if err != nil {
+		return identity.Principal{}, fmt.Errorf("authenticate: %w", err)
 	}
 
 	return p, nil
@@ -349,7 +370,7 @@ func newFAFixture(t *testing.T) faFixture {
 			PasskeySignIn:       nil,
 			PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
 			PasskeyLimiter: nil,
-			SecondFactor:   nil, MFA: nil,
+			SecondFactor:   nil, MFA: nil, Directories: nil, EnrollmentCodes: nil, TOTPEnrollment: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
@@ -697,6 +718,12 @@ func faOfferRows() []faRow {
 		{
 			name: "offer with a personal token with Admin", offered: false, windowZero: false, budgetSpent: false,
 			req:  faOfferReq(body, asToken("personal-admin")),
+			want: faWanted{http.StatusForbidden, "access.denied", "caller-not-bootstrap", faNoCalls, faNoCost},
+		},
+		{
+			name:    "offer with an administrator of another authenticator",
+			offered: false, windowZero: false, budgetSpent: false,
+			req:  faOfferReq(body, asToken("embedder-admin")),
 			want: faWanted{http.StatusForbidden, "access.denied", "caller-not-bootstrap", faNoCalls, faNoCost},
 		},
 		{

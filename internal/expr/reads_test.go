@@ -1,11 +1,14 @@
 package expr_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/expr"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -69,10 +72,73 @@ func TestReadsRefuses(t *testing.T) {
 		`values.`:                profile.ErrReference,
 		`$env["values"].a`:       profile.ErrReference,
 		"/* \" */ $env /* \" */": profile.ErrReference,
-		strings.Repeat("a", selfservice.MaxExprBytes+1): profile.ErrLimit,
+		strings.Repeat("a", selfservice.MaxExprBytes+1):     profile.ErrLimit,
+		"values" + strings.Repeat(".a", profile.MaxDepth+1): profile.ErrLimit,
 	} {
 		if _, err := newEvaluator(t).Reads(source); !errors.Is(err, want) {
 			t.Errorf("reads of %.30q = %v, want %v", source, err, want)
 		}
+	}
+}
+
+// TestCheckRefuses proves that Check refuses what Eval refuses for each value, and
+// that it accepts a source whose values are not there yet.
+func TestCheckRefuses(t *testing.T) {
+	t.Parallel()
+
+	for source, want := range map[string]error{
+		`values.a + 1`:                    nil,
+		`values.context`:                  nil,
+		`"context"`:                       nil,
+		``:                                profile.ErrLimit,
+		`values.a + context.access`:       profile.ErrReference,
+		`providers.a`:                     profile.ErrReference,
+		`values.a + rotators`:             profile.ErrReference,
+		`upper(foo.x)`:                    profile.ErrReference,
+		`values.a + upper`:                profile.ErrReference,
+		`filter(values.a, # > 1)`:         nil,
+		`"a" + upper(values.a)`:           nil,
+		`"a" + trimPrefix(values.a, "b")`: nil,
+		`upper(values.a contains "b" ? "c" : "d")`:      nil,
+		`upper(values.a matches "b" ? "c" : "d")`:       nil,
+		`values.a + nosuch(values.b)`:                   profile.ErrReference,
+		`upper(nosuch(values.a))`:                       profile.ErrReference,
+		`values.a + now()`:                              profile.ErrReference,
+		`values.a + values.b.foo()`:                     profile.ErrReference,
+		`nosuch(values.a)`:                              profile.ErrReference,
+		`upper(values.a, 1)`:                            profile.ErrReference,
+		`now()`:                                         profile.ErrReference,
+		`values.a matches "("`:                          profile.ErrReference,
+		`upper(values.a.b)`:                             nil,
+		`$env["values"].a`:                              profile.ErrReference,
+		strings.Repeat("a", selfservice.MaxExprBytes+1): profile.ErrLimit,
+	} {
+		if err := newEvaluator(t).Check(t.Context(), source); !errors.Is(err, want) {
+			t.Errorf("check of %.30q = %v, want %v", source, err, want)
+		}
+	}
+}
+
+// TestCheckHasATimeLimit proves that a source whose compile takes too long gives the
+// error of an expression that did not finish, and that an ended request does too.
+func TestCheckHasATimeLimit(t *testing.T) {
+	t.Parallel()
+
+	costly := `values.a matches "` + strings.Repeat("(b{1000})", 300) + `"`
+
+	eval, err := expr.NewWithTimeout(expr.NewLimiter(), time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := eval.Check(t.Context(), costly); !errors.Is(err, profile.ErrUnfinished) {
+		t.Errorf("check of a costly pattern = %v, want ErrUnfinished", err)
+	}
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := newEvaluator(t).Check(ended, `values.a`); !errors.Is(err, profile.ErrUnfinished) {
+		t.Errorf("check in an ended request = %v, want ErrUnfinished", err)
 	}
 }

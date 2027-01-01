@@ -22,6 +22,7 @@ func TestHousekeepingServicesDoNotUseTheNamespaceServicePrincipal(t *testing.T) 
 		"pkg/stack/superseded_sweep.go",
 		"pkg/workspace/sweep_access.go",
 		"pkg/job/artifactsweep.go",
+		"internal/registry/sweep/sweep.go",
 		"pkg/job/reconcile.go",
 		"pkg/savedview/service.go",
 		"internal/localusersvc/locks.go",

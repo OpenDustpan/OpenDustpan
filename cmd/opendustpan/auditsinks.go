@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/secretfile"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/egress"
@@ -360,12 +359,6 @@ var (
 	errReservedPrefix = errors.New(
 		"the prefixes namespaces, pulumi and audit-checkpoints belong to the server: pick another prefix",
 	)
-	// errSecretFilePermissions reports a secret file that group or others can read.
-	errSecretFilePermissions = errors.New("secret file allows group or other access")
-	// errSecretFileNotRegular reports a secret file that is not a regular file.
-	errSecretFileNotRegular = errors.New("secret file is not a regular file")
-	// errSecretFileTooLarge reports a secret file over the size limit.
-	errSecretFileTooLarge = errors.New("secret file is too large")
 	// errSecretControlChar reports a secret with a control character, a
 	// hidden character (such as a byte order mark) or bytes that are not UTF-8.
 	errSecretControlChar = errors.New(
@@ -559,92 +552,17 @@ func secretTextFrom(
 		return nil, "", fmt.Errorf("%w: set %s or %s", errMissing, env, fileEnv)
 	}
 
-	raw, err := readSecretFile(path, fileEnv)
+	raw, err := secretfile.Read(path, fileEnv)
 	if err != nil {
-		return nil, "", err
+		return nil, "", refuse(fileEnv, secretFileReason(err), err)
 	}
 
-	// Drop one line ending at the end of the file (the editor case): LF or
-	// CR LF. A lone final CR is not a line ending, so it stays and the
-	// control character check refuses it. Keep every other character,
-	// spaces included.
-	secret := string(raw)
-	if s, ok := strings.CutSuffix(secret, "\n"); ok {
-		secret = strings.TrimSuffix(s, "\r")
-	}
-
+	secret := secretfile.TrimLineEnd(string(raw))
 	if strings.TrimSpace(secret) == "" {
 		return nil, "", fmt.Errorf("%w: %s is empty", errMissing, fileEnv)
 	}
 
 	return []byte(secret), fileEnv, nil
-}
-
-// maxSecretFileBytes is the largest secret file that the start reads.
-const maxSecretFileBytes = 64 << 10
-
-// readSecretFile reads the secret file path that the variable fileEnv names.
-// It opens the directory of the file as a root and opens the file inside it,
-// so a link in the name cannot leave that directory. It checks the mode of
-// the opened file, not of the name, so the file cannot change between the
-// check and the read. It refuses a file that is not a regular file (also a
-// named pipe, without a wait for a writer), a file
-// that group or others can access, and a file over maxSecretFileBytes.
-func readSecretFile(path, fileEnv string) ([]byte, error) {
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return nil, refuse(fileEnv, cli.ErrFileRead, err)
-	}
-
-	// O_NONBLOCK: the open of a named pipe returns at once, and the mode
-	// check below refuses it. It changes nothing for a regular file.
-	f, err := root.OpenFile(filepath.Base(path), os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, errors.Join(refuse(fileEnv, cli.ErrFileRead, err), root.Close())
-	}
-
-	raw, err := readOpenSecretFile(f, fileEnv)
-	closeErr := errors.Join(f.Close(), root.Close())
-
-	if err != nil {
-		return nil, errors.Join(err, closeErr)
-	}
-
-	if closeErr != nil {
-		return nil, fmt.Errorf("%s: close file: %w", fileEnv, closeErr)
-	}
-
-	return raw, nil
-}
-
-// readOpenSecretFile reads the opened secret file f for readSecretFile.
-func readOpenSecretFile(f *os.File, fileEnv string) ([]byte, error) {
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("%s: stat file: %w", fileEnv, err)
-	}
-
-	if !info.Mode().IsRegular() {
-		return nil, refuse(fileEnv, errFileNotRegular, errSecretFileNotRegular)
-	}
-
-	if perm := info.Mode().Perm(); perm&keyFilePrivateBits != 0 {
-		return nil, refuse(fileEnv, cli.ErrFileMode, errSecretFilePermissions)
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(f, maxSecretFileBytes+1))
-	if err != nil {
-		return nil, refuse(fileEnv, cli.ErrFileRead, err)
-	}
-
-	// Defense in depth: the limit reader stops the read; this check stays so
-	// that a file over the limit is refused and never cut to a shorter
-	// secret.
-	if len(raw) > maxSecretFileBytes {
-		return nil, refuse(fileEnv, errFileTooLarge, errSecretFileTooLarge)
-	}
-
-	return raw, nil
 }
 
 // hasHiddenText reports text that a secret must not hold: bytes that are not
@@ -711,5 +629,19 @@ func reopenFiles(ctx context.Context, logger *slog.Logger, files []*file.Sink) {
 		if err := f.Reopen(); err != nil {
 			logger.WarnContext(ctx, "reopen audit sink file", slog.String("error", err.Error()))
 		}
+	}
+}
+
+// secretFileReason names the failed check without printing the path of a secret.
+func secretFileReason(err error) cli.ReasonError {
+	switch {
+	case errors.Is(err, secretfile.ErrPermissions):
+		return cli.ErrFileMode
+	case errors.Is(err, secretfile.ErrNotRegular):
+		return errFileNotRegular
+	case errors.Is(err, secretfile.ErrTooLarge):
+		return errFileTooLarge
+	default:
+		return cli.ErrFileRead
 	}
 }

@@ -13,8 +13,8 @@ The paths of the API start with `/api/dustpan/v1`.
 
 | Method and path | Action | Fresh sign-in | Answer |
 | --- | --- | --- | --- |
-| `POST /me/passkeys/register/begin` | `caller:manage-sign-in` | Yes | 200 with the creation options |
-| `POST /me/passkeys/register/finish` | `caller:manage-sign-in` | Yes | 201 with the passkey |
+| `POST /me/passkeys/register/begin` | `caller:manage-sign-in` | Yes, except for [the first factor](#the-first-factor) | 200 with the creation options |
+| `POST /me/passkeys/register/finish` | `caller:manage-sign-in` | Yes, except for [the first factor](#the-first-factor) | 201 with the passkey |
 | `GET /me/passkeys` | `caller:read` | No | 200 with the passkeys |
 | `DELETE /me/passkeys/{id}` | `caller:manage-sign-in` | Yes | 204 with no body |
 
@@ -78,6 +78,7 @@ header `Retry-After` in whole seconds.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | The name of the passkey: 1 to 100 characters of `a-z`, `A-Z`, `0-9`, `-`, `_` and `.`, not starting with `-` or `.` |
+| `enrollmentCode` | string | Only for the first factor of a person: the code that an administrator issued. See [The first factor](#the-first-factor) |
 | `response` | object | The credential that the browser made from the creation options, as `JSON.stringify` writes it |
 
 The body has at most 69,632 bytes (68 KiB). The response inside has at most
@@ -97,6 +98,28 @@ The answer is the new passkey:
 
 The answer never holds a credential ID or a key.
 
+The add ends every session of the person, and an open enrollment code of the
+person. The browser that sent the request
+gets a new session cookie, and each other browser signs in again. The new
+session has no fresh step, so the next change of a factor needs one. When
+another change ended the sign-in during the request, the server adds nothing and
+answers 403 with `mfa.fresh-step-required`.
+
+## The first factor
+
+A person who has a passkey or a TOTP factor needs a fresh step to add a passkey.
+A person with no factor may have no fresh step to give. This person can send an
+enrollment code in place of it: see the
+[Enrollment codes API](enrollment-codes-api.md).
+
+The `begin` route then needs no fresh step and no code. The `finish` route needs
+the code. The server takes the code only after the response of the browser passed each
+check, so a response that is not valid costs no code. When the store then refuses
+the passkey, for example because the credential is registered already, the code
+is used and the person needs a new one. A wrong code answers 403 with
+`mfa.second-factor-failed` and counts in the lock of the factors. A finish with
+no code answers 403 with `mfa.fresh-step-required` and counts nothing.
+
 ## List the passkeys
 
 `GET /me/passkeys` answers `{"passkeys": [...]}` with the passkeys of the
@@ -105,7 +128,8 @@ person in the order of the add. The members are the ones of the answer above.
 ## Remove a passkey
 
 `DELETE /me/passkeys/{id}` removes the passkey `id` of the person. A passkey of
-another person answers like a passkey that does not exist.
+another person answers like a passkey that does not exist. The remove ends every
+session and an open enrollment code of the person in the same way as the add.
 
 ## Sign in with a passkey
 
@@ -352,6 +376,7 @@ client selects its text from `errorCode`.
 | --- | --- | --- |
 | 400 | `request.body-invalid` | The body is not one JSON object with the known fields |
 | 400 | `mfa.passkey-invalid` | The name is not valid, or a value of the response is not valid |
+| 400 | `mfa.factor-invalid` | A break-glass account asks to add its first passkey with an enrollment code |
 | 400 | `mfa.ceremony-not-open` | No open ceremony has the challenge of the response: it expired, it was used already, or it never existed |
 | 400 | `mfa.ceremony-failed` | The response failed a check of the protocol: the origin, the relying party ID, the signature, a flag or the user verification |
 | 400 | `mfa.break-glass-reason-required` | The sign-in of a break-glass account has no reason, or the reason is not valid text |

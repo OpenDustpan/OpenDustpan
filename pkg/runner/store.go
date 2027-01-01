@@ -220,10 +220,16 @@ type SessionStore interface {
 	// A second token of one kind for a claim with no session of that kind
 	// replaces the first: the first then opens nothing (ErrNotFound). A token
 	// of the other kind stays. So a pod that waited past HandoffTokenTTL can
-	// get a new one, until MaxSessionWait. The replacement tells the caller
-	// what the new token did to the first (ReplacedBy), so that the caller
-	// writes the audit entry of EventHandoffReplaced.
-	IssueHandoffToken(ctx context.Context, t HandoffToken, c durable.Claim) (HandoffReplacement, error)
+	// get a new one, until MaxSessionWait.
+	//
+	// The transaction checks the fence of the namespace of the runner. It
+	// returns namespace.ErrFenced for a stale fence, and ErrNotFound when the
+	// runner is of another namespace. When t replaces a token, the
+	// transaction appends the entries of audited. An entry that it cannot
+	// append changes nothing: the first token stays, and t is not stored.
+	IssueHandoffToken(
+		ctx context.Context, t HandoffToken, c durable.Claim, fence namespace.Fence, audited HandoffAudit,
+	) error
 	// OpenSession exchanges the handoff token whose secret has the hash
 	// sha256 for a job session of the given kind with the key k, at now. In
 	// one transaction it checks that the token is of that kind, checks the
@@ -418,6 +424,11 @@ type LateSession struct {
 // JoinAudit returns the audit entries of a join, from its result. The
 // store calls it in the transaction of the join, before the commit.
 type JoinAudit func(j *Joined) []audit.Entry
+
+// HandoffAudit returns the audit entries of a handoff token that replaced
+// another one, from what it replaced. The store calls it in the transaction of
+// the replacement, before the commit, and only when there was an earlier token.
+type HandoffAudit func(replaced HandoffReplacement) []audit.Entry
 
 // JoinEvent returns the event of the audit entry of the join j:
 // EventRunnerRejoined for a join again, else EventRunnerJoined.

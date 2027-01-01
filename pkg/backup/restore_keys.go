@@ -160,8 +160,11 @@ func (s *RestoreService) refuseKeys(
 func checkExportKeys(id ID, refs []BlobRef) error {
 	for _, ref := range refs {
 		if err := checkRestoreKey(ref.Key); err != nil {
-			return fmt.Errorf("backup %s: the data names a blob key that a restore does not write: "+
-				"delete the row that names it: %w", id, err)
+			return failAt(CauseRefused,
+				fmt.Errorf("backup %s: the data names a blob key that a restore does not write: "+
+					"delete the row that names it: %w", id, err),
+				blobText("the data names the blob key", ref.Key,
+					" that a restore does not write: delete the row that names it"))
 		}
 	}
 

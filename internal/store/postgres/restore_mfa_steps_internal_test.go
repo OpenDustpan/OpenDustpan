@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
@@ -226,7 +227,7 @@ func TestSecondFactorStepRefusesAnAgentFactor(t *testing.T) {
 	ctx, tx := stagedRestoreTx(t)
 	seedForeignFactor(ctx, t, tx)
 
-	_, err := secondFactorStep(ctx, tx, serverAuditTx{q: db.New(tx)}, stepsLive, stepsPrevious)
+	_, err := secondFactorStep(ctx, tx, serverAuditTx{q: db.New(tx), open: auditlock.Open{}}, stepsLive, stepsPrevious)
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("err = %v, want backup.ErrCorrupt", err)
 	}
@@ -287,7 +288,13 @@ func TestSecondFactorStepFailsClosedOnAReadError(t *testing.T) {
 		t.Fatalf("savepoint: %v", err)
 	}
 
-	_, stepErr := secondFactorStep(ctx, sp, serverAuditTx{q: db.New(sp)}, stepsLive, stepsPrevious)
+	_, stepErr := secondFactorStep(
+		ctx,
+		sp,
+		serverAuditTx{q: db.New(sp), open: auditlock.Open{}},
+		stepsLive,
+		stepsPrevious,
+	)
 	if stepErr == nil || !strings.Contains(stepErr.Error(), "count TOTP factors of other principals") {
 		t.Fatalf("err = %v, want the read error of the check", stepErr)
 	}

@@ -45,7 +45,7 @@ func TestPersonAuditedTxChecksTheEntriesBeforeFn(t *testing.T) {
 			person := mfaGuardPerson(t, s)
 
 			err := s.inPersonAuditedTx(
-				t.Context(), person, stepup.ErrInvalid, &personEntries{success: pair[0], denial: pair[1]},
+				t.Context(), person, stepup.ErrInvalid, &personEntries{success: pair[0], denial: pair[1], before: nil},
 				func(*db.Queries) error {
 					t.Error("fn ran for a hostile entry")
 

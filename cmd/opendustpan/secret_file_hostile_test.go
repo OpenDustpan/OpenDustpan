@@ -7,6 +7,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/secretfile"
 )
 
 // TestSecretFileRefusesHostileFiles gives the read of a secret file a file
@@ -29,8 +32,8 @@ func TestSecretFileRefusesHostileFiles(t *testing.T) {
 		return path
 	}
 
-	atLimit := write("at-limit", strings.Repeat("a", maxSecretFileBytes))
-	overLimit := write("over-limit", strings.Repeat("a", maxSecretFileBytes+1))
+	atLimit := write("at-limit", strings.Repeat("a", secretfile.MaxBytes))
+	overLimit := write("over-limit", strings.Repeat("a", secretfile.MaxBytes+1))
 	write("target", "from-the-target")
 
 	if err := os.Symlink("target", filepath.Join(dir, "link-inside")); err != nil {
@@ -55,11 +58,11 @@ func TestSecretFileRefusesHostileFiles(t *testing.T) {
 	}
 
 	cases := []secretFileCase{
-		{"a file at the limit", atLimit, strings.Repeat("a", maxSecretFileBytes), nil, false},
+		{"a file at the limit", atLimit, strings.Repeat("a", secretfile.MaxBytes), nil, false},
 		{"a link inside the directory", filepath.Join(dir, "link-inside"), "from-the-target", nil, false},
-		{"a file over the limit", overLimit, "", errSecretFileTooLarge, true},
-		{"a directory", filepath.Join(dir, "a-directory"), "", errSecretFileNotRegular, true},
-		{"a named pipe", filepath.Join(dir, "a-pipe"), "", errSecretFileNotRegular, true},
+		{"a file over the limit", overLimit, "", secretfile.ErrTooLarge, true},
+		{"a directory", filepath.Join(dir, "a-directory"), "", secretfile.ErrNotRegular, true},
+		{"a named pipe", filepath.Join(dir, "a-pipe"), "", secretfile.ErrNotRegular, true},
 		{"a link that leaves the directory", filepath.Join(dir, "link-outside"), "", nil, true},
 	}
 
@@ -97,6 +100,11 @@ func checkSecretFileCase(t *testing.T, got string, err error, tc secretFileCase)
 
 	if err == nil || got != "" {
 		t.Fatalf("read %d bytes, %v; want a refusal", len(got), err)
+	}
+
+	refusal, ok := errors.AsType[*cli.RefusalError](err)
+	if !ok || refusal.Setting() != cli.ByEnv(ldapBindFileEnvVar) || strings.Contains(err.Error(), tc.path) {
+		t.Fatalf("want a refusal of %s without the file path", ldapBindFileEnvVar)
 	}
 
 	if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {

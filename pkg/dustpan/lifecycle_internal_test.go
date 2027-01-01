@@ -150,7 +150,7 @@ func TestDeletedReadScope(t *testing.T) {
 		{name: "no grant", subject: "nobody", ns: "acme", wantIDs: []string{}, wantAll: false},
 	}
 
-	scope := deletedReadScope{authz: f.authz, units: nil}
+	scope := deletedReadScope{authz: f.authz, units: nil, deleted: nil}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestDeletedReadScope(t *testing.T) {
 func TestDeletedReadScopeFailsClosed(t *testing.T) {
 	t.Parallel()
 
-	scope := deletedReadScope{authz: identity.AdminOnly{}, units: nil}
+	scope := deletedReadScope{authz: identity.AdminOnly{}, units: nil, deleted: nil}
 
 	for _, admin := range []bool{true, false} {
 		p := identity.Principal{
@@ -253,7 +253,7 @@ func TestDeletedReadScopeLeavesOut(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			scope := deletedReadScope{authz: leftOutScope{scope: tc.scope}, units: nil}
+			scope := deletedReadScope{authz: leftOutScope{scope: tc.scope}, units: nil, deleted: nil}
 			p := identity.Principal{
 				TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Subject: "ops-admin", DisplayName: "",
 				Admin: true, TokenID: "", TokenExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",

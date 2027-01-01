@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -85,14 +86,17 @@ type Config struct {
 	// the git credential of a step of a pool with the git credential mode
 	// forge. Nil means this server gives no git credential.
 	Forges ForgeConnections
+	// Profiles opens the profiles of a job for its tool steps. Without it, the
+	// credentials path fails for a job that fixed a profile.
+	Profiles JobProfiles
 
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
-	// OnAuditFailure, when set, runs once for each refusal whose entry could not
-	// be written, so the server can count it.
+	// OnAuditFailure, when set, counts failures to write a refusal or a
+	// handoff replacement entry.
 	OnAuditFailure func()
 	// DenialLimiter bounds the audit entries of refused requests. The server
 	// gives every adapter the same limiter, so its bound on keys holds for all
@@ -209,6 +213,8 @@ type Handler struct {
 	// forges opens the forge connection of a job for the git credential of a
 	// step, or is nil when the server gives none.
 	forges ForgeConnections
+	// profiles opens the profiles of a job, or is nil.
+	profiles JobProfiles
 	// authorizer checks that the starter of a job still holds the grant to
 	// run it, before the credentials path issues a token.
 	authorizer identity.Authorizer
@@ -229,6 +235,7 @@ type Handler struct {
 	stopping      <-chan struct{}
 	pollRate      *limiter
 	sessionRate   *limiter
+	handoffRate   *limiter
 	polls         sync.Map
 	ignored       ignoredLog
 	mux           *patternMux
@@ -399,6 +406,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		tokens:              cfg.JobTokens,
 		starters:            cfg.Starters,
 		forges:              cfg.Forges,
+		profiles:            cfg.Profiles,
 		authorizer:          cfg.Authorizer,
 		logger:              cfg.Logger,
 		audit:               cfg.Audit,
@@ -413,6 +421,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		stopping:            cfg.Stopping,
 		pollRate:            newLimiter(pollLimit),
 		sessionRate:         newLimiter(sessionLimit),
+		handoffRate:         newLimiter(handoffLimit),
 		polls:               sync.Map{},
 		ignored:             ignoredLog{mu: sync.Mutex{}, seen: nil},
 		mux:                 newPatternMux(),
@@ -441,6 +450,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 // ServeHTTP implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Dustpan-Release", h.release.String())
+	recheck.AnswerWith(r.Context(), h.writeError)
 	h.mux.ServeHTTP(w, r)
 }
 

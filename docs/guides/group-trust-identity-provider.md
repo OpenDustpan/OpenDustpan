@@ -27,6 +27,17 @@ the group in a namespace. Before you
 make such a change, read `identityProviderTrust` and end the trust if you do not
 want the identity provider to hand out the new rights.
 
+A group with only the role `gate-breaker` is not a protected group. So the
+identity provider can add members to it with no trust, and then the provider
+decides who can
+[pass a gate in error](gate-break-glass.md#give-a-person-the-action). Grant that
+role to a person directly.
+
+A site administrator does not hold that pass. So the server refuses the trust when
+the members of the group can act as a service principal that holds it, also when
+the group has a grant of its own. The answer
+names the grant to revoke first.
+
 An add needs a mapping from a group name of the identity provider to the group.
 No route to write a mapping exists yet. See
 [Mappings](ldap-sign-in.md#mappings).

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/proxytest"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -152,16 +154,32 @@ func (e providerEnv) wantReachRefused(t *testing.T, id string, status int, body 
 }
 
 // providerKind is one kind of provider of the API: its ID, its create body and
-// what the server records for its ID.
+// what the server records for its ID, and the body of a change that lets other
+// people in.
 type providerKind struct {
-	id, body, record string
+	id, body, record, change string
 }
 
 // providerKinds returns the kinds by name.
 func (e providerEnv) providerKinds() map[string]providerKind {
+	const (
+		client = `{"version":1,"clientID":"other"}`
+		keys   = "https://proxy.example/jwks.json"
+	)
+
 	return map[string]providerKind{
-		"OpenID": {id: "beta", body: e.betaBody(), record: e.beta.Issuer()},
-		"OAuth":  {id: "hub", body: e.hubBody(), record: e.hub.UserinfoEndpoint() + "#sub"},
+		"OpenID": {id: "beta", body: e.betaBody(), record: e.beta.Issuer(), change: client},
+		"OAuth":  {id: "hub", body: e.hubBody(), record: e.hub.UserinfoEndpoint() + "#sub", change: client},
+		"CAS": {
+			id:     "campus",
+			record: "cas:https://cas.example/cas#employeeNumber",
+			body:   `{"id":"campus","mode":"cas","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"employeeNumber"}}`,
+			change: `{"version":1,"cas":{"subjectAttribute":"mail"}}`,
+		},
+		"header": {
+			id: "iap", record: "header:" + proxytest.Issuer + "#" + keys, body: headerBody(keys, `["10.0.0.5"]`),
+			change: `{"version":1,"header":{"trustedProxies":["10.0.0.6"]}}`,
+		},
 	}
 }
 
@@ -223,7 +241,7 @@ func TestProviderCreateNeedsTheReach(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range reachCases() {
-		for _, kind := range []string{"OpenID", "OAuth"} {
+		for _, kind := range []string{"OpenID", "OAuth", "CAS", "header"} {
 			t.Run(kind+"/"+name, func(t *testing.T) {
 				t.Parallel()
 				checkProviderCreate(t, kind, tc)
@@ -269,7 +287,7 @@ func checkProviderCreate(t *testing.T, kind string, tc reachCase) {
 func TestProviderChangeNeedsTheReach(t *testing.T) {
 	t.Parallel()
 
-	for _, kind := range []string{"OpenID", "OAuth"} {
+	for _, kind := range []string{"OpenID", "OAuth", "CAS", "header"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 
@@ -285,7 +303,7 @@ func TestProviderChangeNeedsTheReach(t *testing.T) {
 
 			e.makeVictim(t, k.id, access.RoleInstallationOperator)
 
-			rec := e.adminDo(t, http.MethodPatch, path, `{"version":1,"clientID":"other"}`)
+			rec := e.adminDo(t, http.MethodPatch, path, k.change)
 			e.wantReachRefused(t, k.id, rec.Code, rec.Body.String())
 
 			for _, body := range []string{
@@ -300,8 +318,9 @@ func TestProviderChangeNeedsTheReach(t *testing.T) {
 			e.wantReachRefused(t, k.id, rec.Code, rec.Body.String())
 
 			got, err := e.store.GetProviderConfig(t.Context(), k.id)
-			if err != nil || got.Version != 3 || got.Enabled || got.ClientID == "other" {
-				t.Fatalf("provider = %+v, %v; want version 3, disabled, with its client", got, err)
+			if err != nil || got.Version != 3 || got.Enabled || got.ClientID == "other" ||
+				got.CASSubjectAttribute == "mail" || slices.Contains(got.HeaderTrustedProxies, netip.MustParsePrefix("10.0.0.6/32")) {
+				t.Fatalf("provider = %+v, %v; want version 3, disabled, with its settings", got, err)
 			}
 		})
 	}

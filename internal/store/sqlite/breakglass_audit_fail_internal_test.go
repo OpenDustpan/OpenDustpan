@@ -358,7 +358,7 @@ func TestRotatePasskeyAuditAppendFailsClosed(t *testing.T) {
 		CredentialID: []byte("credential-old"), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
-	if err := s.AddPasskey(t.Context(), old, storetest.ServerChange(at, "passkey:"+old.ID)); err != nil {
+	if _, err := s.AddPasskey(t.Context(), old, 0, storetest.ServerChange(at, "passkey:"+old.ID)); err != nil {
 		t.Fatalf("add the old passkey: %v", err)
 	}
 

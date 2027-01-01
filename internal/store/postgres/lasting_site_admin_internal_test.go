@@ -37,7 +37,9 @@ func TestLastingAdministratorConformance(t *testing.T) {
 	storetest.RunLastingAdministratorWrites(t, newHarness)
 	storetest.RunLastingAdministratorSignIn(t, newHarness)
 	storetest.RunLastingAdministratorProviderKinds(t, newHarness)
+	storetest.RunLastingAdministratorAfterReach(t, newHarness)
 	storetest.RunLastingAdministratorRecovery(t, newHarness)
+	storetest.RunDamagedProviderLeft(t, newHarness)
 	storetest.RunLastingAdministratorWarning(t, newHarness)
 	storetest.RunSignInFactsInParallel(t, newHarness)
 }

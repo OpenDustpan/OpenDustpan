@@ -326,15 +326,12 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 		return nil, fmt.Errorf("open the job session: %w", err)
 	}
 
-	var sr protocol.SessionResponse
-	if err = json.Unmarshal(resp.Body, &sr); err != nil || sr.Session == "" {
-		return nil, fmt.Errorf("%w: the answer to the session exchange is not a session", ErrRefused)
+	var sess Session
+	sess.client, sess.key = c, priv
+	if err := sess.decodeResponse(ctx, resp.Body); err != nil {
+		return nil, err
 	}
-
-	return &Session{
-		client: c, key: priv, ID: sr.Session, ExpiresAt: sr.ExpiresAt, Lease: sr.Lease.Std(),
-		AssignmentVersion: sr.AssignmentVersion, Assignment: sr.Assignment,
-	}, nil
+	return &sess, nil
 }
 
 // ClaimKey returns the key of the claim that the session runs: its job and
@@ -418,7 +415,7 @@ func knownCode(code string) string {
 		protocol.ErrorRulesNotRenderable, protocol.ErrorNoUpstream, protocol.ErrorClaimBadBase,
 		protocol.ErrorClaimEmptySet, protocol.ErrorClaimEnded, protocol.ErrorClaimLocked,
 		protocol.ErrorClaimOverlap, protocol.ErrorClaimRequired, protocol.ErrorClaimStaleBase,
-		protocol.ErrorClaimClosureUnproven, protocol.ErrorSourceFailed:
+		protocol.ErrorClaimClosureUnproven, protocol.ErrorSourceFailed, protocol.ErrorProfileRefused:
 		return code
 	default:
 		return unknownCode
@@ -683,4 +680,36 @@ func (s *Session) noContent(ctx context.Context, what, path string, body any) er
 // number filled in.
 func StepPath(pattern, step string, seq int) string {
 	return strings.NewReplacer("{step}", step, "{seq}", strconv.Itoa(seq)).Replace(pattern)
+}
+
+func (s *Session) refuseDisplay(ctx context.Context) error {
+	var failure protocol.Finish
+	failure.Message = protocol.ErrDisplay.Error()
+	if err := s.Finish(ctx, failure); err != nil {
+		return fmt.Errorf("%w: %w: report the refusal: %w", ErrRefused, protocol.ErrDisplay, err)
+	}
+	return fmt.Errorf("%w: %w", ErrRefused, protocol.ErrDisplay)
+}
+
+func (s *Session) decodeResponse(ctx context.Context, body []byte) error {
+	// Read the session separately so a refused assignment can still report
+	// the failure without using any step or credential from the assignment.
+	var sr struct {
+		protocol.SessionResponse
+
+		Assignment json.RawMessage `json:"assignment"`
+	}
+	if err := json.Unmarshal(body, &sr); err != nil || sr.Session == "" || len(sr.Assignment) == 0 {
+		return fmt.Errorf("%w: the answer to the session exchange is not a session", ErrRefused)
+	}
+	s.ID = sr.Session
+	s.ExpiresAt, s.Lease, s.AssignmentVersion = sr.ExpiresAt, sr.Lease.Std(), sr.AssignmentVersion
+	err := json.Unmarshal(sr.Assignment, &s.Assignment)
+	if errors.Is(err, protocol.ErrDisplay) || (err == nil && s.Assignment.CheckDisplay() != nil) {
+		return s.refuseDisplay(ctx)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: the assignment is not valid", ErrRefused)
+	}
+	return nil
 }

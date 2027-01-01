@@ -75,6 +75,8 @@ func runDamagedProviderOnStore(t *testing.T, env *e2e.Env) {
 	}
 
 	createDamagedProvider(t, env)
+	checkOnlyDamagedLeft(t, c)
+	createDamagedProvider(t, env)
 	setDamagedFreshAuth(t, env)
 
 	for subject, reason := range map[string]string{"break-glass:ana": "the only provider is damaged", alice.subject: ""} {
@@ -118,6 +120,27 @@ func createDamagedProvider(t *testing.T, env *e2e.Env) {
 	c.send(t, http.MethodPost, "/api/server/sign-in-providers", damagedProviderBody, asAdmin()).
 		want(t, "make the provider", http.StatusCreated, "")
 	damageProvider(t, env)
+}
+
+// checkOnlyDamagedLeft proves that the last sound provider cannot go while the
+// damaged one is enabled, and that the damaged one can. It leaves no provider.
+func checkOnlyDamagedLeft(t *testing.T, c localClient) {
+	t.Helper()
+
+	const sound = "/api/server/sign-in-providers/corp"
+
+	c.send(t, http.MethodPost, "/api/server/sign-in-providers",
+		`{"id":"corp","mode":"cas",`+
+			`"cas":{"serverUrl":"https://cas.example.com/cas","subjectAttribute":"uid"}}`, asAdmin()).
+		want(t, "make a sound provider", http.StatusCreated, "")
+	c.send(t, http.MethodPatch, sound, `{"version":1,"enabled":false}`, asAdmin()).
+		want(t, "disable the last sound provider", http.StatusConflict, "local-user.no-sign-in-path")
+	c.send(t, http.MethodDelete, sound, "", asAdmin()).
+		want(t, "delete the last sound provider", http.StatusConflict, "local-user.no-sign-in-path")
+	c.send(t, http.MethodDelete, damagedProviderPath, "", asAdmin()).
+		want(t, "delete the damaged provider", http.StatusNoContent, "")
+	c.send(t, http.MethodDelete, sound, "", asAdmin()).
+		want(t, "delete the sound provider with no damaged one", http.StatusNoContent, "")
 }
 
 // damageProvider gives the provider a list of proxies that holds each address,

@@ -663,8 +663,9 @@ func testIPAllowlistBackupRoundTrip(t *testing.T, newStore IPAllowlistFactory) {
 	dst := newStore(t)
 	staged := ipAllowlistPortable(t, dst)
 
-	if _, err := staged.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, staged)); err != nil {
-		t.Fatalf("stage portable backup: %v", err)
+	_, stageErr := staged.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, staged))
+	if stageErr != nil {
+		t.Fatalf("stage portable backup: %v", stageErr)
 	}
 
 	if err := staged.ApplyStaging(t.Context()); err != nil {

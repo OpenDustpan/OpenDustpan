@@ -3,10 +3,13 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/scopeaudit"
@@ -344,5 +347,25 @@ func allowedBlobSweep(t *testing.T) SweepAccess {
 		Principal:  p,
 		Authorizer: housekeepingtest.Allowing(p.Subject, identity.ActionServerSweepBlobs),
 		Audit:      housekeepingtest.NewAuditLog(),
+	}
+}
+
+// TestBackupReadKeepsAnErrorThatWrapsEOF checks both layers of the
+// reader. Only a bare EOF ends a stream successfully.
+func TestBackupReadKeepsAnErrorThatWrapsEOF(t *testing.T) {
+	t.Parallel()
+	broken := fmt.Errorf("read failed: %w", io.EOF)
+	source := &stateSourceReader{ReadCloser: io.NopCloser(iotest.ErrReader(broken))}
+	var owner StateOwner
+	r := &ownedReader{ReadCloser: source, owner: owner}
+	_, err := io.ReadAll(r)
+	if !errors.Is(err, broken) {
+		t.Fatalf("ReadAll = %v, want the read failure", err)
+	}
+	if _, ok := errors.AsType[*stateReadError](err); !ok {
+		t.Error("missing the blob store failure")
+	}
+	if _, ok := errors.AsType[*stateOwnerError](err); !ok {
+		t.Error("missing the state owner")
 	}
 }

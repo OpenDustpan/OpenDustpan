@@ -504,23 +504,23 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					Outputs:          nil,
 				},
 			},
-			Pool: "pool-1", Profile: "prf-secret-profile", Edits: nil, Delivery: "",
+			Pool: "pool-1", Profiles: nil, Edits: nil, Delivery: "",
 			Defaulted:    nil,
 			RefProtected: false,
 		},
 		State: job.StateRunning,
 		Wait:  job.WaitNone, WaitsFor: "",
-		Reason:           "",
-		Current:          1,
-		StartedBy:        "ada",
-		Source:           job.SourceSchedule,
-		Agent:            "",
-		AgentMode:        "",
-		BreakGlass:       nil,
-		Trigger:          nil,
-		Delivery:         nil,
-		Closed:           nil,
-		Intent:           nil,
+		Reason:     "",
+		Current:    1,
+		StartedBy:  "ada",
+		Source:     job.SourceSchedule,
+		Agent:      "",
+		AgentMode:  "",
+		BreakGlass: nil,
+		Trigger:    nil,
+		Delivery:   nil,
+		Closed:     nil,
+		Intent:     nil, NoPush: nil,
 		Cleanup:          nil,
 		Verification:     job.VerificationNone,
 		VerificationNote: nil,
@@ -895,7 +895,7 @@ func TestJobDocument(t *testing.T) {
 		`"earlierAttempts":[{"claims":2,"steps":3,"executor":"rnr-old","stateVersion":"sv-0","plan":"pln-old","reason":"stale",` +
 			`"startedAt":"2026-10-20T09:00:00Z","finishedAt":"2026-10-20T09:00:01Z","replacedAt":"2026-10-20T09:01:00Z"}]`,
 
-		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
+		`"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
 		`"name":"plan","role":"tool","phase":"plan","changesResources":false`,
 		`"refusals":[{"runner":"run-1","reason":"image-pull-failed","at":"2026-12-22T12:00:00Z",` +
 			`"othersFirstUntil":"2026-12-22T12:02:00Z"},` +
@@ -954,21 +954,14 @@ func TestJobDocumentShowsTheDefaultedValues(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		list    []string
-		profile string
-		want    []string
-		absent  []string
+		name   string
+		list   []string
+		want   []string
+		absent []string
 	}{
-		{"none", nil, "", nil, []string{`"defaulted"`, `"profile"`}},
-		{"the pool", []string{"pool"}, "", []string{`"defaulted":["pool"]`}, []string{`"profile"`}},
-		{
-			"all three",
-			[]string{"pool", "location", "profile"},
-			"prf-ci",
-			[]string{`"defaulted":["pool","location","profile"]`, `"profile":"prf-ci"`},
-			nil,
-		},
+		{"none", nil, nil, []string{`"defaulted"`}},
+		{"the pool", []string{"pool"}, []string{`"defaulted":["pool"]`}, nil},
+		{"both", []string{"pool", "location"}, []string{`"defaulted":["pool","location"]`}, nil},
 	}
 
 	for _, tt := range tests {
@@ -976,25 +969,59 @@ func TestJobDocumentShowsTheDefaultedValues(t *testing.T) {
 			t.Parallel()
 
 			j := runningJob(t, testJob)
-			j.Spec.Defaulted, j.Spec.Profile = tt.list, tt.profile
+			j.Spec.Defaulted = tt.list
 
-			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
-			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
-			body := rec.Body.String()
-
-			for _, want := range tt.want {
-				if !strings.Contains(body, want) {
-					t.Errorf("body lacks %s: %s", want, body)
-				}
-			}
-
-			for _, absent := range tt.absent {
-				if strings.Contains(body, absent) {
-					t.Errorf("body holds %s: %s", absent, body)
-				}
-			}
+			checkDocument(t, &j, tt.want, tt.absent)
 		})
 	}
+}
+
+// checkDocument reads the document of j and checks which texts it holds.
+func checkDocument(t *testing.T, j *job.Job, want, absent []string) {
+	t.Helper()
+
+	handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(*j))
+	rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+	body := rec.Body.String()
+
+	for _, text := range want {
+		if !strings.Contains(body, text) {
+			t.Errorf("body lacks %s: %s", text, body)
+		}
+	}
+
+	for _, text := range absent {
+		if strings.Contains(body, text) {
+			t.Errorf("body holds %s: %s", text, body)
+		}
+	}
+}
+
+// TestJobDocumentShowsTheProfiles proves that a document names each profile
+// revision of the job, and not the authority of an attachment.
+func TestJobDocumentShowsTheProfiles(t *testing.T) {
+	t.Parallel()
+
+	j := runningJob(t, testJob)
+	checkDocument(t, &j, nil, []string{`"profiles"`, `"profile"`})
+
+	pin, err := job.NewProfilePin(job.ProfilePinParams{
+		Attachment: "pat-1", Authority: "prn-secret", Object: identity.NamespaceObject("acme"),
+		Root: job.ProfileRevision{ID: "prf-1", Name: "base", Revision: 4},
+		Reads: []job.ProfilePinRead{{
+			By: "prf-1", Reference: "aws@stable", Target: job.ProfileRevision{ID: "prf-2", Name: "aws", Revision: 7},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	j.Spec.Profiles = []job.ProfilePin{pin}
+
+	checkDocument(t, &j, []string{
+		`"profiles":[{"attachment":"pat-1","id":"prf-1","name":"base","revision":4,` +
+			`"imports":[{"id":"prf-2","name":"aws","revision":7}]}]`,
+	}, []string{"prn-secret"})
 }
 
 // TestJobDocumentShowsThePurpose proves that a drift check says so in its
@@ -1444,6 +1471,97 @@ func TestJobDocumentNamesTheCleanup(t *testing.T) {
 
 			if tt.want == "" && strings.Contains(doc, `"cleanup"`) {
 				t.Fatalf("job document = %s, want no cleanup", doc)
+			}
+		})
+	}
+}
+
+// TestJobDocumentNamesThePush checks what the job says about a direct push with no delivery.
+func TestJobDocumentNamesThePush(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
+
+	for name, tt := range map[string]struct {
+		state  job.State
+		noPush *job.NoPush
+		want   string
+	}{
+		"not sent": {
+			job.StateCanceled, &job.NoPush{Cause: job.NoPushNotSent, Token: 1, At: at},
+			`"push":{"result":"not-made","cause":"not-sent","reason":"The job stopped before the server sent the ` +
+				`commit to the Git host.","at":"2026-10-20T09:00:00Z"}`,
+		},
+		"refused": {
+			job.StateCanceled, &job.NoPush{Cause: job.NoPushRefused, Token: 1, At: at},
+			`"push":{"result":"not-made","cause":"refused","reason":"The Git host or its connection refused `,
+		},
+		"not known": {
+			job.StateFailed, nil,
+			`"push":{"result":"not-known","reason":"The server has no record that tells if the commit is on the ` +
+				`branch. Search the branch for the trailer \"Dustpan-Job: ` + string(testJob) + `\"."}`,
+		},
+		"a job that runs": {job.StateRunning, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			j := runningJob(t, testJob)
+			j.State, j.Spec.Delivery, j.NoPush = tt.state, job.DeliveryDirectPush, tt.noPush
+			j.Intent = &job.DeliveryIntent{Branch: "main", Changes: "digest-of-the-changes"}
+
+			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+			doc := rec.Body.String()
+
+			if rec.Code != http.StatusOK || !strings.Contains(doc, tt.want) || strings.Contains(doc, "digest-of") {
+				t.Fatalf("status = %d %s, want %s and no digest", rec.Code, doc, tt.want)
+			}
+
+			if tt.want == "" && strings.Contains(doc, `"push"`) {
+				t.Fatalf("job document = %s, want no push", doc)
+			}
+		})
+	}
+}
+
+// TestJobDocumentNamesTheLiveChange proves that the document of a job that a
+// restore ended names the change that ran when the restore replaced the data.
+func TestJobDocumentNamesTheLiveChange(t *testing.T) {
+	t.Parallel()
+
+	const mark = `"restored":{"restore":"rst-1","at":"2026-10-20T09:00:00Z","stateInBackup":"queued"`
+
+	for name, tt := range map[string]struct {
+		live *job.LiveJob
+		want string
+	}{
+		"no change": {nil, mark + `}`},
+		"a step":    {&job.LiveJob{State: job.StateRunning, Step: "apply", Branch: ""}, mark + `,"live":{"state":"running","step":"apply"}}`},
+		"a phase":   {&job.LiveJob{State: job.StateCanceling, Step: "", Branch: ""}, mark + `,"live":{"state":"canceling"}}`},
+		"a commit": {
+			&job.LiveJob{State: job.StateDispatched, Step: "commit", Branch: "opendustpan/net"},
+			mark + `,"live":{"state":"dispatched","step":"commit","branch":"opendustpan/net"}}`,
+		},
+		"a record with no decode": {&job.LiveJob{State: "", Step: "", Branch: ""}, mark + `,"live":{"state":"unknown"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			j := runningJob(t, testJob)
+			j.State = job.StateFailed
+			j.Restored = &job.RestoreMark{
+				Restore: "rst-1",
+				At:      time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC),
+				State:   job.StateQueued,
+				Live:    tt.live,
+			}
+
+			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tt.want) {
+				t.Fatalf("status = %d %s, want %s", rec.Code, rec.Body, tt.want)
 			}
 		})
 	}

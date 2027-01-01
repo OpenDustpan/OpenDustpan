@@ -148,6 +148,8 @@ type envInput struct {
 	ldap *ldaptest.Server
 	// ldapGroups turns the group source memberOf on for the LDAP providers.
 	ldapGroups bool
+	// storedLDAP are the directories that may get the password of the stored providers.
+	storedLDAP []*ldaptest.Server
 }
 
 // backendConfig groups the settings of one backend process.
@@ -1103,7 +1105,8 @@ func configureBinaryProxy(
 	cfg.signIn = writeBinarySignIn(tb, in.dir, s, in.signInSecretInVariable)
 
 	if in.ldap != nil {
-		cfg.ldap = writeBinaryLDAP(tb, in.dir, in.ldap)
+		cfg.ldap = writeBinaryLDAP(tb, in.dir, in.ldap, in.storedLDAP)
+		s.storedLDAPFile = cfg.ldap.storedPasswordFile
 	}
 
 	return s

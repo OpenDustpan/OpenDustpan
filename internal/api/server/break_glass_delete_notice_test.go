@@ -334,6 +334,10 @@ func TestNamespaceBreakGlassDeleteNotice(t *testing.T) {
 		},
 		{"account of another namespace", "admin", true, "/api/server/namespaces/acme/principals/prn-ns-c", http.StatusNotFound, 0},
 		{
+			"administrator of another authenticator", "embedder", true,
+			"/api/server/namespaces/acme/principals/prn-ns-a", http.StatusInternalServerError, 0,
+		},
+		{
 			// The authenticator of the fixture gives no principal kind, so a
 			// caller that is not the bootstrap token is refused as an actor.
 			"caller with no kind", "alice", true, "/api/server/namespaces/acme/principals/prn-ns-a",

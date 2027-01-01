@@ -36,9 +36,13 @@ func assignmentFields() map[int][]string {
 			"namespace", "unit", "tool", "job", "phase", "sweep", "serverURL", "source", "steps", "timeLimit",
 			"plan", "gitCredentials", "gitHelper", "profile",
 		},
+		3: {
+			"namespace", "unit", "tool", "job", "phase", "sweep", "serverURL", "source", "steps", "timeLimit",
+			"plan", "gitCredentials", "gitHelper", "profile", "profiles",
+		},
 		runner.FileSetAssignmentVersion: {
 			"namespace", "unit", "tool", "job", "phase", "sweep", "serverURL", "source", "fileSet", "variables",
-			"steps", "timeLimit", "plan", "gitCredentials", "gitHelper", "profile",
+			"steps", "timeLimit", "plan", "gitCredentials", "gitHelper", "profile", "profiles",
 		},
 	}
 }
@@ -54,8 +58,8 @@ func TestAssignmentVersionFields(t *testing.T) {
 	highest := slices.Max(slices.Collect(maps.Keys(rows)))
 	want := rows[highest]
 
-	if runner.AssignmentVersion != 2 || runner.AssignmentVersion >= runner.FileSetAssignmentVersion {
-		t.Errorf("runner.AssignmentVersion = %d, want 2: the launcher refuses the fields of version %d",
+	if runner.AssignmentVersion != 3 || runner.AssignmentVersion >= runner.FileSetAssignmentVersion {
+		t.Errorf("runner.AssignmentVersion = %d, want 3: the launcher refuses the fields of version %d",
 			runner.AssignmentVersion, runner.FileSetAssignmentVersion)
 	}
 

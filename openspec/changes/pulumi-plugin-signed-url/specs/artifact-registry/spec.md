@@ -42,7 +42,11 @@ When a caller asks `GET /api/registry/packages?name={name}`, the server SHALL an
 
 #### Scenario: Unreadable namespace left out
 - **WHEN** a namespace that the caller cannot read holds a plugin of that name
-- **THEN** the answer has no entry for it.
+- **THEN** the answer has no entry for it, the continuation token does not tell that it was left out, and the server writes one denied audit entry through the denial limiter.
+
+#### Scenario: Each listed URL is audited
+- **WHEN** a list answers two entries
+- **THEN** the audit log holds one entry for the issue of each URL, and a list whose entry cannot be written answers no URL.
 
 #### Scenario: Bad list request
 - **WHEN** `name` is missing or outside its allowlist, or `limit` is outside 1 to 499
@@ -118,7 +122,7 @@ The server SHALL bind each plugin download URL to the ID of the principal record
 
 #### Scenario: Caller with no principal record
 - **WHEN** a caller that is not a bootstrap administrator has no principal record, or the caller is a job token
-- **THEN** the lookup answers 404, gives out no URL and writes a denied audit entry.
+- **THEN** the lookup answers 404 and the list answers no entry, and each gives out no URL and writes a denied audit entry.
 
 #### Scenario: URL with no principal ID
 - **WHEN** a client sends a token whose payload has no field for the principal ID
@@ -166,11 +170,27 @@ When a client requests `GET /api/dustpan/v1/plugin-downloads/{token}/{file}`, th
 
 #### Scenario: Install succeeds
 - **WHEN** a developer runs `opendustpan registry plugin install acme/payments 1.0.0` with a token that holds `registry:read`
-- **THEN** the command prints the plugin, the version, the platform and the SHA-256, runs the Pulumi CLI, deletes the temporary directory, and exits with the exit code of the Pulumi CLI.
+- **THEN** the command prints the plugin, the version, the platform and the SHA-256, prints the full path of the Pulumi CLI, runs it, deletes the temporary directory, and exits with the exit code of the Pulumi CLI.
 
 #### Scenario: Checksum mismatch stops the install
 - **WHEN** the downloaded bytes do not match `X-Dustpan-Archive-SHA256`, or the header is missing
 - **THEN** the command does not run the Pulumi CLI and exits with code 1.
+
+#### Scenario: Pulumi CLI of the current directory refused
+- **WHEN** `--pulumi` has no path separator and `PATH` finds the program at a relative path or in the current directory
+- **THEN** the command sends no request, runs no program and exits with code 1.
+
+#### Scenario: Pulumi CLI gets a fixed list of variables
+- **WHEN** the command starts the Pulumi CLI
+- **THEN** its environment holds only variables of the list on the docs page, and no proxy variable is among them.
+
+#### Scenario: Token in a variable of the list refused
+- **WHEN** a variable of the list, for example `PULUMI_HOME`, has a value that holds an access token of the command
+- **THEN** the command names the variable without its value, sends no request and exits with code 1.
+
+#### Scenario: Cancel deletes the archive
+- **WHEN** a developer interrupts the command while the Pulumi CLI runs
+- **THEN** the command interrupts the Pulumi CLI, waits at most 10 seconds and deletes the archive.
 
 #### Scenario: Bad argument refused before a request
 - **WHEN** an argument is outside its allowlist

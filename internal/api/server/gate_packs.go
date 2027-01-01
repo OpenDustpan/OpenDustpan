@@ -107,6 +107,7 @@ func (h *Handler) installGatePack(
 	}
 
 	serveGateSet(h, w, r, p, gateSet[gate.Gate]{
+		object: obj,
 		put: func(_ http.ResponseWriter, r *http.Request) (gate.Gate, error) {
 			return h.putPackGate(r, p, obj, pack)
 		},
@@ -126,7 +127,11 @@ func (h *Handler) putPackGate(
 
 	// The route takes no body. A body that it ignored could look like an
 	// accepted mode.
-	if n, readErr := io.ReadFull(r.Body, make([]byte, 1)); n != 0 || !errors.Is(readErr, io.EOF) {
+	//
+	// Defense in depth: a refusal of the caller after the body never matches
+	// io.EOF. The exact comparison stays so that no error that wraps io.EOF
+	// ends the body.
+	if n, readErr := io.ReadFull(r.Body, make([]byte, 1)); n != 0 || readErr != io.EOF {
 		return gate.Gate{}, errPackBody
 	}
 

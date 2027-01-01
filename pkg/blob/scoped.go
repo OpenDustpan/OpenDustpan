@@ -44,19 +44,31 @@ func NewScoped(s Store, id namespace.ID) (*Scoped, error) {
 		return nil, ErrNilStore
 	}
 
+	prefix, err := NamespacePrefix(id)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Scoped{store: s, prefix: prefix}, nil
+}
+
+// NamespacePrefix returns the prefix of every blob key of the namespace id:
+// "namespaces/<namespace ID>/". It returns ErrInvalidKey when id cannot be part
+// of a key.
+func NamespacePrefix(id namespace.ID) (string, error) {
 	// The messages below hold no namespace ID: the ID of a wrong value could
 	// be the ID of another namespace, and an error often reaches a log.
 	if _, err := namespace.ParseID(id.String()); err != nil {
-		return nil, fmt.Errorf("%w: the namespace ID is not valid", ErrInvalidKey)
+		return "", fmt.Errorf("%w: the namespace ID is not valid", ErrInvalidKey)
 	}
 
 	prefix := namespacesDir + id.String() + "/"
 
 	if _, err := ParseKey(prefix + "x"); err != nil {
-		return nil, fmt.Errorf("%w: the namespace ID cannot be part of a key", ErrInvalidKey)
+		return "", fmt.Errorf("%w: the namespace ID cannot be part of a key", ErrInvalidKey)
 	}
 
-	return &Scoped{store: s, prefix: prefix}, nil
+	return prefix, nil
 }
 
 // NewScopedPrefix returns the view of s for the directory prefix, which ends

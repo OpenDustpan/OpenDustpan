@@ -93,7 +93,7 @@ func TestBlockKeepsEachValue(t *testing.T) {
 		{
 			Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan", "-out=plan.bin"},
 			Env: nil, Dir: "infra", Timeout: 30 * time.Minute, AllowFailure: true, ChangesResources: false,
-			Outputs: []job.Output{{Kind: job.OutputPlanApply, Path: "plan.bin", Args: nil}},
+			Outputs: []job.Output{job.FileOutput(job.OutputPlanApply, "plan.bin")},
 		},
 	}
 
@@ -161,10 +161,14 @@ func TestBlockGivesCopies(t *testing.T) {
 	}
 
 	got := plan()
-	got[0].Args[0], got[0].Env["TF_IN_AUTOMATION"], got[1].Outputs[0].Path = "sh", "0", "other"
+	got[0].Args[0], got[0].Env["TF_IN_AUTOMATION"], got[1].Outputs[0] = "sh", "0", job.FileOutput(
+		job.OutputPlanApply,
+		"other",
+	)
 
 	again := plan()
-	if again[0].Args[0] != "tofu" || again[0].Env["TF_IN_AUTOMATION"] != "1" || again[1].Outputs[0].Path != "plan.bin" {
+	if again[0].Args[0] != "tofu" || again[0].Env["TF_IN_AUTOMATION"] != "1" ||
+		again[1].Outputs[0].Path() != "plan.bin" {
 		t.Errorf("a change of the answer changed the block: %+v", again)
 	}
 }

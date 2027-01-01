@@ -48,8 +48,10 @@ server does not store them, and an operator cannot change them.
 | `admin` | Every action of the data family, except `namespace:break-gate-error`. This includes the management of access on the namespace, and the start of jobs that apply, destroy or write back (`unit:run-apply`, `unit:run-destroy`, `unit:write-back`). It also includes the publish and the retire of blueprints (`blueprint:publish`, `blueprint:retire`). |
 | `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze` and `installation:break-gate-error`. This includes the change of the audit checkpoints (`server:manage-audit`), and the model connection and its keys (`server:manage-agent`). |
 | `freeze-breaker` | The action `namespace:break-freeze`, granted on the installation. It lets the holder start a job through an active freeze with a `breakFreezeReason`. It holds no other action. Grant it with `POST /api/server/grants` and the body `{"subject":"principal:<id>","role":"freeze-breaker"}`. See the [freeze guide](freeze.md). |
-| `account-administrator` | The administration family, except the sign-in management and the access restore, plus the data family and the delegation family. It makes the tokens of each service principal whose reach is inside its own reach. |
-| `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access and the housekeeping actions. It also does not hold the two break-glass actions for a gate in error. No built-in role holds an action that no family lists. `runner:join` and `runner:claim` are in no family on purpose: only a join token, a runner key or a job session holds them. |
+| `gate-breaker` | The action `namespace:break-gate-error`, granted on a namespace. It lets the holder ask for a break-glass pass for the gates in error of a change. It holds no other action. |
+| `installation-gate-breaker` | The action `installation:break-gate-error`, granted on the installation. With `gate-breaker`, the pass also covers a final gate of the installation in error. It holds no other action. |
+| `account-administrator` | The administration family, except the sign-in management, the access restore and `installation:grant-gate-breaker`, plus the data family and the delegation family. It makes the tokens of each service principal whose reach is inside its own reach. |
+| `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access and the housekeeping actions. It also does not hold the two break-glass actions for a gate in error, but it can give them and take them away (`installation:grant-gate-breaker`). No built-in role holds an action that no family lists. `runner:join` and `runner:claim` are in no family on purpose: only a join token, a runner key or a job session holds them. |
 | `token-manager` | The action `principal:manage-tokens`, which issues service tokens. |
 
 The `planner` role cannot apply, destroy, approve, cancel or read secrets. The [planner role guide](planner-role.md) describes the role in detail.
@@ -57,9 +59,18 @@ The `planner` role cannot apply, destroy, approve, cancel or read secrets. The [
 The server has no role named `namespace-admin`. `GET /api/server/roles/namespace-admin`
 and a grant create with this role answer `404`. Use the role `admin`.
 
-No built-in role holds `namespace:break-gate-error` or
-`installation:break-gate-error`. Give them with a custom role. See
-[Pass a gate in error with a break-glass](gate-break-glass.md).
+A person can give only the actions that the person holds. The two break-glass
+actions of a gate in error are the one exception. A holder of
+`installation:grant-gate-breaker` gives them and takes them away without
+holding them. See
+[Pass a gate in error with a break-glass](gate-break-glass.md#give-a-person-the-action).
+
+The audit entry of a grant that a person makes to themself has the change
+`selfGrant` with the value `true`. The same is true for a grant to a group that
+has the person as a member, and for an update of a custom role that gives an
+action to its author. The entry of a role update names the actions in the changes
+`actionsAdded` and `actionsRemoved`. The [access review](access-review.md) shows
+`selfGranted` for the row.
 
 ## Make a custom role
 
@@ -397,8 +408,9 @@ on the installation, or the administrator flag, covers every object, the
 answer has `"all": true` and no objects. `excluded.namespaces` then names the
 namespaces whose objects `all` does not cover, in name order. A namespace is in
 it when its IP allowlist does not contain the client address (see
-[IP allowlists](ip-allowlists.md#what-a-list-shows)). The list is empty when
-`all` is `false`, and for the type `principal`.
+[IP allowlists](ip-allowlists.md#what-a-list-shows)). The list does not name a
+namespace whose read an access limit forbids you, so `all` can cover less than the
+answer shows. The list is empty when `all` is `false`, and for the type `principal`.
 
 ```json
 {"type": "namespace", "action": "unit:write", "all": true,

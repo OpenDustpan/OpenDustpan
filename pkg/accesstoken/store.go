@@ -49,7 +49,17 @@ func (t Token) IPAllowlist() ipallow.List { return t.ipAllowlist }
 // A store keeps the digest of each secret, never the secret.
 type Store interface {
 	TokenStore
+	OwnerReader
 	PolicyStore
+}
+
+// OwnerReader reads the owner of a token.
+type OwnerReader interface {
+	// OwnerIsExternal reports whether the principal principalID is an external
+	// service principal: a service principal that has an account at a sign-in
+	// provider. It returns ErrPrincipalNotFound when the principal does not
+	// exist or was deleted.
+	OwnerIsExternal(ctx context.Context, principalID string) (bool, error)
 }
 
 // IssueCheck checks the issue in the token write transaction, after the
@@ -62,7 +72,10 @@ type TokenStore interface {
 	// ErrAlreadyExists when the ID or the digest is taken, and
 	// ErrPrincipalNotFound when the principal t.PrincipalID does not exist
 	// or was deleted, and ErrUnknownKind when t.Kind is not a kind that this
-	// version issues.
+	// version issues. The statement that inserts the token checks the principal
+	// too: it returns ErrExternalOwner for an external service principal, and
+	// ErrWrongKind for a personal token of a principal that is not a person and
+	// for any other token of a person.
 	// The store returns ErrInvalid for a nil check. It returns a check
 	// error unchanged and stores neither the token nor the success entry.
 	CreateToken(ctx context.Context, t Token, d Digest, e audit.Entry, check IssueCheck) error
@@ -72,7 +85,8 @@ type TokenStore interface {
 	// its owner, the stored digest and the token policy of the
 	// installation, read in one lookup, so a policy change applies to the
 	// next lookup on every instance. It returns ErrNotFound when no token
-	// has the digest. A disabled owner comes back with its disable time.
+	// has the digest. A disabled owner comes back with its disable time,
+	// and an external service principal with Owner.External.
 	// Two errors come with the Match, so that the caller can name the token
 	// that it refuses: ErrOwnerDeleted when the owner was deleted, and
 	// IPAllowlistError when the stored list does not decode. The list of the

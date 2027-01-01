@@ -151,6 +151,49 @@ The server SHALL store each state that the job uploads under its live claim of t
 - **WHEN** the claim ended, and the job uploads its state after that
 - **THEN** the server refuses the upload and changes nothing
 
+### Requirement: The claim reads the stored state when it does not know whether the client encrypted it
+
+When the server does not know whether the client encrypted the current state of the
+workspace, the server SHALL read the stored state and SHALL record the answer for that
+state version before it decides the claim again. A failed read SHALL record nothing. A
+state that the server finds client-encrypted is stored under the rule of the
+whole-workspace claim: with the exact bytes and serial of the job.
+
+#### Scenario: The server does not know whether the client encrypted the state
+
+- **WHEN** a runner takes the apply phase of a job after a restore of a portable backup
+- **THEN** the server reads the stored state, records whether the client encrypted it, and decides the claim again
+
+#### Scenario: The stored state cannot give the answer
+
+- **WHEN** a runner takes the apply phase of a job after a restore, and the stored state is lost, damaged or sealed with another key
+- **THEN** the job fails before a provider call, and its reason names the unknown record and the step that helps
+
+### Requirement: A claim waits while the stored state cannot be read
+
+When the read of the stored state before a claim fails for another cause than the content of the state, the phase SHALL wait and the server SHALL try again. The server SHALL make at most 6 tries for each dispatch, with pauses of 30 seconds, then 1, 2, 4 and 8 minutes. The reason of the job SHALL say why it waits.
+
+#### Scenario: The storage does not answer
+
+- **WHEN** a runner takes the apply phase of a job after a restore, and the read of the stored state meets an error of the storage, the key service or the database
+- **THEN** the job stays dispatched, its reason names the failed read, the number of the try and the pause, and the record stays unknown
+- **AND** no runner takes the phase before the pause ends, and the other jobs of the pool run
+
+#### Scenario: The storage answers again
+
+- **WHEN** a runner takes the phase after the pause, and the server can read the state
+- **THEN** the server decides the claim, and a job that runs has no reason
+
+#### Scenario: A freeze stops the job after the pause
+
+- **WHEN** a runner takes the phase after the pause while a change freeze stops it
+- **THEN** the job goes back to queued, and the reason of the wait for the storage is gone
+
+#### Scenario: The storage does not answer for all tries
+
+- **WHEN** the sixth try fails
+- **THEN** the job fails before a provider call with a reason that names the failed read and the number of tries
+
 ### Requirement: A phase that changes dispatches again only after a claim that the job knows
 
 The server SHALL NOT dispatch again a phase whose earlier claim began a change. It SHALL NOT dispatch a phase that changes resources when the operation of the phase had a claim that the job does not know.

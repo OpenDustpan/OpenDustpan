@@ -128,6 +128,7 @@ type ShipSink struct {
 // entries that the sink skipped (logsink.ErrSkipped). OnLag receives the
 // sink name and its delivery lag in seconds after each round. OnLagEntries
 // receives the sink name and its delivery lag in entries after each round.
+// A shipper that does not hold the lease of a sink calls both too.
 // Now answers the current time for the lag; nil means time.Now. InstanceID
 // names the holder of the sink leases of this shipper: one instance ID per
 // server process. Leases keeps those leases, and is required when Feed keeps
@@ -345,6 +346,8 @@ func (s *Shipper) ShipOnce(ctx context.Context) error {
 		}
 
 		if !held {
+			s.observeLag(ctx, sink.Name)
+
 			continue
 		}
 
@@ -477,6 +480,7 @@ func (s *Shipper) stepLeased(ctx context.Context, sink ShipSink, interval time.D
 	}
 
 	if !held {
+		s.observeLag(ctx, sink.Name)
 		state.wait.reset()
 
 		return true
@@ -499,6 +503,7 @@ func (s *Shipper) handleLeaseError(ctx context.Context, name string, err error, 
 	}
 
 	s.fail(ctx, name, err)
+	s.observeLag(ctx, name)
 
 	state.wait.fail()
 
@@ -654,8 +659,11 @@ func (s *Shipper) lastErrorOf(sink string) string {
 	return s.lastErr[sink]
 }
 
-// observeLag reads the delivery lags of sink and calls the lag hooks. A lag
-// read that fails keeps the last gauge value: the next round tries again.
+// observeLag reads the delivery lags of sink and calls the lag hooks. The lag
+// comes from the cursors that all instances share, so an instance that does
+// not hold the lease of the sink reports it too. Without that, the gauge of an
+// instance that lost the lease keeps its last value. A lag read that fails
+// keeps the last gauge value: the next round tries again.
 func (s *Shipper) observeLag(ctx context.Context, sink string) {
 	if s.cfg.OnLag != nil {
 		lag, err := s.Lag(ctx, sink, s.cfg.Now())

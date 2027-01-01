@@ -3,9 +3,9 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -270,7 +270,10 @@ func (s *Store) QueryDeletedUnits(ctx context.Context, q inventory.DeletedQuery)
 // queryDeletedPage counts the deleted units that match q and reads one page
 // of them with tx.
 func queryDeletedPage(ctx context.Context, tx *sql.Tx, q inventory.DeletedQuery) (inventory.DeletedPage, error) {
-	where, args := deletedFilter(q)
+	where, args, err := deletedFilter(q)
+	if err != nil {
+		return inventory.DeletedPage{}, err
+	}
 
 	var total int
 
@@ -278,7 +281,7 @@ func queryDeletedPage(ctx context.Context, tx *sql.Tx, q inventory.DeletedQuery)
 		where
 
 	count := statementOf(countQuery).queryRow(ctx, tx, args...)
-	if err := count.Scan(&total); err != nil {
+	if err = count.Scan(&total); err != nil {
 		return inventory.DeletedPage{}, fmt.Errorf("count deleted inventory: %w", err)
 	}
 
@@ -310,7 +313,7 @@ func queryDeletedPage(ctx context.Context, tx *sql.Tx, q inventory.DeletedQuery)
 // deletedFilter returns the WHERE clause and its arguments for the filters
 // of q, without the cursor. The name prefix compares characters exactly:
 // LIKE in SQLite ignores the case of ASCII letters.
-func deletedFilter(q inventory.DeletedQuery) (string, []any) {
+func deletedFilter(q inventory.DeletedQuery) (string, []any, error) {
 	where := "namespace = ?"
 	args := []any{q.Namespace.String()}
 
@@ -330,13 +333,18 @@ func deletedFilter(q inventory.DeletedQuery) (string, []any) {
 	}
 
 	if q.Restricted {
-		where += " AND unit_id IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(q.UnitIDs)), ", ") + ")"
-		for _, id := range q.UnitIDs {
-			args = append(args, id)
+		// One bound value holds every ID: SQLite refuses a statement with more
+		// than 32766 bound values.
+		ids, err := json.Marshal(append([]string{}, q.UnitIDs...))
+		if err != nil {
+			return "", nil, fmt.Errorf("encode the unit IDs of the deleted inventory: %w", err)
 		}
+
+		where += " AND unit_id IN (SELECT value FROM json_each(?))"
+		args = append(args, string(ids))
 	}
 
-	return where, args
+	return where, args, nil
 }
 
 // scanDeletedRows reads every row of a deleted inventory query and closes

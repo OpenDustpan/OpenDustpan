@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -200,6 +201,24 @@ func RunJobRestoreEnd(t *testing.T, open func(t *testing.T) JobBackup) {
 			restoreJobOfEndedRunner(t, open(t), kind)
 		})
 
+		t.Run("a change that began after the backup", func(t *testing.T) {
+			t.Parallel()
+
+			restoreLiveChange(t, open(t), kind)
+		})
+
+		t.Run("a commit that began after the backup", func(t *testing.T) {
+			t.Parallel()
+
+			restoreLiveCommit(t, open(t), kind)
+		})
+
+		t.Run("a retry of the swap after a change", func(t *testing.T) {
+			t.Parallel()
+
+			restoreLiveRetry(t, open(t), kind)
+		})
+
 		t.Run("the late records of an earlier phase", func(t *testing.T) {
 			t.Parallel()
 
@@ -232,7 +251,13 @@ func restoreWithJobs(t *testing.T, run restoreRun) {
 	}
 
 	stage := func() {
-		_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+		_, err := dst.Store.StagePortable(
+			t.Context(),
+			PortableOpener(files),
+			backup.WantOf(sum),
+			descs,
+			StageAs(t, dst.Store),
+		)
 		if err != nil {
 			t.Fatalf("stage the portable backup: %v", err)
 		}
@@ -301,7 +326,7 @@ func restoreLateRecords(t *testing.T, b JobBackup, kind RestoreKind) {
 	mustDo(t, "write the end mark before the restore", records.MarkProxyLog(ctx, claim, log.Session, mark))
 
 	files, sum, descs := PortableFiles(t, b.Store)
-	_, err = b.Store.StagePortable(ctx, PortableOpener(files), sum, descs, StageAs(t, b.Store))
+	_, err = b.Store.StagePortable(ctx, PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, b.Store))
 	mustDo(t, "stage the portable backup", err)
 	ApplyStagedAs(t, b.Store, kind)
 
@@ -377,7 +402,7 @@ func restoreJobOfEndedRunner(t *testing.T, b JobBackup, kind RestoreKind) {
 	held, err := claim(ended.ID)
 	mustDo(t, "claim the apply", err)
 
-	_, err = b.Store.StagePortable(ctx, PortableOpener(files), sum, descs, StageAs(t, b.Store))
+	_, err = b.Store.StagePortable(ctx, PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, b.Store))
 	mustDo(t, "stage the portable backup", err)
 
 	checkBothCounts(t, store, kind)
@@ -428,8 +453,10 @@ func checkBothCounts(t *testing.T, s RestoreStore, kind RestoreKind) {
 	want := noChanges()
 	want.Jobs.Canceled, want.Runners.RetiredRunners = 1, 1
 
-	if kept.Jobs != want.Jobs || kept.Runners != want.Runners || kept.ExpiredUpdateLeases != 0 ||
-		len(kept.HeldUnits) != 0 {
+	if len(kept.HeldUnits) == 0 {
+		kept.HeldUnits = nil
+	}
+	if !reflect.DeepEqual(kept, want) {
 		t.Errorf("counts = %+v, want %+v", kept, want)
 	}
 }
@@ -691,7 +718,7 @@ func lockSeeded(t *testing.T, b JobBackup, id string, fence namespace.Fence) {
 func (c *restoredJobCase) job(t *testing.T, unit identity.Object) job.Job {
 	t.Helper()
 
-	j := restoreJob(unit)
+	j := restoreJob(unit, nil)
 	j.Spec.Operation, j.Spec.Purpose, j.Spec.Executor = c.operation, c.purpose, c.executor
 
 	kinds, err := job.DefaultPhases(c.executor, c.operation)

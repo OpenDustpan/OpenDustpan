@@ -53,9 +53,11 @@ type RequestsConfig struct {
 	Pools      Pools
 	Groups     Groups
 	UnitNames  UnitNames
-	Clock      Clock
-	Audit      Audit
-	Fences     Fences
+	// Collections gives the collection of a new unit.
+	Collections Collections
+	Clock       Clock
+	Audit       Audit
+	Fences      Fences
 }
 
 // Requests takes the submits of request documents and reads the requests. Only
@@ -79,6 +81,7 @@ func NewRequests(cfg RequestsConfig) (*Requests, error) {
 		{"runner pools", cfg.Pools},
 		{"groups", cfg.Groups},
 		{"unit names", cfg.UnitNames},
+		{"collections", cfg.Collections},
 		{"clock", cfg.Clock},
 		{"audit", cfg.Audit},
 		{"fences", cfg.Fences},
@@ -99,6 +102,9 @@ func NewRequests(cfg RequestsConfig) (*Requests, error) {
 //     document of a later schema version,
 //   - identity.ErrDenied for a missing action, before any other answer about the
 //     request, the blueprint or the runner pools,
+//   - a *CollectionDeniedError, which matches identity.ErrDenied, for a create in
+//     a collection that the requester cannot make units in, or that the namespace
+//     does not have and the requester could not read,
 //   - runner.ErrPoolRequired for a namespace with no runner pool for jobs,
 //   - selfservice.ErrInFlight while another revision has not ended,
 //   - selfservice.ErrNotFound for a blueprint version that the namespace of the
@@ -183,6 +189,9 @@ type submit struct {
 	version selfservice.Version
 	// passed is the break-glass with the freeze that it passes, or nil.
 	passed *job.BreakGlass
+	// collection is the collection of the unit of a create, or the zero value
+	// before the check of a create.
+	collection unitCollection
 	// op is empty until the stored request is read.
 	op selfservice.Operation
 	// compared is true when applied is known, so that the changed inputs are
@@ -367,8 +376,8 @@ func (w *submit) build(ctx context.Context) (*selfservice.Submission, error) {
 	// A create after a destroy or a failed create keeps the stored name, and
 	// another unit can have the name now.
 	if w.op == selfservice.OperationCreate {
-		if nameErr := w.checkUnitName(ctx, request.UnitName); nameErr != nil {
-			return nil, nameErr
+		if unitErr := w.checkNewUnit(ctx, request.UnitName); unitErr != nil {
+			return nil, unitErr
 		}
 	}
 

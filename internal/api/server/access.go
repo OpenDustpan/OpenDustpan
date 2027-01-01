@@ -1181,7 +1181,7 @@ func classifyAccess(err error) (failure, bool) {
 	case errors.Is(err, errGrantExpiry):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestBodyInvalid), true
 	case errors.Is(err, access.ErrEscalation):
-		return fail(http.StatusForbidden, err.Error()), true
+		return fail(http.StatusForbidden, withBreakGlassHint(err.Error(), err)), true
 	case errors.Is(err, access.ErrNotFound):
 		return fail(http.StatusNotFound, err.Error()), true
 	case errors.Is(err, access.ErrAlreadyExists), errors.Is(err, access.ErrBuiltIn), errors.Is(err, access.ErrInUse),

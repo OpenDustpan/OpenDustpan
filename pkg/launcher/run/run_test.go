@@ -1039,7 +1039,7 @@ func TestNoStepStartsAfterThePhaseLimit(t *testing.T) {
 	t.Parallel()
 
 	late := step("late", "true")
-	late.Outputs = []protocol.Output{{Kind: "unknown", Path: "plan", Args: nil, Needed: true}}
+	late.Outputs = []protocol.Output{{Kind: "unknown", Path: "plan", Args: nil, StandardOutput: false, Needed: true}}
 
 	f := newFake(step("first", "printf", "x"), late)
 	f.assignment.TimeLimit = protocol.FromStd(time.Second)
@@ -1103,7 +1103,15 @@ func TestSlowCredentialsStartNoStepAfterTheLimit(t *testing.T) {
 		<-time.After(1100 * time.Millisecond)
 
 		return answer(200, &protocol.CredentialsResponse{
-			Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil, Files: nil,
+			Token:     stubBearer(),
+			ExpiresAt: credentialExpiry(),
+			Git:       nil,
+			Files:     nil,
+			Variables: nil,
+			Values:    nil,
+			Secrets:   nil,
+			Profiles:  nil,
+			Withheld:  nil,
 		})
 	}
 
@@ -1214,6 +1222,7 @@ func slowCalls() map[string]func(f *fakeServer, end func()) {
 
 				return answer(200, &protocol.CredentialsResponse{
 					Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil, Files: nil,
+					Variables: nil, Values: nil, Secrets: nil, Profiles: nil, Withheld: nil,
 				})
 			}
 		},
@@ -1465,7 +1474,14 @@ func TestCredentialFileContentMasked(t *testing.T) {
 	f := newFake(toolStep(`cat "$AWS_SHARED_CREDENTIALS_FILE"; echo; echo "$DUSTPAN_HELPER_SOCKET" >/dev/null`))
 	f.credentials = func(string) *session.Response {
 		return answer(200, &protocol.CredentialsResponse{
-			Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil,
+			Withheld:  nil,
+			Token:     stubBearer(),
+			ExpiresAt: credentialExpiry(),
+			Git:       nil,
+			Variables: nil,
+			Values:    nil,
+			Secrets:   nil,
+			Profiles:  nil,
 			Files: []protocol.CredentialFile{
 				{Name: "aws", Content: []byte(content), PathVariable: "AWS_SHARED_CREDENTIALS_FILE"},
 			},
@@ -1529,7 +1545,7 @@ func TestToolStepReportsGitRefusals(t *testing.T) {
 			Git: &protocol.GitCredential{
 				Host: "git.example.test", Repository: "acme/infra", Username: "x-access-token",
 				Token: stubBearer() + "-git", ExpiresAt: time.Now().Add(time.Hour),
-			},
+			}, Variables: nil, Values: nil, Secrets: nil, Profiles: nil, Withheld: nil,
 		})
 	}
 

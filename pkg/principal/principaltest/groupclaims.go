@@ -440,6 +440,8 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		test func(t *testing.T, fx GroupClaimsFixture)
 	}{
 		{"ClaimsNotPresentChangeNothing", testClaimsNotPresent},
+		{"SourceCheckWithMapping", testSourceCheckWithMapping},
+		{"SourceCheckWithoutMapping", testSourceCheckWithoutMapping},
 		{"NoMappingJoinsNoGroupAndChangesNothing", testNoMappingChangesNothing},
 		{"NoMappingWritesOneAuditEntry", testNoMappingAudit},
 		{"AnEmptyPresentListEndsEachMembershipOfTheSource", testEmptyListEndsMemberships},
@@ -545,6 +547,7 @@ func claimsWorld(t *testing.T, fx GroupClaimsFixture) {
 // claims returns present claims of the person for the source ID oidc-1.
 func claims(groups ...string) principal.GroupClaims {
 	return principal.GroupClaims{
+		SourceCheck: nil,
 		PrincipalID: claimPerson, Source: claimSource, SourceID: claimSourceID, Groups: groups, Present: true,
 	}
 }
@@ -1338,6 +1341,7 @@ var errProtectCheck = errors.New("boom")
 
 func claimsFor(source principal.MembershipSource, groups ...string) principal.GroupClaims {
 	return principal.GroupClaims{
+		SourceCheck: nil,
 		PrincipalID: claimPerson,
 		Source:      source,
 		SourceID:    claimSourceID,
@@ -1869,5 +1873,33 @@ func testLastSiteAdminNotSuspended(t *testing.T, fx GroupClaimsFixture) {
 	got := entriesAfter(t, fx.Store, n)
 	if len(got) != 1 || got[0].Action != principal.AuditActionClaimRefuse || got[0].Outcome != audit.OutcomeDenied {
 		t.Fatalf("entries = %+v, want one denied refusal", got)
+	}
+}
+
+func testSourceCheckWithMapping(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	claimsWorld(t, fx)
+	checkSourceRefusal(t, fx)
+}
+
+func testSourceCheckWithoutMapping(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	mustCreatePrincipal(t, fx.Store, newPrincipal(claimPerson, "alice", principal.KindPerson))
+	checkSourceRefusal(t, fx)
+}
+
+// checkSourceRefusal proves that the check can refuse the write, including
+// the audit entry that the store writes when no mapping exists.
+func checkSourceRefusal(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	before := len(auditEntries(t, fx.Store))
+	c := claims("eng-team")
+	c.SourceCheck = func(context.Context, principal.GroupReads) error { return errCoverRefused }
+	if _, err := fx.Applier.ApplyGroupClaims(t.Context(), entry(), c); !errors.Is(err, errCoverRefused) {
+		t.Fatalf("ApplyGroupClaims = %v, want the source refusal", err)
+	}
+	equalStrings(t, "groups after the refusal", currentGroups(t, fx.Store), []string{})
+	if got := len(auditEntries(t, fx.Store)); got != before {
+		t.Errorf("%d audit entries after refusal, want %d", got, before)
 	}
 }

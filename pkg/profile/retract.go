@@ -10,7 +10,9 @@ import (
 )
 
 // Retraction is the record of a retracted revision: the revision that took
-// its tags, why, who retracted it and when.
+// its tags, why, who retracted it and when. Replacement is 0 when no other
+// revision of the profile could be used at a restore: only a restore stores
+// such a record, and Retract.Check refuses one.
 type Retraction struct {
 	Replacement int
 	Reason      string

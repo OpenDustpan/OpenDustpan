@@ -202,7 +202,7 @@ func validateSteps(steps []job.Step) error {
 
 		// The stored form holds a kind and a path only, so it would drop the
 		// program without a message.
-		if slices.ContainsFunc(steps[i].Outputs, func(o job.Output) bool { return len(o.Args) != 0 }) {
+		if slices.ContainsFunc(steps[i].Outputs, func(o job.Output) bool { return len(o.Args()) != 0 }) {
 			return fmt.Errorf("%w: step %d has an output with a program: only a default step can", ErrInvalid, i)
 		}
 	}

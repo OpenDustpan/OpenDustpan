@@ -303,7 +303,7 @@ func TestDeliverRefusedByTheHost(t *testing.T) {
 	t.Parallel()
 
 	for name, err := range map[string]error{
-		"refused": forge.ErrRefused, "auth": forge.ErrAuth, "not found": forge.ErrNotFound, "conflict": forge.ErrConflict,
+		"refused": forge.ErrRefused, "not found": forge.ErrNotFound, "conflict": forge.ErrConflict,
 		"too large": forge.ErrTooLarge, "unsupported": forge.ErrUnsupported, "invalid": forge.ErrInvalid,
 	} {
 		t.Run(name, func(t *testing.T) {

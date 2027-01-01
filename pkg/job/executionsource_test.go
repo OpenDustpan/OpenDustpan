@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 var errSettingsDown = errors.New("settings: connection to 10.0.0.5 refused")
@@ -375,4 +377,41 @@ func TestDriftCheckKeepsItsSteps(t *testing.T) {
 	if x.calls != 0 {
 		t.Errorf("the settings were read %d times, want none", x.calls)
 	}
+}
+
+type invalidDisplaySettings struct{}
+
+func (invalidDisplaySettings) Get(context.Context, identity.Object) (unitsettings.Settings, error) {
+	return unitsettings.Parse(
+		[]byte(
+			`{"steps":[{"name":"preview","role":"tool","phase":"plan","args":["pulumi","preview"],"outputs":[{"kind":"plan-display","standardOutput":true}]}]}`,
+		),
+	)
+}
+
+func TestStartRefusesStandardOutputOfASetting(t *testing.T) {
+	t.Parallel()
+	x, err := unitsettingssvc.NewExecution(invalidDisplaySettings{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t)
+	r.rebuild(t, func(cfg *job.ServiceConfig) { cfg.Execution = x })
+	_, err = r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1"))
+	if !errors.Is(err, job.ErrExecutionRefused) || len(r.store.creates) != 0 {
+		t.Fatalf("Start = %v, creates = %d", err, len(r.store.creates))
+	}
+	checkDenial(t, r, "execution settings from default: invalid")
+}
+
+func TestStartRefusesStandardOutputOfACustomStep(t *testing.T) {
+	t.Parallel()
+	steps := blockSteps()
+	steps[0].Outputs = []job.Output{job.StandardOutput()}
+	r := executionRig(t, fromProfile(t, steps))
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1"))
+	if !errors.Is(err, job.ErrInvalid) || len(r.store.creates) != 0 {
+		t.Fatalf("Start = %v, creates = %d", err, len(r.store.creates))
+	}
+	checkDenial(t, r, "execution settings from profile: invalid")
 }

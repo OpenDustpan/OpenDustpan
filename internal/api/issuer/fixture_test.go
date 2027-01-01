@@ -122,6 +122,12 @@ func (a adminSessions) AuthenticateSignOut(
 	return a.Authenticate(ctx, k, e)
 }
 
+func (a adminSessions) AuthenticateAgain(ctx context.Context, k session.Secret) (session.Match, error) {
+	var none audit.Entry
+
+	return a.Authenticate(ctx, k, none)
+}
+
 type fixture struct {
 	handler *apiissuer.Handler
 	// served is the handler that the tests call: it fails a test when a

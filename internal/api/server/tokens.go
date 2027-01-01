@@ -269,7 +269,8 @@ func (h *Handler) serveTokenRead(op tokenOp) RouteHandler {
 // serveTokenChange adapts a change to a route handler. The Service writes
 // the success entry in the transaction of the change. A refused change
 // writes one failure entry here, best effort, with the missing actions of a
-// reach refusal. An answer with a secret carries Cache-Control: no-store.
+// reach refusal. The refusal of a token for an external service principal is a
+// denied entry. An answer with a secret carries Cache-Control: no-store.
 func (h *Handler) serveTokenChange(action identity.Action, op tokenOp) RouteHandler {
 	return func(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
 		r = r.WithContext(h.withFreshness(r.Context()))
@@ -277,8 +278,8 @@ func (h *Handler) serveTokenChange(action identity.Action, op tokenOp) RouteHand
 
 		if err != nil && res.object != "" && h.tokens != nil {
 			h.appendServerChangeReason(r, p, serverChange{
-				at: h.tokens.Now(), action: action, object: res.object, outcome: audit.OutcomeFailure,
-			}, refusalReason(err))
+				at: h.tokens.Now(), action: action, object: res.object, outcome: tokenOutcome(err),
+			}, tokenReason(err))
 		}
 
 		if err == nil {
@@ -286,6 +287,28 @@ func (h *Handler) serveTokenChange(action identity.Action, op tokenOp) RouteHand
 			h.writePrincipalResult(w, r, res, committedWrite)
 		}
 	}
+}
+
+// tokenOutcome returns the outcome of the entry of a token change that failed
+// with err: denied for a token of an external service principal, which a rule
+// refuses, and failure for any other error.
+func tokenOutcome(err error) audit.Outcome {
+	if errors.Is(err, accesstoken.ErrExternalOwner) {
+		return audit.OutcomeDenied
+	}
+
+	return audit.OutcomeFailure
+}
+
+// tokenReason returns the reason of the entry of a token change that failed
+// with err: the error code for a token of an external service principal, and
+// the reason of refusalReason for any other error.
+func tokenReason(err error) string {
+	if errors.Is(err, accesstoken.ErrExternalOwner) {
+		return errcode.PrincipalExternalAccount
+	}
+
+	return refusalReason(err)
 }
 
 // runTokenOp runs op and writes its error. It answers the result in both
@@ -502,7 +525,7 @@ func createPrincipalToken(
 	id := r.PathValue("principal")
 	object := principal.Ref(id)
 
-	if err := requireFresh(r); err != nil {
+	if err := requireFreshBody(r, p, e.Action, object); err != nil {
 		return failed(object), err
 	}
 
@@ -721,7 +744,7 @@ func createToken(scope accesstoken.Scope) tokenOp {
 	return func(
 		w http.ResponseWriter, r *http.Request, svc *accesstoken.Service, p identity.Principal, e audit.Entry,
 	) (principalResult, error) {
-		if err := requireFresh(r); err != nil {
+		if err := requireFreshBody(r, p, e.Action, "tokens"); err != nil {
 			return failed("tokens"), err
 		}
 
@@ -978,7 +1001,7 @@ func rotateToken(scope accesstoken.Scope) tokenOp {
 	) (principalResult, error) {
 		object := tokenObject(r, svc)
 
-		if err := requireFresh(r); err != nil {
+		if err := requireFreshBody(r, p, e.Action, object); err != nil {
 			return failed(object), err
 		}
 
@@ -1139,6 +1162,10 @@ func classifyTokenState(err error) (failure, bool) {
 		// errcode.Forbidden. This case stays so that a caller that classifies
 		// a token error directly cannot skip the 403 and the code.
 		return failCoded(http.StatusForbidden, err.Error(), errcode.TokenReachExceeded), true
+	case errors.Is(err, accesstoken.ErrExternalOwner):
+		return failCoded(
+			http.StatusConflict, accesstoken.ErrExternalOwner.Error(), errcode.PrincipalExternalAccount,
+		), true
 	case errors.Is(err, accesstoken.ErrEnded):
 		return failCoded(http.StatusConflict, err.Error(), errcode.TokenEnded), true
 	case errors.Is(err, accesstoken.ErrAlreadyExists):

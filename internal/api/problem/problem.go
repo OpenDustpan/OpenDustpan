@@ -592,6 +592,10 @@ func Auth(err error) (Problem, bool) {
 
 // credential returns the answer to a refusal of the credential of a request.
 func credential(err error) (Problem, bool) {
+	if ended, ok := errors.AsType[*sessionauth.EndedError](err); ok && ended != nil {
+		return answer(http.StatusUnauthorized, errcode.SessionEnded, "the session ended: sign in again"), true
+	}
+
 	switch {
 	case errors.Is(err, session.ErrRequestUnrecorded):
 		return RequestUnrecorded(), true
