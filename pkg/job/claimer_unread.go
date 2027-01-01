@@ -79,12 +79,15 @@ func (c *DurableClaimer) waitUnread(ctx context.Context, h *heldError) bool {
 		MergedAt:      time.Time{},
 		Approval:      nil,
 		End: &OperationEnd{
-			Claim:   h.claim,
-			Kind:    EndRelease,
-			Refusal: "",
-			Avoid:   nil,
-			Delay:   wait,
-			Failure: noFailure(),
+			Claim:         h.claim,
+			Kind:          EndRelease,
+			Refusal:       "",
+			Avoid:         nil,
+			Delay:         wait,
+			Failure:       noFailure(),
+			Reported:      false,
+			LeaseLost:     false,
+			UnstoredState: nil,
 		},
 	}, h.unread.fence, entries)
 	if err != nil {
