@@ -40,6 +40,14 @@ type locationBody struct {
 	Revision   string `json:"revision"`
 }
 
+type outputBody struct {
+	StandardOutput bool   `json:"standardOutput,omitempty"`
+	Kind           string `json:"kind"`
+	Path           string `json:"path,omitempty"`
+	// Args is empty for an output with a path.
+	Args []string `json:"args,omitempty"`
+}
+
 func (o *outputBody) UnmarshalJSON(data []byte) error {
 	if err := stepoutput.CheckJSON(data); err != nil {
 		return fmt.Errorf("job output: %w", err)
@@ -51,12 +59,22 @@ func (o *outputBody) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-type outputBody struct {
-	StandardOutput bool   `json:"standardOutput,omitempty"`
-	Kind           string `json:"kind"`
-	Path           string `json:"path,omitempty"`
-	// Args is empty for an output with a path.
-	Args []string `json:"args,omitempty"`
+func (o *outputBody) output() (job.Output, error) {
+	var invalid job.Output
+	switch {
+	case o.StandardOutput:
+		if o.Path == "" && o.Args == nil && o.Kind == string(job.OutputPlanDisplay) {
+			return job.StandardOutput(), nil
+		}
+	case o.Args != nil:
+		if len(o.Args) > 0 && o.Path == "" && o.Kind == string(job.OutputPlanDisplay) {
+			return job.ProgramOutput(o.Args), nil
+		}
+	case job.ValidOutputPath(o.Path):
+		return job.FileOutput(job.OutputKind(o.Kind), o.Path), nil
+	default:
+	}
+	return invalid, fmt.Errorf("%w: output source", errBodyValue)
 }
 
 type stepBody struct {
@@ -578,16 +596,9 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		}
 
 		for _, o := range sb.Outputs {
-			var output job.Output
-			switch {
-			case o.StandardOutput && o.Path == "" && o.Args == nil && o.Kind == string(job.OutputPlanDisplay):
-				output = job.StandardOutput()
-			case !o.StandardOutput && len(o.Args) > 0 && o.Path == "" && o.Kind == string(job.OutputPlanDisplay):
-				output = job.ProgramOutput(o.Args)
-			case !o.StandardOutput && o.Args == nil && job.ValidOutputPath(o.Path):
-				output = job.FileOutput(job.OutputKind(o.Kind), o.Path)
-			default:
-				return job.Spec{}, fmt.Errorf("%w: output source", errBodyValue)
+			output, outputErr := o.output()
+			if outputErr != nil {
+				return job.Spec{}, outputErr
 			}
 			st.Outputs = append(st.Outputs, output)
 		}

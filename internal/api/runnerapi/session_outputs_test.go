@@ -142,22 +142,21 @@ func TestOldFormRefusesStandardOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	var current protocol.Assignment
-	if err := json.Unmarshal(
-		data,
-		&current,
-	); err != nil || current.CheckDisplay() != nil ||
-		!current.Steps[0].Outputs[0].StandardOutput {
+	err = json.Unmarshal(data, &current)
+	if err != nil || current.CheckDisplay() != nil || !current.Steps[0].Outputs[0].StandardOutput {
 		t.Fatalf("new assignment: %v", err)
 	}
+	type oldOutput struct {
+		Kind   string   `json:"kind"`
+		Path   string   `json:"path"`
+		Args   []string `json:"args,omitempty"`
+		Needed bool     `json:"needed,omitempty"`
+	}
+	type oldStep struct {
+		Outputs []oldOutput `json:"outputs"`
+	}
 	var old struct {
-		Steps []struct {
-			Outputs []struct {
-				Kind   string   `json:"kind"`
-				Path   string   `json:"path"`
-				Args   []string `json:"args,omitempty"`
-				Needed bool     `json:"needed,omitempty"`
-			} `json:"outputs"`
-		} `json:"steps"`
+		Steps []oldStep `json:"steps"`
 	}
 	if err := json.Unmarshal(data, &old); err != nil {
 		t.Fatal(err)

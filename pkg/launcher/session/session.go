@@ -326,25 +326,10 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 		return nil, fmt.Errorf("open the job session: %w", err)
 	}
 
-	// Read the session separately so a refused assignment can still report
-	// the failure without using any step or credential from the assignment.
-	var sr struct {
-		protocol.SessionResponse
-
-		Assignment json.RawMessage `json:"assignment"`
-	}
-	if err = json.Unmarshal(resp.Body, &sr); err != nil || sr.Session == "" || len(sr.Assignment) == 0 {
-		return nil, fmt.Errorf("%w: the answer to the session exchange is not a session", ErrRefused)
-	}
 	var sess Session
-	sess.client, sess.key, sess.ID = c, priv, sr.Session
-	sess.ExpiresAt, sess.Lease, sess.AssignmentVersion = sr.ExpiresAt, sr.Lease.Std(), sr.AssignmentVersion
-	err = json.Unmarshal(sr.Assignment, &sess.Assignment)
-	if errors.Is(err, protocol.ErrDisplay) || (err == nil && sess.Assignment.CheckDisplay() != nil) {
-		return nil, sess.refuseDisplay(ctx)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%w: the assignment is not valid", ErrRefused)
+	sess.client, sess.key = c, priv
+	if err := sess.decodeResponse(ctx, resp.Body); err != nil {
+		return nil, err
 	}
 	return &sess, nil
 }
@@ -704,4 +689,27 @@ func (s *Session) refuseDisplay(ctx context.Context) error {
 		return fmt.Errorf("%w: %w: report the refusal: %w", ErrRefused, protocol.ErrDisplay, err)
 	}
 	return fmt.Errorf("%w: %w", ErrRefused, protocol.ErrDisplay)
+}
+
+func (s *Session) decodeResponse(ctx context.Context, body []byte) error {
+	// Read the session separately so a refused assignment can still report
+	// the failure without using any step or credential from the assignment.
+	var sr struct {
+		protocol.SessionResponse
+
+		Assignment json.RawMessage `json:"assignment"`
+	}
+	if err := json.Unmarshal(body, &sr); err != nil || sr.Session == "" || len(sr.Assignment) == 0 {
+		return fmt.Errorf("%w: the answer to the session exchange is not a session", ErrRefused)
+	}
+	s.ID = sr.Session
+	s.ExpiresAt, s.Lease, s.AssignmentVersion = sr.ExpiresAt, sr.Lease.Std(), sr.AssignmentVersion
+	err := json.Unmarshal(sr.Assignment, &s.Assignment)
+	if errors.Is(err, protocol.ErrDisplay) || (err == nil && s.Assignment.CheckDisplay() != nil) {
+		return s.refuseDisplay(ctx)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: the assignment is not valid", ErrRefused)
+	}
+	return nil
 }

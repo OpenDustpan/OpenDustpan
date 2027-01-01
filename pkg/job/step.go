@@ -63,8 +63,8 @@ type Output struct {
 }
 
 // FileOutput names a file relative to the code directory.
-func FileOutput(kind OutputKind, path string) Output {
-	return Output{Kind: kind, path: path, args: nil, standardOutput: false}
+func FileOutput(kind OutputKind, file string) Output {
+	return Output{Kind: kind, path: file, args: nil, standardOutput: false}
 }
 
 // ProgramOutput runs a separate program without credentials after the step.
@@ -276,17 +276,22 @@ var (
 //   - a step that changes resources in the plan phase,
 //   - an output of an unknown kind.
 func ValidateSteps(steps []Step) error {
-	return validateSteps(steps, false)
+	for i := range steps {
+		if slices.ContainsFunc(steps[i].Outputs, Output.FromStep) {
+			return fmt.Errorf("%w: a custom step cannot declare its standard output", ErrInvalid)
+		}
+	}
+	return checkStepList(steps)
 }
 
-func validateSteps(steps []Step, display bool) error {
+func checkStepList(steps []Step) error {
 	if err := ValidateStepSet(steps); err != nil {
 		return err
 	}
 
 	for i := range steps {
 		s := &steps[i]
-		if err := s.validate(display); err != nil {
+		if err := s.validate(); err != nil {
 			return fmt.Errorf("step %d %q: %w", i, s.Name, err)
 		}
 	}
@@ -353,7 +358,7 @@ func ValidateStepSet(steps []Step) error {
 }
 
 // validate checks one step without the rules across steps.
-func (s *Step) validate(display bool) error {
+func (s *Step) validate() error {
 	if err := s.validateFields(); err != nil {
 		return err
 	}
@@ -370,7 +375,7 @@ func (s *Step) validate(display bool) error {
 		return err
 	}
 
-	return validateOutputs(s.Outputs, display)
+	return validateOutputs(s.Outputs)
 }
 
 // validateFields checks the name, role, phase and directory of one step.
@@ -440,13 +445,13 @@ func validateEnv(env map[string]string) error {
 }
 
 // validateOutputs checks the outputs of one step.
-func validateOutputs(outputs []Output, display bool) error {
+func validateOutputs(outputs []Output) error {
 	for _, o := range outputs {
 		if o.Kind != OutputPlanDisplay && o.Kind != OutputPlanApply {
 			return fmt.Errorf("%w: unknown output kind %q", ErrInvalid, o.Kind)
 		}
 
-		if display && o.standardOutput {
+		if o.standardOutput {
 			continue
 		}
 		if len(o.args) != 0 {

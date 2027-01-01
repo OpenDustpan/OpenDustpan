@@ -320,13 +320,8 @@ func TestStandardOutputSources(t *testing.T) {
 		`"args":[]`, `"args":0`, `"path":""`, `"needed":true`,
 	} {
 		var o protocol.Output
-		if err := json.Unmarshal(
-			[]byte(`{"kind":"plan-display",`+fields+`}`),
-			&o,
-		); !errors.Is(
-			err,
-			protocol.ErrDisplay,
-		) {
+		err := json.Unmarshal([]byte(`{"kind":"plan-display",`+fields+`}`), &o)
+		if !errors.Is(err, protocol.ErrDisplay) {
 			t.Errorf("accepted %s", fields)
 		}
 	}

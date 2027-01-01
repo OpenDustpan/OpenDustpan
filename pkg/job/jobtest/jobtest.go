@@ -730,10 +730,11 @@ func testPreviewOutput(t *testing.T, h Harness) {
 	f.unit = unit
 	j := newJob(unit, job.OperationPlan, "")
 	step := &j.Spec.Steps[0]
-	step.Name = "preview"
+	const preview = "preview"
+	step.Name = preview
 	step.Args = []string{
 		"pulumi",
-		"preview",
+		preview,
 		"--non-interactive",
 		"--stack=acme/web/dev",
 		"--json",

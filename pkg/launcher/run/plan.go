@@ -60,6 +60,10 @@ func (r *phaseRun) checkOutputs(step *protocol.Step) error {
 		return refusePlanf("%s", err)
 	}
 
+	return r.checkOutputSources(step)
+}
+
+func (r *phaseRun) checkOutputSources(step *protocol.Step) error {
 	for _, o := range step.Outputs {
 		// The kind comes from the assignment, so it may hold CR or LF: remove
 		// both before the kind goes into the reason and the log.
