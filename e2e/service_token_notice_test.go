@@ -53,7 +53,7 @@ func TestServiceTokenNotice(t *testing.T) {
 			sender := webhook.NewLoopback(srv.Listener.Addr().String(), roots, "example.com")
 			t.Cleanup(sender.Close)
 
-			env := e2e.NewEnvWithSinkSenders(t.Context(), t, e2e.NoCLI(), store, sender)
+			env := newSinkEnv(t, store, sender)
 			serviceTokenScenario(t, env, recv)
 		})
 	}
