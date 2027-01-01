@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -65,17 +66,19 @@ type editBody struct {
 }
 
 type specBody struct {
-	Unit           unitBody     `json:"unit"`
-	Operation      string       `json:"operation"`
-	Purpose        string       `json:"purpose"`
-	Executor       string       `json:"executor"`
-	Location       locationBody `json:"location"`
-	LocationSource string       `json:"locationSource,omitempty"`
-	Steps          []stepBody   `json:"steps"`
-	Pool           string       `json:"pool"`
-	Profile        string       `json:"profile"`
-	Edits          []editBody   `json:"edits"`
-	Delivery       string       `json:"delivery"`
+	FileSet        *protocol.FileSet `json:"fileSet,omitempty"`
+	Variables      []string          `json:"variables,omitempty"`
+	Unit           unitBody          `json:"unit"`
+	Operation      string            `json:"operation"`
+	Purpose        string            `json:"purpose"`
+	Executor       string            `json:"executor"`
+	Location       locationBody      `json:"location"`
+	LocationSource string            `json:"locationSource,omitempty"`
+	Steps          []stepBody        `json:"steps"`
+	Pool           string            `json:"pool"`
+	Profile        string            `json:"profile"`
+	Edits          []editBody        `json:"edits"`
+	Delivery       string            `json:"delivery"`
 	// Defaulted is absent from a body that an older server wrote and from a
 	// job whose request gave every value, and both decode to no list.
 	Defaulted    []string `json:"defaulted,omitempty"`
@@ -424,7 +427,9 @@ func decodeUnit(b unitBody) (identity.Object, error) {
 }
 
 func encodeSpec(s *job.Spec) specBody {
+	files, names := s.RunInputs()
 	out := specBody{
+		FileSet: files, Variables: names,
 		Unit: encodeUnit(s.Unit), Operation: string(s.Operation), Purpose: string(s.Purpose),
 		Executor: string(s.Executor),
 		Location: locationBody(s.Location), LocationSource: string(s.LocationSource), Steps: nil, Pool: s.Pool,
@@ -570,6 +575,12 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 
 	for _, e := range b.Edits {
 		out.Edits = append(out.Edits, job.FileEdit{Path: e.Path, Keys: e.Keys})
+	}
+
+	// Defense in depth: a restored spec must pass the same input checks as a new job.
+	out, err = out.WithRunInputs(b.FileSet, b.Variables)
+	if err != nil {
+		return job.Spec{}, fmt.Errorf("%w: %w: run inputs", errBodyValue, ErrDamaged)
 	}
 
 	return out, nil

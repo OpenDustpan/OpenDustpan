@@ -1,0 +1,92 @@
+package job
+
+import (
+	"fmt"
+	"slices"
+
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
+)
+
+// FileSetAssignmentVersion is the first version that requires the launcher
+// to download a file set or run variables before it starts a step.
+const FileSetAssignmentVersion = 3
+
+type runInputs struct {
+	files     *protocol.FileSet
+	variables []string
+}
+
+// WithRunInputs fixes the file set and the names of the run variables.
+// The job never holds the values of the variables.
+func (s Spec) WithRunInputs(files *protocol.FileSet, names []string) (Spec, error) {
+	s.inputs = nil
+	if files == nil && len(names) == 0 {
+		return s, nil
+	}
+	if files != nil {
+		files = new(*files)
+	}
+	s.inputs = &runInputs{files: files, variables: slices.Clone(names)}
+	if err := s.checkInputs(PhasePlan); err != nil {
+		return Spec{}, err
+	}
+	return s, nil
+}
+
+// RunInputs returns a copy of the metadata of the run inputs.
+func (s *Spec) RunInputs() (*protocol.FileSet, []string) {
+	if s.inputs == nil {
+		return nil, nil
+	}
+	files := s.inputs.files
+	if files != nil {
+		files = new(*files)
+	}
+	return files, slices.Clone(s.inputs.variables)
+}
+
+func (s *Spec) checkInputs(kind PhaseKind) error {
+	if s.inputs == nil {
+		return nil
+	}
+	switch {
+	case s.Executor != ExecutorRunner:
+		return fmt.Errorf("%w: only a runner job takes run inputs", ErrInvalid)
+	case s.inputs.files != nil && s.Location != (Location{}):
+		return fmt.Errorf("%w: a job cannot have both a code location and a file set", ErrInvalid)
+	case len(s.inputs.variables) == 0:
+		return nil
+	case kind != PhasePlan:
+		return fmt.Errorf("%w: only a plan phase takes run variables", ErrInvalid)
+	}
+	for i := range s.Steps {
+		step := &s.Steps[i]
+		if s.Unit.Tool() == "opentofu" && step.Phase == PhasePlan && step.Role == RoleTool &&
+			protocol.PlanArgument(step.Args) > 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: run variables need a step that runs tofu plan", ErrInvalid)
+}
+
+// AssignmentVersion returns the version a launcher needs for this phase.
+// A phase without a time limit or run inputs still runs on version 1.
+func (s *Spec) AssignmentVersion(kind PhaseKind) (int, error) {
+	if err := s.checkInputs(kind); err != nil {
+		return 0, err
+	}
+	if s.inputs != nil {
+		return FileSetAssignmentVersion, nil
+	}
+	execution := s.Execution()
+	if s.Executor == ExecutorWriteBack || execution.Timeout(kind) != 0 {
+		return PhaseVersion, nil
+	}
+	return 1, nil
+}
+
+// AssignmentMatches reports whether the operation carries the fields of the
+// phase. An untimed phase can already be in the queue at version 2.
+func AssignmentMatches(stored, required int) bool {
+	return stored == required || (required == 1 && stored == PhaseVersion)
+}

@@ -658,6 +658,12 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 	if err != nil {
 		return "", err
 	}
+	// Defense in depth: the durable store reuses the operation of an
+	// existing key. It may have a lower version than the phase needs.
+	if !job.AssignmentMatches(op.Version, req.Version) {
+		return "", durable.ErrKeyConflict
+	}
+
 	if created {
 		t.starts = append(t.starts, req.Kind)
 	}

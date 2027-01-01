@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 func testCreateGet(t *testing.T, h Harness) {
@@ -274,6 +275,38 @@ func testCreateDispatch(t *testing.T, h Harness) {
 	op, err := h.Durable.Get(t.Context(), durable.ID(stored.Phases[0].Operation))
 	if err != nil || op.Key != job.PhaseKey(j.ID, 0) || op.Kind != job.RunnerKind(j.Spec.Pool) {
 		t.Fatalf("durable Get = %+v, %v; want the operation of phase 0", op, err)
+	}
+}
+
+func testDispatchVersionConflict(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := newJob(f.unit, job.OperationPlan, "")
+	j.Spec.Location = job.Location{}
+	j.Spec.LocationSource = ""
+	files := &protocol.FileSet{
+		Digest: "sha256:" + strings.Repeat("a", 64), ManifestSize: 60, TarSize: 1024,
+		Limits: protocol.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
+	}
+
+	spec, err := j.Spec.WithRunInputs(files, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	j.Spec = spec
+	d := dispatchOf(j)
+	if _, _, err = h.Durable.Start(t.Context(), *d); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err = h.Jobs.Create(t.Context(), *j, d, f.fence, nil); !errors.Is(err, durable.ErrKeyConflict) {
+		t.Fatalf("create with an older operation = %v, want a key conflict", err)
+	}
+
+	if _, err = h.Jobs.Get(t.Context(), j.ID); !errors.Is(err, job.ErrNotFound) {
+		t.Fatalf("job after conflict = %v, want no job", err)
 	}
 }
 

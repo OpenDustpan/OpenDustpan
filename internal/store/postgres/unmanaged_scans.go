@@ -409,7 +409,7 @@ func insertScan(ctx context.Context, q *db.Queries, nsID string, s unmanaged.Sca
 // a cloud sweep is never stored without the operation that runs it.
 func startSweepOperation(ctx context.Context, q *db.Queries, s unmanaged.Scan, pool string) error {
 	_, created, err := startOperation(ctx, q, durable.StartRequest{
-		Key: s.ID, Kind: runner.SweepKind(pool), Version: runner.AssignmentVersion, Input: nil,
+		Key: s.ID, Kind: runner.SweepKind(pool), Version: runner.SweepAssignmentVersion, Input: nil,
 	})
 	if err != nil {
 		return err

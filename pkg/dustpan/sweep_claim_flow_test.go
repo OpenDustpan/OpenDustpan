@@ -217,7 +217,7 @@ func (f *flowRunner) poll(waitMillis int64) *protocol.Work {
 	f.tb.Helper()
 
 	st := f.stamp()
-	req := protocol.PollRequest{Wait: protocol.Duration(waitMillis), AssignmentVersion: runner.AssignmentVersion}
+	req := protocol.PollRequest{Wait: protocol.Duration(waitMillis), AssignmentVersion: 1}
 	raw := encodeFlow(f.tb, req)
 	sum := sha256.Sum256(raw)
 	proof := f.proof(protocol.PathPoll, sum[:], st)
@@ -320,6 +320,10 @@ func (f *flowRunner) openSession(handoff string) (string, ed25519.PrivateKey) {
 	var resp protocol.SessionResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		f.tb.Fatalf("decode session response: %v", err)
+	}
+
+	if resp.AssignmentVersion != 1 {
+		f.tb.Fatalf("sweep assignment version = %d, want 1", resp.AssignmentVersion)
 	}
 
 	return resp.Session, priv

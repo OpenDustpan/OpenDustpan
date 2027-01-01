@@ -101,6 +101,11 @@ type dispatchSpec struct {
 // an apply phase after its plan phase.
 func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.Job {
 	t.Helper()
+	return dispatchWithInputs(t, e, id, spec, nil)
+}
+
+func dispatchWithInputs(t *testing.T, e *env, id job.ID, spec dispatchSpec, inputs func(*job.Spec)) job.Job {
+	t.Helper()
 
 	j := job.Job{
 		Intent: nil, Cleanup: nil,
@@ -162,6 +167,9 @@ func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.J
 	}
 
 	j.Spec = j.Spec.WithExecution(planLimit(t))
+	if inputs != nil {
+		inputs(&j.Spec)
+	}
 	start := &durable.StartRequest{
 		Key:     job.PhaseKey(j.ID, 0),
 		Kind:    job.RunnerKind(spec.pool),

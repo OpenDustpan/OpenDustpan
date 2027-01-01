@@ -917,7 +917,7 @@ func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol
 		Session:           sess.ID,
 		ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
 		Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
-		AssignmentVersion: runner.AssignmentVersion,
+		AssignmentVersion: sp.op.Version,
 		Assignment: protocol.Assignment{
 			Namespace:      sp.pool.Namespace.String(),
 			Unit:           "",
@@ -965,6 +965,13 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 	}
 
 	kind := j.Phases[sp.claim.Phase].Kind
+	// Defense in depth: a restored operation and job may disagree. Never
+	// give a launcher inputs outside the version it claimed.
+	version, err := j.Spec.AssignmentVersion(kind)
+	if err != nil || !job.AssignmentMatches(sp.op.Version, version) {
+		return none, fmt.Errorf("%w: job inputs do not match the claimed assignment", runner.ErrInvalid)
+	}
+	files, names := j.Spec.RunInputs()
 	unit := j.Spec.Unit
 
 	if kind == job.PhaseApply {
@@ -980,14 +987,30 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 
 	resp := protocol.SessionResponse{
 		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
-		AssignmentVersion: runner.AssignmentVersion,
+		AssignmentVersion: sp.op.Version,
 		Assignment: protocol.Assignment{
-			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
-			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: code, FileSet: nil, Variables: false,
-			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
-			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
-			TimeLimit: protocol.FromStd(phaseTimeLimit(&j, sp.claim.Phase)),
-			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
+			Namespace: unit.Namespace().String(),
+			Unit:      unit.String(),
+			Tool:      unit.Tool(),
+			Job:       string(j.ID),
+			Phase: string(
+				kind,
+			),
+			Sweep:     "",
+			ServerURL: h.serverURL,
+			Source:    code,
+			FileSet:   files,
+			Variables: len(names) != 0,
+			Steps: countAfterDestroy(
+				stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
+				j.Spec.Operation,
+				kind,
+			),
+			Plan:           nil,
+			GitCredentials: gitModeOf(sp.pool.GitCredentials),
+			TimeLimit:      protocol.FromStd(phaseTimeLimit(&j, sp.claim.Phase)),
+			GitHelper:      sp.pool.GitCredentials.Helper,
+			Profile:        j.Spec.Profile,
 		},
 	}
 

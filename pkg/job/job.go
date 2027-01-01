@@ -392,6 +392,8 @@ type Spec struct {
 	// WithExecution sets it, and Execution reads it. It is fixed with the rest
 	// of the spec.
 	execution *Execution
+	// inputs holds only the metadata that a launcher needs to fetch the inputs.
+	inputs *runInputs
 }
 
 // The names that Spec.Defaulted holds.

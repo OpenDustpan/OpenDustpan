@@ -56,6 +56,13 @@ func startDispatch(ctx context.Context, tx Tx, j *job.Job, d *durable.StartReque
 	// from the caller, so the claim of each phase matches the labels of the
 	// job.
 	start := d.WithLabels(j.Spec.RequiredLabels())
+	// Defense in depth: derive the version from the stored phase even when
+	// a caller supplies a lower version than the service would select.
+	version, err := j.Spec.AssignmentVersion(j.Phases[j.Current].Kind)
+	if err != nil {
+		return err
+	}
+	start.Version = version
 
 	op, err := tx.StartOperation(ctx, &start)
 	if err != nil {

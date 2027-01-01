@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -141,7 +140,7 @@ func (r *phaseRun) addVariables(step *protocol.Step, cmd *exec.Cmd) error {
 		return fmt.Errorf("check %s: %w", name, err)
 	}
 
-	cmd.Args = slices.Insert(cmd.Args, argOfPlan(cmd.Args)+1, "-var-file="+filepath.Join(sDir, name))
+	cmd.Args = slices.Insert(cmd.Args, protocol.PlanArgument(cmd.Args)+1, "-var-file="+filepath.Join(sDir, name))
 
 	return nil
 }
@@ -153,26 +152,5 @@ func (r *phaseRun) addVariables(step *protocol.Step, cmd *exec.Cmd) error {
 // check of the phase stays so that a new caller cannot give them to an apply.
 func takesVariables(a *protocol.Assignment, step *protocol.Step) bool {
 	return a.Phase == string(job.PhasePlan) && launcher.Tool(a.Tool) == launcher.ToolOpenTofu &&
-		step.Role == string(job.RoleTool) && argOfPlan(step.Args) > 0
-}
-
-// argOfPlan returns the index of the word plan in the argument list of tofu plan,
-// or 0 for any other list. Only global options, such as -chdir=DIR, can be before
-// it.
-func argOfPlan(args []string) int {
-	if len(args) == 0 || filepath.Base(args[0]) != "tofu" {
-		return 0
-	}
-
-	for i, arg := range args[1:] {
-		if arg == "plan" {
-			return i + 1
-		}
-
-		if !strings.HasPrefix(arg, "-") {
-			return 0
-		}
-	}
-
-	return 0
+		step.Role == string(job.RoleTool) && protocol.PlanArgument(step.Args) > 0
 }

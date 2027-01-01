@@ -720,7 +720,7 @@ func checkPlanStored(t *testing.T, c *createCall) {
 
 	if c.dispatch == nil || c.dispatch.Key != job.PhaseKey("job-fixed", 0) ||
 		c.dispatch.Kind != job.RunnerKind("pool-1") ||
-		c.dispatch.Version != job.PhaseVersion {
+		c.dispatch.Version != 1 {
 		t.Fatalf("dispatch = %+v, want the operation of phase 0 in the runner kind of the pool", c.dispatch)
 	}
 

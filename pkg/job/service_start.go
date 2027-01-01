@@ -1052,7 +1052,11 @@ func (s *service) persist(
 
 	var dispatch *durable.StartRequest
 	if open {
-		dispatch = dispatchOf(j)
+		var err error
+		dispatch, err = dispatchOf(j)
+		if err != nil {
+			return Job{}, false, err
+		}
 
 		if err := s.checkFreezeGate(ctx, j, fence.Namespace); err != nil {
 			return Job{}, false, s.recordGateRefusal(ctx, fence, e, err)
@@ -1312,11 +1316,19 @@ func waitOf(dispatch *durable.StartRequest, err error) WaitReason {
 }
 
 // dispatchOf returns the durable start request of the current phase of j.
-func dispatchOf(j *Job) *durable.StartRequest {
+func dispatchOf(j *Job) (*durable.StartRequest, error) {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return nil, fmt.Errorf("%w: no phase to dispatch", ErrInvalid)
+	}
+	version, err := j.Spec.AssignmentVersion(j.Phases[j.Current].Kind)
+	if err != nil {
+		return nil, err
+	}
+
 	kind := RunnerKind(j.Spec.Pool)
 	if j.Spec.Executor == ExecutorWriteBack {
 		kind = KindWriteBack
 	}
 
-	return &durable.StartRequest{Key: PhaseKey(j.ID, j.Current), Kind: kind, Version: PhaseVersion, Input: nil}
+	return &durable.StartRequest{Key: PhaseKey(j.ID, j.Current), Kind: kind, Version: version, Input: nil}, nil
 }
