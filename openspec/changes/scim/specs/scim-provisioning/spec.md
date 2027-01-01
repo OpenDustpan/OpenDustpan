@@ -257,11 +257,11 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 - **THEN** there is one critical notification, and the audit log shows the repeats
 
 #### Scenario: Dismissed termination
-- **WHEN** an administrator dismisses the stored termination with a reason
+- **WHEN** an independent administrator with sufficient reach dismisses a proven false match with a reason and evidence
 - **THEN** the person keeps the access, a critical notification names the administrator, the person and the reason, and the connection can be deleted
 
 #### Scenario: Dismiss of the own termination
-- **WHEN** an administrator dismisses the own termination while another lasting site administrator exists
+- **WHEN** an administrator dismisses the own termination
 - **THEN** the answer is 403, and the audit log has a denied entry
 
 #### Scenario: Termination after a dismiss
@@ -314,15 +314,15 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 
 #### Scenario: Person that SCIM disabled after the backup
 - **WHEN** a restore replaces the access tables, and SCIM disabled a person after the backup
-- **THEN** the person is disabled by the connection after the restore, also when the backup has the same subject with another principal ID
+- **THEN** the disable stays effective and any ambiguous stable identity stays in quarantine
 
 #### Scenario: Restore that would disable the only administrator
 - **WHEN** the backup has one site administrator, and SCIM disabled this person after the backup
-- **THEN** the restore succeeds, the person stays enabled, `unappliedTerminations` lists the person, and a critical notification exists
+- **THEN** the known disable remains effective and the operator uses the independent recovery procedure
 
 #### Scenario: Person that the backup has and the connection does not
 - **WHEN** a check refuses the disable of a person after a restore, and the backup has no SCIM user of the person
-- **THEN** the result of the restore lists the person, and a critical notification names the person
+- **THEN** the person remains unable to sign in, the result lists the person and a critical notification names the person
 
 #### Scenario: Person who keeps the own user
 - **WHEN** a person chooses `keep` for the own user after a restore, or removes the own entry of `refusedUsers`
@@ -334,7 +334,7 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 
 #### Scenario: Resume after a restore
 - **WHEN** an administrator resumes the connection and starts a full provisioning
-- **THEN** the connection lists each active user that no request named since the restore, until a person ends or keeps each one
+- **THEN** the connection lists each active user that no request named since the restore, and quarantines uncertain access until full reconciliation or independent evidence resolves it
 
 #### Scenario: Deleted user
 - **WHEN** SCIM reads a user after its `DELETE`
@@ -350,7 +350,7 @@ The setting `identity.revokeTokensOnRemoval` SHALL be off by default, and the AP
 
 ### Requirement: Only the connection that disabled a person enables the person
 
-The server SHALL store who disabled a person, with one record for each source. On `active: true`, it SHALL enable the person and remove the record of the connection only when no other record exists. Else it SHALL change nothing. An enable SHALL apply the SCIM groups of the person again.
+The server SHALL store who disabled a person, with one record for each source. On `active: true`, it SHALL enable the person and remove the record of the connection only when no other record, unresolved termination or quarantine blocks the enable. Else it SHALL change nothing. An enable SHALL apply the SCIM groups of the person again.
 
 #### Scenario: Return of a person
 - **WHEN** a connection disabled a person and sends `active: true`
@@ -531,3 +531,19 @@ The server SHALL write an audit entry in the transaction of each SCIM change. Th
 #### Scenario: Audit export
 - **WHEN** SCIM makes, changes and terminates a person
 - **THEN** the audit export lists each change with its actor and time
+
+### Requirement: SCIM must preserve and resolve each unapplied termination
+
+The installation SHALL require independent recovery access before enabling provisioning. It SHALL retain each unapplied termination, page the responsible administrator and escalate unanswered incidents separately from duplicate notifications. It SHALL prevent linked identities from becoming recovery accounts.
+
+#### Scenario: Another lasting administrator becomes available
+- **WHEN** a pending last-administrator termination no longer violates the guard
+- **THEN** the server automatically retries it and audits the result
+
+#### Scenario: The restore cannot compare live revocations
+- **WHEN** the required live read fails
+- **THEN** the swap stops and no revoked authority returns
+
+#### Scenario: The connection missed a termination
+- **WHEN** the connection resumes after a restore without reliable evidence for a user
+- **THEN** that user's uncertain access remains unavailable until full reconciliation or an independent decision with evidence

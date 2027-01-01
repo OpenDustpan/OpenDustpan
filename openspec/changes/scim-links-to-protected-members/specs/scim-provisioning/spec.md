@@ -30,7 +30,7 @@ The server SHALL keep a link to a person with protected rights as pending until 
 
 #### Scenario: Return before the confirmation
 - **WHEN** a termination waits and SCIM sends `active: true`
-- **THEN** no termination waits, and the principal does not change
+- **THEN** the termination stays pending, the evidence remains and no right changes
 
 #### Scenario: Refused link
 - **WHEN** a person refuses the link, and SCIM sends the create again
@@ -43,3 +43,15 @@ The server SHALL keep a link to a person with protected rights as pending until 
 #### Scenario: One changed link in a batch
 - **WHEN** one of 100 links changed
 - **THEN** the answer is 409, and no link is confirmed
+
+### Requirement: Independent approval and escalation
+
+The server SHALL refuse self-approval, recheck reach and identity at commit and retain unresolved terminations across restart and restore. It SHALL alert a responder immediately and escalate unanswered incidents. Creation of a pending resource SHALL NOT indicate successful deprovisioning.
+
+#### Scenario: A pending person tries to approve the link
+- **WHEN** the subject of the link tries to confirm it
+- **THEN** the server refuses and audits the attempt without applying a grant
+
+#### Scenario: No responder acknowledges the event
+- **WHEN** a waiting termination passes the acknowledgement target of 15 minutes
+- **THEN** the server escalates the incident to another responder even if duplicate alerts are suppressed

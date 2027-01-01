@@ -4,7 +4,7 @@ Issue: #4129
 
 The change `scim` refuses a link to a person with protected rights. So an administrator who leaves keeps the access until a person disables the account by hand. The connection lists the person and sends a critical notification, but nobody can approve the link.
 
-This change adds an approval of such a link. It waits for a decision of the owner. Nobody builds it before the answer.
+This change adds an approval of such a link. ADR 491 accepts option A with immediate escalation.
 
 ## What changes
 
@@ -12,7 +12,7 @@ This change adds an approval of such a link. It waits for a decision of the owne
 - A person whose reach covers the protected rights confirms or refuses the link.
 - Until the confirmation, no SCIM write reaches the principal. The server stores a termination over a pending link, sends one critical notification, and applies the termination at the confirmation.
 
-Out of scope: a termination that applies with no confirmation. See option B.
+Out of scope: a termination that applies with no confirmation. Option B would let a stolen token claim an administrator.
 
 Depends on the change `scim`.
 
@@ -33,13 +33,8 @@ Depends on the change `scim`.
 
 - Decision 19: "A termination applies at once. When the identity provider deactivates a user, or sends a SCIM `DELETE` for it, the server disables the user at once, as ADR 55 decision 9 says."
 - Decision 22: "Account linking is a protected action too."
-- Conflict: yes. When a link waits, decision 22 stops the link, and decision 19 needs the disable at once. The ADR does not say which one wins. The owner decided the decisions of this ADR, so the owner answers.
+- Conflict: none under ADR 491. The owner chose A with independent approval and escalation. Option C could lose the termination entirely. Apply a waiting termination atomically with confirmation, subject to the last-administrator guard.
 
 ## Open questions
 
-1. (Owner) A provider terminates a person with protected rights, and nobody confirmed the link. What does the server do?
-   - **A (recommended).** The termination waits for the confirmation. A critical notification goes out at once. A stolen SCIM token cannot disable an administrator that nobody gave to the provider. A person who left keeps the access until a person acts.
-   - **B.** The termination applies at once, as decision 19 says. A person who left loses the access at once. A stolen SCIM token can disable each administrator but the break-glass accounts.
-   - **C.** No approval exists. The refusal of the change `scim` stays.
-
-   The answer goes into an ADR before this change is built.
+none

@@ -15,7 +15,7 @@ Each guard task names its removal test and its denial test. "Removal" is the tes
 
 ## 2. Connections and tokens
 
-This part waits for open question 1. It mounts no route, because no SCIM route exists yet: part 3 mounts them all.
+ADR 491 governs this part. It mounts no route, because no SCIM route exists yet: part 3 mounts them all.
 
 - [ ] 2.1 Write the conformance suite of the connections in the NEW package `pkg/scim/scimtest`: the create in one transaction, one connection for each provider, two live tokens, and the delete. Check: it does not compile on main.
 - [ ] 2.2 Add the types and the port to the NEW package `pkg/scim`, the tables to each dialect, both adapters, the rows of the backup, the place in its access tables, and the steps of a restore that replaces them: the live rows of the disable, the revoke of each token and the state `suspended`. Check: `go test ./internal/store/... -run SCIM -timeout 60m`
@@ -60,3 +60,9 @@ This part waits for `let-group-trust-identity-provider`, for `refuse-protecting-
 - [ ] 5.2 Complete `docs/guides/scim.md`: the check of the pairing, "not verified" for Okta until a real test, Entra ID, the second maker, the restore, a second principal of the same person at another provider, custom attributes of an unknown schema, and the persons with protected rights that a person must disable by hand. Link it from `docs/guides/principals-and-groups.md`. Check: `make docs-lint` and the test of the docs commands.
 - [ ] 5.3 Do the usability check from the docs page alone. Check: the pull request body holds the transcript.
 - [ ] 5.4 Run the full check. Check: `make check` with zero findings. Confirmed by: CI
+
+## Release evidence for ADR 491
+
+- [ ] SECURITY. Verify identity pairing with the actual sign-in app and a real Okta tenant. Test PUT, PATCH, DELETE, suspension with no event, renames, recreated IDs and reused email. Prove refusal before verification.
+- [ ] SECURITY. Test concurrent last-administrator changes, reattempt after replacement, loss of approver reach, mass disable and termination of the token maker. Test immediate CLI and API refusal, session invalidation and service-token consequences.
+- [ ] SECURITY. Test conversion to a recovery account, independent recovery, durable escalation and the old credential after rotation. Exercise live read failure, missing connection, missed termination, full reconciliation and isolated disaster recovery. Verify actual access and audit records in both stores.

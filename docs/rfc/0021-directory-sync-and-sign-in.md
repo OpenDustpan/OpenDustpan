@@ -1633,3 +1633,7 @@ Accepted on 2026-12-05 (owner, 2026-12-05):
   owner also kept the answer to O12 in ADR 285 decision 21.
 
 The other questions in "Open questions" (O7 and O13) have no outcome yet.
+
+## Follow-up on SCIM termination and protected links
+
+Does a provisioning token have the right to disable an existing protected person before anyone approves the link? The owner chose A with escalation. B gives the provider control before approval. C can lose the termination signal entirely. ADR 491 records the conditions, last-administrator guard and restore procedure.
