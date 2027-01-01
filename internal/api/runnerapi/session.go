@@ -977,16 +977,9 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		return none, fmt.Errorf("%w: job %s has no phase %d", runner.ErrInvalid, j.ID, sp.claim.Phase)
 	}
 
-	// Defense in depth: check the stored declaration independently of job start and the launcher.
-	if err := j.Spec.CheckDisplay(); err != nil {
-		return none, fmt.Errorf("assignment: %w", err)
-	}
 	kind := j.Phases[sp.claim.Phase].Kind
-	// Defense in depth: a restored operation and job may disagree. Never
-	// give a launcher inputs outside the version it claimed.
-	version, err := j.Spec.AssignmentVersion(kind)
-	if err != nil || !job.AssignmentMatches(sp.op.Version, version) {
-		return none, fmt.Errorf("%w: job inputs do not match the claimed assignment", runner.ErrInvalid)
+	if assignmentErr := checkSessionAssignment(&j.Spec, kind, sp.op.Version); assignmentErr != nil {
+		return none, assignmentErr
 	}
 	files, names := j.Spec.RunInputs()
 	unit := j.Spec.Unit
@@ -2302,4 +2295,19 @@ func checkFinishMessage(m string) error {
 // live and ended sessions.
 func signedSessionRequest(r *http.Request, sum []byte) runner.Signed {
 	return runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
+}
+
+func checkSessionAssignment(spec *job.Spec, kind job.PhaseKind, claimed int) error {
+	// Defense in depth: check the stored declaration independently of job start and the launcher.
+	if err := spec.CheckDisplay(); err != nil {
+		return fmt.Errorf("assignment: %w", err)
+	}
+
+	// Defense in depth: a restored operation and job may disagree. Never
+	// give a launcher inputs outside the version it claimed.
+	version, err := spec.AssignmentVersion(kind)
+	if err != nil || !job.AssignmentMatches(claimed, version) {
+		return fmt.Errorf("%w: job inputs do not match the claimed assignment", runner.ErrInvalid)
+	}
+	return nil
 }
