@@ -218,6 +218,10 @@ value. Delete that option, and restart the server.
 
 When the provider is on again at the end, set the value back to `"false"`.
 
+The password sign-in stays off while an enabled
+[damaged provider](trusted-header-sign-in.md#a-damaged-provider) is there. In the
+list of the providers, its `damage` is not empty. Disable it too before step 4.
+
 In maintenance mode, the host command and the disable of a provider work. The
 change of the setting does not: it gets the error `maintenance.in-maintenance`.
 

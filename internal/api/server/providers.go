@@ -25,6 +25,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -216,6 +217,21 @@ type providerChangeRequest struct {
 	AutoCreate       *bool                 `json:"autoCreate"`
 	Enabled          *bool                 `json:"enabled"`
 	Version          *int64                `json:"version"`
+}
+
+// onlyDisables reports whether the request sets the provider to disabled and
+// holds no other field.
+func (req *providerChangeRequest) onlyDisables() bool {
+	if req.Enabled == nil || *req.Enabled {
+		return false
+	}
+
+	rest := *req
+	rest.Enabled, rest.Version = nil, nil
+
+	var none providerChangeRequest
+
+	return rest == none
 }
 
 // signInProviderRoutes returns the sign-in provider rows of the route
@@ -485,7 +501,7 @@ func (h *Handler) changeProvider(
 	}
 
 	if req.Enabled != nil && !*req.Enabled {
-		if err := h.checkProviderRemovalLockout(r.Context(), id); err != nil {
+		if err := h.checkDisableLockout(r.Context(), caller, id, req); err != nil {
 			return session.ProviderConfig{}, false, err
 		}
 	}
@@ -521,6 +537,23 @@ func (h *Handler) changeProvider(
 	}
 
 	return p, noneLeft, nil
+}
+
+// checkDisableLockout is checkProviderRemovalLockout for the change req of caller,
+// which disables the provider id.
+func (h *Handler) checkDisableLockout(
+	ctx context.Context, caller identity.Principal, id string, req providerChangeRequest,
+) error {
+	recovery, err := h.recoveryDisable(ctx, caller, req)
+	if err != nil {
+		return err
+	}
+
+	if recovery {
+		return h.checkProviderRemovalLockout(ctx, id, nil)
+	}
+
+	return h.checkProviderRemovalLockout(ctx, id, errProviderOnlyDamagedLeft)
 }
 
 // providerReach returns the check that a create or a change of the provider runs for
@@ -575,7 +608,7 @@ func (h *Handler) deleteSignInProvider(
 
 	err := h.checkFreshAuth(r)
 	if err == nil {
-		err = h.checkProviderRemovalLockout(ctx, id)
+		err = h.checkProviderRemovalLockout(ctx, id, errProviderOnlyDamagedLeft)
 	}
 
 	if err == nil {
@@ -684,6 +717,8 @@ func (h *Handler) failProviderChange(
 // rule after the write.
 func providerLockoutError(err error) error {
 	switch {
+	case errors.Is(err, signinpath.ErrOnlyDamagedLeft):
+		return errProviderOnlyDamagedLeft
 	case errors.Is(err, localuser.ErrNoSignInPath):
 		return errProviderNoSignInPath
 	case errors.Is(err, access.ErrLastSiteAdministrator):

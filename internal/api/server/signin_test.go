@@ -473,7 +473,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		GitHost:            nil,
 		Idempotency:        keys,
 		Workers:            nil,
-		TempAdmins:         nil,
+		TempAdmins:         st,
 		Now:                nil,
 		Authenticator:      fallbackAuthenticator{primary: tokenAuthenticator{}, tokens: accessTokens},
 		Authorizer:         authz,

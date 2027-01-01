@@ -184,7 +184,7 @@ suffix" for each reason that gets this text.
     never counts.
   - The person of the dev sign-in of `opendustpan dev` never counts.
   - Each other person needs the identity provider that the subject names: a
-    provider of the configuration, or an enabled stored provider.
+    provider of the configuration, or an enabled stored provider with no damage.
   This rule also covers a change that takes only the way to sign in: the
   create, the change and the disable of a stored provider, the removal of a
   passkey, and a change of the installation settings. For these changes, the
@@ -325,6 +325,20 @@ suffix" for each reason that gets this text.
   is at most 5 minutes older than the token (`HostFirstTokenWindow`), a
   temporary administrator record covers the expiry of the token, and the
   person holds no token of any status. Any other host token gets the same denial.
+
+## Damaged sign-in providers
+
+<!-- code-rule: signinpath.ErrOnlyDamagedLeft -->
+- The server refuses to disable or delete the last identity provider that can
+  sign a person in while an enabled provider with damaged settings stays.
+  The server answers 409 with `local-user.no-sign-in-path` and writes a
+  `denied` audit entry. The password setting alone cannot make this safe.
+  Fix, disable or delete the damaged provider first, or add another
+  provider that can sign a person in.
+- A temporary administrator with a live token can disable the last sound
+  provider if the request changes nothing else and
+  `signIn.localPassword.enabled` is not `false`.
+  [Recover access](../guides/nobody-can-sign-in.md).
 
 ## Local passwords and passkeys
 
