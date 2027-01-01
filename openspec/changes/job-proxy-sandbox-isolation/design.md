@@ -14,7 +14,7 @@ ADR 330 decision 2 sets the placement of the job proxy for each isolation kind. 
 8. **A narrow export for the runner only (owner, 2026-12-19).** Only the parts that `dustpan-runner` calls move to `pkg/runner/runneronly/`: the read of the proxy variables, the probe, the refusal of `process` and the coordinator. Each package doc says that the package is for the runner of OpenDustpan only, is not for direct integration, and can change in any release without notice. The SDK surface check lists the packages, so each change shows in a diff. They are not frozen.
 9. **The Firecracker kernel (owner, 2026-12-19).** An upstream longterm kernel of kernel.org, with the recommended guest configuration of Firecracker. The CI of `dustpan-runner` builds it from a pinned release and checksum. Each runner release ships the kernel that its CI built.
 10. **Where the parts live.** The adapters, the kernel build and the call site of the coordinator live in `dustpan-runner` (ADR 282 decision 4). See "Where each part lives" in the proposal.
-11. **The service manager starts the job proxy (waits for the owner).** The runner is an ordinary user with no capability, so it cannot start a process as another user. It asks the service manager of the host. See "The job proxy service".
+11. **The service manager starts the job proxy (ADR 489).** The runner is an ordinary user with no capability, so it cannot start a process as another user. It asks the service manager of the host. See "The job proxy service".
 
 ## Structure
 
@@ -22,7 +22,7 @@ The coordinator gets a socket directory, not a host address. Only the unexported
 
 ## The job proxy service
 
-This section waits for the answer of the owner to the open question of the proposal. Nothing of it is built.
+ADR 489 changes ADR 330 decision 2. A slot serves one claim. Verify its configured identity and release and bind the handoff to that claim. Discard a queued connection on restart. A dynamic UID can recur, so each process must remove all writable state and close its descriptors before reuse.
 
 **Facts.** `dustpan-runner` runs as an ordinary user, with no capability and with `NoNewPrivileges=yes`, and it refuses root. `runsc` runs without root. A runner with `CAP_SETUID` could become root, so the runner does not get that capability.
 

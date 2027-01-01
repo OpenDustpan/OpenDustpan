@@ -129,7 +129,7 @@ Each quote is copied from the file in `docs/adr/`. ADR 430 is on main.
 **ADR 330: The job proxy core decisions** (owner-tagged).
 
 - Decisions that apply: 1, 2.
-- Changed by: ADR 353 extends. ADR 430 changes decision 2. Current rule: this ADR, with ADR 353 and ADR 430.
+- Changed by: ADR 353 extends. ADR 430 changes decision 2. Current rule: this ADR, with ADR 353, 430, 485 and 489.
 - Quote: "If the connection opens, the launcher runs no step, reports the phase failed with the reason `network-not-isolated`, and ends with the exit code 72."
 - Quote: "A unit with proxy rules never runs on it."
 - Effect: The probe and the refusal of `process` stay. The route and the drop of decision 2 go, as ADR 430 says.
@@ -179,11 +179,11 @@ Each quote is copied from the file in `docs/adr/`. ADR 430 is on main.
 - Effect: A unit with no proxy rules keeps its network and gets no socket.
 - Conflict: none.
 
+**ADR 489, decisions 1 to 4 (owner).** The host service manager starts the proxy. The coordinator requests one fixed slot and keeps control of the claim. Check the peers and release before any handoff. Conflict: none.
+
 ## Open questions
 
-Open questions: one, for the owner. It blocks only tasks 6.7 and 5.1a.
-
-- **Who starts the process of the job proxy on the host?** ADR 330 decision 2 says: "the machine coordinator starts the job proxy on the host for each claim of a unit with proxy rules, as a user of its own." The runner is not root and has no capability, so it cannot start a process as another user. Proposed new sentence: "for each claim of a unit with proxy rules, the machine coordinator asks the service manager of the host to start a job proxy. The job proxy is a new process for that claim and runs as a user of its own. That user is not root and not the user of the runner. The runner gets no right to change users." See "The job proxy service" in the design.
+none
 
 Questions considered and answered:
 
