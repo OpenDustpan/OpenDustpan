@@ -1097,7 +1097,13 @@ const backupColumns = `id, state, started_at_ms, ended_at_ms, target, error, att
 // restoreColumns lists the columns of restores, for the copy of the control
 // tables.
 const restoreColumns = `id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report, ` +
-	`maintenance_entered, audit_events, cleanup_deferrals, cleanup_wait, swap_tries, data_unchecked`
+	`maintenance_entered, maintenance_entry, maintenance_leaves, audit_events, cleanup_deferrals, cleanup_wait, swap_tries, data_unchecked`
+
+// installationColumns lists the columns of installation, for the copy of the
+// control tables. The counts of the entries and the leaves of maintenance
+// mode are of the live data: the counts of the backup would make an old stay
+// look like the stay that is on.
+const installationColumns = `id, state, kind, housekeeping_installed_at_ms, failover_version_floor, maintenance_entries, maintenance_leaves`
 
 // keepControlStatements replace the rows of each table of
 // backup.ControlTables in the staged file (main) with the rows of the live
@@ -1174,8 +1180,8 @@ var keepControlStatements = []string{
 		`SELECT ` + backupColumns + ` FROM live.backups`,
 	`INSERT INTO main.restores (` + restoreColumns + `) ` +
 		`SELECT ` + restoreColumns + ` FROM live.restores`,
-	`INSERT INTO main.installation (id, state, kind, housekeeping_installed_at_ms, failover_version_floor) ` +
-		`SELECT id, state, kind, housekeeping_installed_at_ms, failover_version_floor FROM live.installation`,
+	`INSERT INTO main.installation (` + installationColumns + `) ` +
+		`SELECT ` + installationColumns + ` FROM live.installation`,
 	`INSERT INTO main.runner_claims (` + runnerClaimColumns + `) ` +
 		`SELECT ` + runnerClaimColumns + ` FROM live.runner_claims`,
 	// A handoff token and a job session name the runner of the claim of a

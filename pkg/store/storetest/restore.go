@@ -2125,9 +2125,7 @@ func swapRecordWithRunningUpdate(t *testing.T, newStore RestoreFactory, keepAcce
 	r := newStagedRestoreWith(t, newStore, seedRunningUpdate)
 	area := r.stage(t, r.held.Claim.Token)
 
-	if err := r.dst.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	r.enterForSwap(t, r.held.Claim)
 
 	swap := r.held.Claim.Step(backup.RestoreStepSwap)
 

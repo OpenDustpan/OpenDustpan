@@ -225,7 +225,7 @@ func TestRestoreRefusedForAJobDoesNotOfferForceFirst(t *testing.T) {
 	t.Setenv(client.AdminTokenEnvVar, "test-token")
 
 	refusal := func(work string, hasJobs bool) string {
-		return (&maintenance.ActiveWorkError{Work: []string{work}, HasJobs: hasJobs, Canceled: nil}).Error()
+		return (&maintenance.ActiveWorkError{Work: []string{work}, HasJobs: hasJobs, Canceled: nil, StaysOn: false}).Error()
 	}
 
 	for _, tc := range []struct {
