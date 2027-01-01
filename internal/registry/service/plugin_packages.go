@@ -116,11 +116,16 @@ func (s *Service) ListPluginPackages(ctx context.Context, c *Caller, req PluginP
 		return none, err
 	}
 
+	return s.issuePluginPage(ctx, c, found, req.Limit)
+}
+
+func (s *Service) issuePluginPage(ctx context.Context, c *Caller, found []readableRelease, limit int) (PluginPackagePage, error) {
+	none := PluginPackagePage{Packages: nil, Next: ""}
 	page := PluginPackagePage{Packages: make([]PluginPackage, 0, len(found)), Next: ""}
 
-	if len(found) > req.Limit {
-		found = found[:req.Limit]
-		page.Next = found[req.Limit-1].rec.Name
+	if len(found) > limit {
+		found = found[:limit]
+		page.Next = found[limit-1].rec.Name
 	}
 
 	// Each signed URL needs its own record, even when a later issue fails
