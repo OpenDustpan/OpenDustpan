@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -18,11 +19,15 @@ type deliveryReceipt struct {
 func (s *Store) checkDeliveryReceipt(proof any, snapshot trigger.ClaimedDelivery,
 	ns namespace.ID, current trigger.DeliveryClaimRow, nowMS int64,
 ) error {
+	if !s.validDeliveryProof(proof, snapshot) {
+		return triggerstore.ErrDeliveryProof
+	}
+	return snapshot.Check(ns, current, nowMS)
+}
+
+func (s *Store) validDeliveryProof(proof any, snapshot trigger.ClaimedDelivery) bool {
 	// Defense in depth: a caller can construct a valid domain claim and
 	// choose its time. Only accept this store's exact type and original claim.
 	r, ok := proof.(deliveryReceipt)
-	if !ok || s == nil || r.issuer != s || r.claim != snapshot {
-		return trigger.ErrDeliveryLost
-	}
-	return r.claim.Check(ns, current, nowMS)
+	return ok && s != nil && r.issuer == s && r.claim == snapshot && snapshot != (trigger.ClaimedDelivery{})
 }

@@ -8829,6 +8829,12 @@ ORDER BY next_attempt_ms, trigger_id COLLATE "C", version_id COLLATE "C"
 LIMIT 1
 FOR UPDATE SKIP LOCKED;
 
+-- name: LockFollowsDelivery :one
+-- Read the current claim before sampling the store clock.
+SELECT * FROM follows_deliveries
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND trigger_id = sqlc.arg(trigger_id) AND version_id = sqlc.arg(version_id) FOR UPDATE;
+
 -- name: MoveTriggerNextSlot :execrows
 -- Moves the next slot of a schedule trigger from the value that the caller read
 -- to the value after the claim. The compare on the old value is a layer of its
