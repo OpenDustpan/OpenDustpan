@@ -44,6 +44,7 @@ func coverageSettingsRoutes(tb testing.TB, namespaces *namespace.Service) []Rout
 		Audit:          coverageAuditStore{},
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
+		Coverage:       nil,
 		Sessions:       nil,
 		Logger:         slog.New(slog.DiscardHandler),
 		Idempotency:    nil,

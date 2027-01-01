@@ -133,8 +133,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// last three.
 	"gitHost": {
 		"newReviewEnded":    "all",
-		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
-		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "all",
+		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api",
+		"baseJobPlanner": "api", "unitSettingsPlanner": "api",
+		"newUnitSettingsHandler": "api", "hasUnitSettingsPorts": "api", "sourceGitConfig": "all", "gitHostRules": "all",
 	},
 	"oidcProviders": {
 		"staticBinding":         "api",
@@ -201,8 +202,12 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {
-		"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all", "newProfileAPIs": "api",
-		"newProfilePurger": "worker",
+		"checkSettings":        "all",
+		"newServices":          "all",
+		"newWorkspaceService":  "all",
+		"newProfileAPIs":       "api",
+		"sharedProfileService": "api",
+		"newProfilePurger":     "worker",
 	},
 	// The api component lists the sinks. The worker component ships to them.
 	"auditSinks": {
@@ -226,7 +231,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"newNotifyDispatcher":        "worker",
 		"newNotifyWorker":            "worker",
 		"newSubscriptionService":     "api",
-		"newProfileAPIs":             "api",
+		"takeOutbox":                 "api",
 		"removalAlertServiceOf":      "api",
 		"sinkSenders":                "api",
 		"lockWatchOf":                "worker",

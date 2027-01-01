@@ -85,6 +85,9 @@ type Config struct {
 	// the git credential of a step of a pool with the git credential mode
 	// forge. Nil means this server gives no git credential.
 	Forges ForgeConnections
+	// Profiles opens the profiles of a job for its tool steps. Without it, the
+	// credentials path fails for a job that fixed a profile.
+	Profiles JobProfiles
 
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
@@ -209,6 +212,8 @@ type Handler struct {
 	// forges opens the forge connection of a job for the git credential of a
 	// step, or is nil when the server gives none.
 	forges ForgeConnections
+	// profiles opens the profiles of a job, or is nil.
+	profiles JobProfiles
 	// authorizer checks that the starter of a job still holds the grant to
 	// run it, before the credentials path issues a token.
 	authorizer identity.Authorizer
@@ -400,6 +405,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		tokens:              cfg.JobTokens,
 		starters:            cfg.Starters,
 		forges:              cfg.Forges,
+		profiles:            cfg.Profiles,
 		authorizer:          cfg.Authorizer,
 		logger:              cfg.Logger,
 		audit:               cfg.Audit,

@@ -431,9 +431,7 @@ func (s *Service) refuseReads(
 	})
 	e.Outcome = outcome
 
-	s.recordRefusal(ctx, e)
-
-	return err
+	return s.refused(ctx, e, err)
 }
 
 // describeAt names the revision that at names, for an error.

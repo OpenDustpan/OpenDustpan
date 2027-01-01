@@ -28,7 +28,7 @@ func withoutPersons(in *jobResponse) jobResponse {
 		Location:       in.Location,
 		Pool:           in.Pool,
 		PoolID:         in.PoolID,
-		Profile:        in.Profile,
+		Profiles:       in.Profiles,
 		Defaulted:      in.Defaulted,
 		RefProtected:   in.RefProtected,
 		RequiredLabels: in.RequiredLabels,

@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -42,7 +43,7 @@ func startCases(unit identity.Object) []startCase {
 	use := job.ActionNamespaceUseGitHostConnection
 	gates := &job.GateError{Gates: []job.EnforcedGate{{Scope: "s", ID: "no-plans", Point: "p"}}}
 
-	return append([]startCase{
+	return append(append(append([]startCase{
 		{"a denied action", &job.DeniedError{Action: use, Object: ns, Err: nil}, refusal.ReasonPolicy, use, ns},
 		{
 			"a denied action on another namespace",
@@ -63,10 +64,50 @@ func startCases(unit identity.Object) []startCase {
 			"a denial that wraps a missing part", fmt.Errorf("%w: %w", job.ErrNoSource, identity.ErrDenied),
 			refusal.ReasonPolicy, plan, unit,
 		},
+		{
+			"withheld secrets",
+			job.ErrSecretsWithheld,
+			"the code is not a protected branch of the repository of the unit, and a profile covers the unit",
+			plan,
+			unit,
+		},
+		{"a secret variable", profile.ErrSecretVariable, "a job cannot open a profile of the unit", plan, unit},
+		{"an unfinished expression", profile.ErrUnfinished, "", "", unit},
+		{
+			"an unfinished expression in an import",
+			fmt.Errorf("%w: %w", profile.ErrReference, profile.ErrUnfinished), "", "", unit,
+		},
+	}, startCasesMore(unit)...), startCasesEnd(unit)...), sourceStartCases(unit)...)
+}
+
+// startCasesMore covers the refusals of the job gates and the runner of a start.
+func startCasesMore(unit identity.Object) []startCase {
+	const plan = identity.ActionUnitRunPlan
+
+	gates := &job.GateError{Gates: []job.EnforcedGate{{Scope: "s", ID: "no-plans", Point: "p"}}}
+
+	return []startCase{
+		{"attachment authority", profile.ErrAttachmentAuthority, "a job cannot open a profile of the unit", plan, unit},
 		{"a policy", job.ErrPolicyDenied, "policy denied the job", plan, unit},
 		{"an agent mode", job.ErrAgentDenied, "an agent cannot do this", plan, unit},
 		{"a freeze", job.ErrFrozen, "a change freeze is active", plan, unit},
 		{"a limit", job.ErrLimit, "too many open jobs", plan, unit},
+		{
+			"an enforced profile gate",
+			&job.GateError{
+				Gates: []job.EnforcedGate{{Scope: "unit/acme/opentofu/net", ID: "no-opens", Point: "profile.open"}},
+			},
+			"an enforced gate covers the unit: no-opens",
+			plan,
+			unit,
+		},
+		{
+			"an unreadable gate",
+			fmt.Errorf("%w: unreadable", job.ErrGateEnforced),
+			"an enforced gate covers the unit",
+			plan,
+			unit,
+		},
 		{"an enforced gate", gates, "an enforced gate covers the unit: no-plans", plan, unit},
 		{"a gate that names no ID", job.ErrGateEnforced, "an enforced gate covers the unit", plan, unit},
 		{"no runner pool", runner.ErrPoolRequired, "runner.pool-required", plan, unit},
@@ -85,6 +126,17 @@ func startCases(unit identity.Object) []startCase {
 				"the server cannot check the claim on the resources of the job", plan, unit,
 		},
 		{"no freeze store", job.ErrNoFreezeStore, "the server cannot read the freezes", plan, unit},
+	}
+}
+
+// startCasesEnd covers the refusals of the service for a start that reaches it.
+func startCasesEnd(unit identity.Object) []startCase {
+	const plan = identity.ActionUnitRunPlan
+
+	ns := identity.NamespaceObject(unit.Namespace())
+	use := job.ActionNamespaceUseGitHostConnection
+
+	return []startCase{
 		{
 			"approval defaults that no job enforces", gate.ErrUnavailable,
 			"the approval defaults need more than a job enforces", plan, unit,
@@ -101,7 +153,7 @@ func startCases(unit identity.Object) []startCase {
 		},
 		{"a request that is not valid", job.ErrInvalid, "", "", unit},
 		{"a failure of the server", errServer, "", "", unit},
-	}, sourceStartCases(unit)...)
+	}
 }
 
 // sourceStartCases covers refusals while resolving the code of the job.

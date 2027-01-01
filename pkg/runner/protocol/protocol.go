@@ -277,6 +277,7 @@ const (
 	ErrorKeyExpired         = "key-expired"         // 401: join again
 	ErrorRetired            = "retired"             // 403
 	ErrorGrantLost          = "grant-lost"          // 403: the starter of the job lost its grant
+	ErrorProfileRefused     = "profile-refused"     // 403: a rule stops the profiles of the job
 	ErrorTokenUsed          = "token-used"          // 401
 	ErrorTokenExpired       = "token-expired"       // 401
 	ErrorNotFound           = "not-found"           // 404
@@ -525,9 +526,19 @@ type Assignment struct {
 	// the helper of the mode custom.
 	GitCredentials string `json:"gitCredentials"`
 	GitHelper      string `json:"gitHelper,omitempty"`
-	// Profile names the profile whose credentials the tool steps need, or is
-	// empty when they need none.
+	// Profile is a profile that the server cannot deliver. A server of this
+	// release leaves it empty, and a launcher refuses each tool step when it is
+	// set.
 	Profile string `json:"profile,omitempty"`
+	// Profiles are the profiles that the server opens for each tool step, in
+	// their order.
+	Profiles []AssignmentProfile `json:"profiles,omitempty"`
+}
+
+// AssignmentProfile names one revision of a profile that a job fixed.
+type AssignmentProfile struct {
+	Name     string `json:"name"`
+	Revision int64  `json:"revision"`
 }
 
 // FileSet names one uploaded file set. The SHA-256 of the tar file is in the
@@ -611,6 +622,9 @@ type Step struct {
 	// resources that a destroy left in the state. See Finish.ResourcesLeft.
 	CountResources bool     `json:"countResources,omitempty"`
 	Outputs        []Output `json:"outputs,omitempty"`
+	// TakesValues is true when the launcher gives the step the file of
+	// CredentialsResponse.Values with the flag -var-file.
+	TakesValues bool `json:"takesValues,omitempty"`
 }
 
 // Output is one file that a step leaves.
@@ -664,6 +678,28 @@ type CredentialsResponse struct {
 	// Git is the git credential of the step, or nil. The server sets it only
 	// for a pool with the git credential mode forge.
 	Git *GitCredential `json:"git,omitempty"`
+	// Variables are the environment variables of the profiles. None holds a
+	// secret.
+	Variables []CredentialVariable `json:"variables,omitempty"`
+	// Values are the values of the profiles for the variables of OpenTofu, as one
+	// JSON object. They can hold secrets. The launcher writes them to a file.
+	Values json.RawMessage `json:"values,omitempty"`
+	// Secrets are the texts of the profiles that the log must hide. The launcher
+	// adds each to its masker before it writes a file.
+	Secrets [][]byte `json:"secrets,omitempty"`
+	// Profiles are the revisions that the server opened for this answer. The
+	// launcher refuses an answer that does not name those of the assignment, so a
+	// step never runs without the values of its profiles.
+	Profiles []AssignmentProfile `json:"profiles,omitempty"`
+	// Withheld names each export of the profiles that the step does not get, because
+	// it needs a secret of the other phase. The launcher writes each name to the log.
+	Withheld []string `json:"withheld,omitempty"`
+}
+
+// CredentialVariable is one environment variable of a profile.
+type CredentialVariable struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // GitCredential is the git credential of one step. The server gives it only

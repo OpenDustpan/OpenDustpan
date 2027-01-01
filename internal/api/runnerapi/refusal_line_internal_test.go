@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -94,6 +95,10 @@ func refusals() []refusalRow {
 		{workspace.ErrClaimInvalid, protocol.ErrorUnprocessable, refusedLine, warn},
 		{workspace.ErrClaimDeleted, protocol.ErrorGone, refusedLine, warn},
 		{errSourceNotReady, protocol.ErrorSourceNotReady, refusedLine, debug},
+		{
+			fmt.Errorf("%w: %w", errProfileRefused, profile.ErrRetracted),
+			protocol.ErrorProfileRefused, refusedLine, warn,
+		},
 		{sourceGone(errNoSnapshots), protocol.ErrorSourceFailed, refusedLine, warn},
 	}
 }

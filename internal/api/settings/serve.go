@@ -37,8 +37,15 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
+	notice, err := h.readNotice(ctx, &view)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	w.Header().Set("ETag", etag(view.Settings.Version))
-	h.writeJSON(ctx, w, settingsOf(&view))
+	h.writeJSON(ctx, w, settingsOf(&view, notice))
 }
 
 // putSettings answers PUT .../units/{unit_id}/settings with the settings that
@@ -86,7 +93,7 @@ func (h *Handler) putSettings(w http.ResponseWriter, r *http.Request, p identity
 
 			view := cur.Updated(&out.Settings, &out.Levels)
 
-			return settingsAnswer(&view)
+			return settingsAnswer(&view, t.notice)
 		},
 		SecretAnswer: nil,
 		Required:     false,
@@ -118,7 +125,7 @@ func (h *Handler) storeSettings(
 		return
 	}
 
-	answer, err := settingsAnswer(&view)
+	answer, err := settingsAnswer(&view, t.notice)
 	h.writeAnswer(ctx, w, &answer, err)
 }
 
@@ -164,6 +171,17 @@ func (h *Handler) replace(
 
 	if authErr := h.authorizeExtra(r, p, t, unitsettingssvc.NeedsOf(&cur, &in)); authErr != nil {
 		return unitsettingssvc.View{}, authErr
+	}
+
+	if approveErr := h.approve(r, p, &cur, &in); approveErr != nil {
+		return unitsettingssvc.View{}, approveErr
+	}
+
+	// An uncovered unit always gets an approval when coverage is enabled.
+	// Only a write that keeps the old approval can still need one.
+	t.notice = ""
+	if h.coverage != nil && in.Approval == nil {
+		t.notice = approvalNotice(cur.LocationAfter(&in), cur.Settings.Approved)
 	}
 
 	view, err := h.service.Put(ctx, &unitsettingssvc.Actor{Principal: p, Entry: entryOf(r, p)}, &in, expected)
@@ -287,6 +305,14 @@ func (h *Handler) resetSettings(
 
 	if authErr := h.authorizeExtra(r, p, t, unitsettingssvc.NeedsReset(&cur)); authErr != nil {
 		h.writeError(ctx, w, authErr)
+
+		return
+	}
+
+	// A reset removes the code location, so it needs what a change of it needs.
+	// It also removes the approval.
+	if err := h.approve(r, p, &cur, nil); err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -602,7 +628,9 @@ func (h *Handler) bulkItem(r *http.Request, p identity.Principal, ns *target, ru
 		return h.bulkFailure(r, run.item.ID, err)
 	}
 
-	return bulkResult{ID: run.item.ID, Status: statusOK, Version: view.Settings.Version, Error: nil}
+	return bulkResult{
+		ID: run.item.ID, Status: statusOK, Version: view.Settings.Version, Error: nil, ApprovalNotice: t.notice,
+	}
 }
 
 // bulkTarget finds the unit of an item and checks the actions of the wrapper on
@@ -657,7 +685,7 @@ func (h *Handler) bulkFailure(r *http.Request, id string, err error) bulkResult 
 		faultlog.LogInternal(r.Context(), h.logger, "bulk item failed", faultlog.Cause(err), pr.Code)
 	}
 
-	return bulkResult{ID: id, Status: statusError, Version: 0, Error: &failure}
+	return bulkResult{ID: id, Status: statusError, Version: 0, Error: &failure, ApprovalNotice: ""}
 }
 
 // requireIfMatch returns the version of the If-Match header. The header holds

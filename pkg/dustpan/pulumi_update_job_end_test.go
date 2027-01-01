@@ -43,7 +43,7 @@ func (e gateEnv) storeJob(t *testing.T, id job.ID, unit identity.Object) {
 	j.ID, j.State, j.Source, j.StartedBy = id, job.StateQueued, job.SourceAPI, "alice"
 	j.Phases = []job.Phase{plan, apply}
 	j.Spec.Unit, j.Spec.Operation, j.Spec.Executor = unit, job.OperationApply, job.ExecutorRunner
-	j.Spec.Steps, j.Spec.Pool, j.Spec.Profile = []job.Step{step}, endPool, "prf-default"
+	j.Spec.Steps, j.Spec.Pool, j.Spec.Profiles = []job.Step{step}, endPool, nil
 
 	n, err := e.f.store.GetNamespace(t.Context(), "acme")
 	if err != nil {

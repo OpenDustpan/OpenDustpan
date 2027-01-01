@@ -58,20 +58,23 @@ type pathBudget struct {
 func (b *pathBudget) takeText(path string) error {
 	b.text -= len(path)
 	if b.text < 0 {
-		return fmt.Errorf("%w: the paths of the profiles of an open have at most %d bytes", ErrLimit, MaxOpenPathBytes)
+		return fmt.Errorf("%w: the paths of the profiles have at most %d bytes", ErrLimit, MaxOpenPathBytes)
 	}
 
 	return nil
 }
 
 // take takes one path from b, and returns ErrLimit when none is left.
-func (b *pathBudget) take() error {
-	if b.left <= 0 {
-		return fmt.Errorf("%w: the profiles of an open store at most %d paths, with the paths of their imports",
+func (b *pathBudget) take() error { return b.takeAll(1) }
+
+// takeAll takes n paths from b, and returns ErrLimit when fewer are left.
+func (b *pathBudget) takeAll(n int) error {
+	if b.left < n {
+		return fmt.Errorf("%w: the profiles store at most %d paths together, with the paths of their imports",
 			ErrLimit, MaxOpenPaths)
 	}
 
-	b.left--
+	b.left -= n
 
 	return nil
 }

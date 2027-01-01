@@ -402,7 +402,7 @@ func planFixture(in credentialsJob) job.Job {
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 				Dir: "", Timeout: timeout, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
-			Pool: pool, Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			Pool: pool, Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
 		State: job.StateQueued,

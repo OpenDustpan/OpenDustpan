@@ -397,7 +397,7 @@ func TestRefusedGitRequestHidesAVariable(t *testing.T) {
 			Git: &protocol.GitCredential{
 				Host: "git.example.test", Repository: "acme/infra", Username: "x-access-token",
 				Token: stubBearer() + "-git", ExpiresAt: time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC),
-			},
+			}, Variables: nil, Values: nil, Secrets: nil, Profiles: nil, Withheld: nil,
 		})
 	}
 

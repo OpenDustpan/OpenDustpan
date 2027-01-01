@@ -511,6 +511,12 @@ var devJobFieldDecisions = map[string]devDecision{
 		strip:  false,
 		reason: "history text of the runner that held the claim, not of a person; it gives no access",
 	},
+	"ProfilePinParams.Authority": {
+		strip: false,
+		reason: "ID of the principal behind a profile attachment; each open reads the principal and its grants again, " +
+			"and refuses a principal that does not exist",
+	},
+	"ProfilePinRead.By": {strip: false, reason: "ID of the profile that imports, not of a person"},
 	"TriggerRef.Saver": {
 		strip:  false,
 		reason: "subject of the last saver of the trigger at the start; history text, as triggers.last_saver_subject",

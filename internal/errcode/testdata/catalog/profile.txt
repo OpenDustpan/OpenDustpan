@@ -8,4 +8,6 @@ profile.never-store
 profile.object-not-found
 profile.provider
 profile.reference
+profile.retracted
+profile.secret-variable
 profile.unfinished

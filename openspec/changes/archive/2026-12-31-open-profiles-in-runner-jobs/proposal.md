@@ -79,8 +79,9 @@ Not in this change:
   its notification.
 - The filter `authority=invalid` of the list (ADR 203 decision 4). A job start and an
   open name an invalid authority.
-- The access of a static secret (ADR 413, #4788). Main has no field for it. A plan
-  cannot get a write-only secret, because no secret can be write-only yet.
+- The access of a computed value in the read of a revision, and the flags of an entry
+  (ADR 413, #4788). A flag gives nothing in this change: an unprotected ref opens no
+  profile, and no review unit applies on a runner.
 - An apply and a destroy on a runner. Main starts plans and drift checks only
   (`checkPlanRequest`). Service and launcher tests cover the access `write` and the
   flags of `apply` and `destroy`. The e2e step covers a plan.
@@ -100,6 +101,10 @@ Not in this change:
 - ADR 451 (owner; changes ADR 203 decision 4 for the source of the job): the server
   takes the job from the live claim of the job session. "The server checks the claim
   and the job again after the open." The credentials route does both.
+- ADR 484 (owner; extends ADR 451 to a proxy session): a proxy session takes the job
+  from its live claim too. This change adds no proxy session route, and that route
+  stays disabled per ADR 484. The runner credentials route takes the job from the job
+  session alone.
 - ADR 203 decision 6 (extended by ADR 413): `exports.files`, `exports.variables`
   and `exports.opentofu` reach the runner. "The plan phase opens with the access
   `read`, and the apply phase with `write`."
@@ -122,9 +127,11 @@ Not in this change:
   The change needs the profile actions of an attach, and the server keeps the approved
   location. ADR 203 decision 4 accepts that a person who can make a unit in an attached
   collection gets the profile, so such a person can set the first location of a unit.
-- ADR 413 decisions 1 and 2 (owner): a plan never gets a write-only secret. This
-  change passes the access of the phase to the open. #4788 adds the field and the
-  refusal. Until then a document cannot say that a secret is write-only.
+- ADR 413 decisions 1, 2 and 6: a plan never gets a write-only secret, and an apply
+  gets no read-only one. The phase of the live claim decides. The open does not decrypt
+  a secret that the phase does not get, and leaves out each file that needs one. The start and the open refuse
+  a variable of OpenTofu that needs a secret with an access, because the saved plan carries
+  it to the apply. This is stricter than the ADR for a job that only plans.
 - ADR 201 decisions 3, 4 and 12: the merge, the own tree and the marks. `design.md`
   applies them to the attachments of a job.
 - ADR 300 decision 2 and ADR 225 decision 10: a job of a unit with an open rule

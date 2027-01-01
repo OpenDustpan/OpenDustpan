@@ -126,6 +126,10 @@ func (r *phaseRun) storePlan(
 	work, end := r.interruptible(ctx)
 	defer end()
 
+	if err == nil {
+		err = r.markDisplay(work, kept)
+	}
+
 	var parts []protocol.PlanPart
 
 	if err == nil {

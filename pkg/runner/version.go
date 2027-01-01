@@ -28,7 +28,8 @@ const MaxSkew = 2
 // (durable.ClaimRequest.MaxVersions). So a new field that an old launcher
 // cannot honor never reaches an old launcher.
 //
-// Version 2 adds the time limit of the phase. It is the version of the phases that
+// Version 2 adds the time limit of the phase.
+// Version 3 adds the profiles of the job. It is the version of the phases that
 // the job service dispatches, so the two never differ.
 const AssignmentVersion = job.PhaseVersion
 
@@ -37,7 +38,7 @@ const AssignmentVersion = job.PhaseVersion
 // without its files. Each other assignment must keep its lower version, so that
 // an older launcher can still run it. This release reads neither field, so
 // AssignmentVersion is lower and no runner of it claims such a phase.
-const FileSetAssignmentVersion = 3
+const FileSetAssignmentVersion = 4
 
 // Release is a release of OpenDustpan: major, minor and patch, and an
 // optional pre-release tag. A runner, a launcher and the server of one

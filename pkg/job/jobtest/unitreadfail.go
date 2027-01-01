@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/noprofiles"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -43,7 +44,7 @@ func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFail
 	fx := newFixture(t)
 	h := fx.Harness
 
-	fence, err := h.Domain.CreateNamespace(t.Context(), "acme")
+	fence, err := createNamespace(t, h, "acme")
 	if err != nil {
 		t.Fatalf("CreateNamespace = %v", err)
 	}
@@ -101,6 +102,7 @@ func readFailStart(
 		RefProtected:  nil,
 		ResolveCommit: nil, SourceFilter: nil,
 		Freezes: fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
+		Profiles:  noprofiles.Port{},
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
 		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
@@ -188,6 +190,7 @@ type readFailPlanner struct{}
 
 func (readFailPlanner) Plan(_ context.Context, unit identity.Object, req *job.StartRequest) (job.Spec, error) {
 	s := spec(unit, req.Operation)
+	s.Profiles = nil // Only the server fixes the profiles of a job.
 
 	return s, nil
 }

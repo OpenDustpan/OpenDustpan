@@ -70,17 +70,26 @@ func refusalReason(err error) string {
 	return reasonFault
 }
 
-// recordStored writes the audit entry of a write of p that the text of its stored
-// revision number refused with err. The caller sent no such text, so the entry is the
-// only record of the cause.
-func (s *Service) recordStored(ctx context.Context, a *Actor, p Profile, number int, err error) {
+// storedRefusal is the input of the audit entry of a stored refusal.
+type storedRefusal struct {
+	profile Profile
+	number  int
+	err     error
+	answer  error
+}
+
+// recordStored writes the audit entry of a write of the profile of r that the
+// text of its stored revision number refused with r.err. The caller sent no
+// such text, so the entry is the only record of the cause. A fault writing
+// the entry replaces r.answer.
+func (s *Service) recordStored(ctx context.Context, a *Actor, r storedRefusal) error {
 	e := s.entry(a, record{
-		ns: p.Namespace, action: identity.ActionProfileWrite, id: p.ID, name: p.Name, rev: number,
-		kind: audit.KindChange, reason: refusalReason(err),
+		ns: r.profile.Namespace, action: identity.ActionProfileWrite, id: r.profile.ID, name: r.profile.Name,
+		rev: r.number, kind: audit.KindChange, reason: refusalReason(r.err),
 	})
 	e.Outcome = audit.OutcomeFailure
 
-	s.recordRefusal(ctx, e)
+	return s.refused(ctx, e, r.answer)
 }
 
 // refuseStored writes the entry of recordStored and returns err with no name for a
@@ -91,7 +100,7 @@ func (s *Service) refuseStored(ctx context.Context, a *Actor, p Profile, number 
 		return err
 	}
 
-	s.recordStored(ctx, a, p, number, err)
-
-	return s.hideNames(ctx, a, p.Namespace, p.ID, err)
+	return s.recordStored(ctx, a, storedRefusal{
+		profile: p, number: number, err: err, answer: s.hideNames(ctx, a, p.Namespace, p.ID, err),
+	})
 }

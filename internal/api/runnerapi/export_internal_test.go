@@ -207,9 +207,10 @@ func OutputStepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, cur
 func CountedSteps(steps []protocol.Step, op job.Operation, kind job.PhaseKind) []string {
 	var names []string
 
-	for _, s := range countAfterDestroy(steps, op, kind) {
-		if s.CountResources {
-			names = append(names, s.Name)
+	marked := countAfterDestroy(steps, op, kind)
+	for i := range marked {
+		if marked[i].CountResources {
+			names = append(names, marked[i].Name)
 		}
 	}
 

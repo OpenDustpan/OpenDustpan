@@ -135,5 +135,6 @@ last unit of a loop are the same unit.
 | 503 | `job.source-unavailable` | The Git host did not give the commit of the location. The server makes no job. Start it again after the time in the header `Retry-After`. |
 | 503 | `job.source-filter-unavailable` | The server cannot read the source filter of the namespace. The server makes no job. Start it again later. |
 | 429 | `job.source-limit` | Too many starts of the caller or of the namespace asked the Git host and [made no job](jobs-api.md#limit-of-the-starts-that-make-no-job). Start it again after the time in the header `Retry-After`. |
+| 400, 403, 404, 409, 422, 503 | `job.secrets-withheld` and the `profile.*` codes | An attached profile refuses the start, as in [Start a job](jobs-api.md) |
 
 An error text never holds the text of an internal failure.
