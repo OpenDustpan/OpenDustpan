@@ -477,7 +477,7 @@ func (f *pluginInstallFlags) requestError(err error) error {
 func (f *pluginInstallFlags) save(resp *http.Response, file io.Writer, maxBytes int64) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("%w: download %s: %s", ErrInventoryRequest, f.label(),
-			inventoryAnswerText(resp.StatusCode, decodeInventoryError(resp), pluginInstallName))
+			inventoryAnswerText(resp.StatusCode, decodeInventoryError(resp).text, pluginInstallName))
 	}
 
 	// Defense in depth: the comparison below refuses a wrong checksum too. This
