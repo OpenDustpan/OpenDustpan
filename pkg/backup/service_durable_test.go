@@ -502,8 +502,8 @@ func TestWriteStepFailureEndsRowAndOperationFailed(t *testing.T) {
 	}
 
 	row := waitRow(t, setup.reg, id, backup.StateFailed)
-	if !strings.Contains(row.Error, errExport.Error()) {
-		t.Fatalf("row error = %q, want the text of the export error", row.Error)
+	if !strings.Contains(row.Error, "cannot read the tables") || strings.Contains(row.Error, errExport.Error()) {
+		t.Fatalf("row error = %q, want the step and no text of the export error", row.Error)
 	}
 
 	op := waitOperation(t, setup.reg.ops, id, "the operation ends", func(o durable.Operation) bool {
@@ -608,6 +608,9 @@ func TestEndedOperationWithoutFinishWriteFailsTheRow(t *testing.T) {
 	first := backup.ID("bkp-panics")
 	second := backup.ID("bkp-after-panic")
 	svc := setup.service(t, &panicExporter{calls: atomic.Int64{}}, setup.reg.ops, 150*time.Millisecond, "")
+
+	causes := make(chan backup.FailureCause, 2)
+	svc.OnFailure(func(_ backup.ID, end backup.End) { causes <- end.Failure.Cause() })
 	startWorker(t, svc)
 
 	if err := svc.Start(t.Context(), first); err != nil {
@@ -633,6 +636,22 @@ func TestEndedOperationWithoutFinishWriteFailsTheRow(t *testing.T) {
 	}
 
 	waitRow(t, setup.reg, second, backup.StateSucceeded)
+
+	// The failed backup counts once. The good one does not count.
+	select {
+	case cause := <-causes:
+		if cause != backup.CauseStopped {
+			t.Errorf("counted cause = %q, want %q", cause, backup.CauseStopped)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the failed backup was not counted")
+	}
+
+	select {
+	case cause := <-causes:
+		t.Errorf("a second failure %q was counted, want one", cause)
+	default:
+	}
 }
 
 func TestStartRefusesAnInvalidID(t *testing.T) {

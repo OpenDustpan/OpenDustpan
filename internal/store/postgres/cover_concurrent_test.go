@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"sync"
@@ -12,6 +13,8 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -223,5 +226,47 @@ func waitForAdvisoryWaiter(ctx context.Context, t *testing.T, schemaURL string, 
 			t.Fatalf("the append in the locked schema ended with no wait: %v", endErr)
 		case <-poll.C:
 		}
+	}
+}
+
+// TestFailedBackupWaitsBeforeTheSwapLock holds the audit lock while
+// FinishBackup waits for it. A restore must still be able to take the
+// exclusive lock of the revocation journal at this point.
+func TestFailedBackupWaitsBeforeTheSwapLock(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL concurrency suite", envURL)
+	}
+	raw := isolatedURL(t, base)
+	s := &lockHoldingStore{Store: openURL(t, raw), url: raw}
+	ctx, cancel := context.WithTimeout(t.Context(), otherSchemaLimit)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if closeErr := conn.Close(context.WithoutCancel(ctx)); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
+	}()
+	useStorePath(t, conn, raw)
+	release := s.HoldServerLock(t)
+	waiting := make(chan error, 1)
+	go func() {
+		fence := durable.StepFence{Operation: "op-missing", Token: 1, Step: durable.StepFailed}
+		end := backup.End{EndedAt: time.UnixMilli(1), Failure: backup.StoppedFailure(), Attempt: ""}
+		_, finishErr := s.FinishBackup(ctx, fence, "bkp-missing", end)
+		waiting <- finishErr
+	}()
+	waitForAdvisoryWaiter(ctx, t, raw, waiting)
+	const lock = `BEGIN; LOCK TABLE maintenance_revocations IN ACCESS EXCLUSIVE MODE NOWAIT; ROLLBACK`
+	if _, err := conn.Exec(ctx, lock); err != nil {
+		t.Errorf("the failed backup blocked the swap while waiting for the audit lock: %v", err)
+	}
+	release()
+	if err := <-waiting; !errors.Is(err, durable.ErrClaimLost) {
+		t.Errorf("finish = %v, want the missing claim refusal", err)
 	}
 }

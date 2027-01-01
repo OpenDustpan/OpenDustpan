@@ -110,6 +110,11 @@ const restoreDamagedHelp = "keep each wrong file under another name, then put th
 const restoreMissingHelp = "run opendustpan store check --server %s --target blobs to check the blob store " +
 	"setting of the server, then " + restoreRerunHelp
 
+// restorePreBackupHelp names the one command that helps after a restore that
+// stopped at its backup of the live data: a backup alone shows if the cause is
+// gone, and it changes no live data.
+const restorePreBackupHelp = "run opendustpan backup --server %s until it succeeds, then " + restoreRerunHelp
+
 // restoreBreakGlassHelp names the one action that helps after a restore that
 // stopped because the restored data would hold fewer working break-glass
 // accounts than the live data, and fewer than 2.
@@ -673,7 +678,7 @@ func restoreFailureLine(doc RestoreStatusResponse, f restoreFlags, server, id st
 		}
 	}
 
-	return text + ": " + restoreFailureHelp(doc, f, server, id)
+	return strings.TrimSuffix(text, ".") + ": " + restoreFailureHelp(doc, f, server, id)
 }
 
 // restoreFailureText answers the error text of a failed restore row, or a
@@ -693,7 +698,9 @@ func restoreFailureText(doc RestoreStatusResponse) string {
 // blob store first. A restore of a backup with
 // corrupt data gets the backup check command. A restore that would leave too
 // few working break-glass accounts, or with a break-glass account that has a
-// local password, gets the request to restore another backup. Every other failure gets the same restore command again.
+// local password, gets the request to restore another backup. A failure of
+// the backup before a restore calls for a successful backup before a retry.
+// Other failures can give the same restore command again.
 func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
 	// The code of the refusal chooses the help, not the text: the text
 	// holds keys that the code does not depend on.
@@ -706,6 +713,8 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 		return fmt.Sprintf(restoreMissingHelp, server, server, id)
 	case backup.CodeBlobsNotBacked:
 		return fmt.Sprintf(restoreCorruptHelp, server, id)
+	case backup.CodePreBackupFailed:
+		return fmt.Sprintf(restorePreBackupHelp, server, server, id)
 	case backup.CodePreBackupForeign, backup.CodeStuckStep:
 		return fmt.Sprintf(restoreRerunHelp, server, id)
 	case backup.CodeDataUnchecked:

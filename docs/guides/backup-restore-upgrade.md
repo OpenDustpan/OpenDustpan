@@ -79,11 +79,34 @@ The server copies a blob only when the SQL data holds its size and its MD5. It c
 
 Registry release files follow a stricter rule. A published release that names a file its row holds no size and MD5 of stops the backup. A file hash outside 64 lowercase hex characters stops it too. The error names the release, the version and the SHA-256 key. A file that the blob store cannot read stops the backup the same way. A copy whose bytes do not match its SHA-256 key stops it too. The failed backup writes no manifest and no `live.json`, so no read, check or restore uses it. The table files that the run wrote stay in the target under `backups/<id>/<attempt>/sql/`. The CLI prints the failure, and then the warnings about the key-encryption key and about the OpenTofu state. To find a missing blob, run `opendustpan store check --target blobs`. Fix the blob store or the row, then run `opendustpan backup` again.
 
+### Find out why a backup failed
+
+`GET /api/dustpan/v1/backups` lists the backups, the newest first. The first item shows the state of the last backup in `state`, `endedAt` and `error`. The error names the step that failed and, when the server knows it, the object. For a workspace it gives the namespace and the name, and says if a person deleted it.
+
+The server log has one line `backup failed` for each failed backup, with the fields `backup`, `cause`, `error` and `detail`. The metric `dustpan_backup_failures_total` and the audit entry have the same cause. The [observability guide](observe.md#alerts-for-backups) has the alert rules.
+
+| Cause | What failed | What to do |
+| --- | --- | --- |
+| `state-unreadable` | The server cannot open an OpenTofu state. | Check the key-encryption key, then the blob that the error names. |
+| `blob-missing` | The data names a blob that the blob store does not hold. | Run `opendustpan store check --target blobs`. |
+| `blob-damaged` | The bytes of a blob do not match the data. | Run `opendustpan store check --target blobs`. |
+| `blob-store` | The blob store did not give a blob. | Check the blob store and its access. |
+| `data-removed` | A purge deleted a workspace while the backup ran, after the backup read the data. The backup cannot open its state without its data key. | Run `opendustpan backup` again. |
+| `database` | A read of the database failed. | Check the database. |
+| `target` | A write to the backup target failed. | Check the target, its access and its free space. |
+| `refused` | The data breaks a rule of a backup, for example a limit. | Read the error. It names the rule. |
+| `stopped` | The backup stopped before it ended, for example after a cancel. | Look for a stop of the server in the log. |
+| `other` | The server does not know the error. | Read the field `detail` of the log line. |
+
+A failed backup does not stop the next one. When the cause is gone, run `opendustpan backup`, or wait for the schedule.
+
+### What a restore needs from the list of unverified blobs
+
 A restore accepts a backup only when the `unverified` list names every blob that the SQL data names without these values. A backup that does not list such a blob lost its content. The restore then stops with the text `backup is incomplete: the data names <number> blobs that the backup does not hold`. The live data stays as it was.
 
 The server refuses a backup when its data names more than 10000 such blobs. It writes no manifest, so no restore applies the backup. The failed row and the server log name the count and the limit. The count points to rows without the size and the MD5 of a blob. Such rows can come from an earlier version of the server. Run the backup again after those rows hold their values, or after the server no longer holds them. No setting changes the bound. The answer of `GET /api/dustpan/v1/backups/{id}` shows it as `unverifiedKeyLimit`. The same answer shows the count of the unverified keys of the manifest as `unverifiedKeyCount`. The code `backup.too-many-unverified` carries the count and the limit as its arguments.
 
-The server refuses a backup when one registry file is larger than 512 MiB. A restore refuses the same size, so such a backup would never restore. The registry files of a namespace together have no limit. A backup and a restore copy each file as a stream and hold no whole file in memory. The server checks the sizes before it copies a blob and before it writes the manifest, so no manifest exists for the refused backup. The failed row names the release, the version, the size and the limit. The server log names only the backup ID. The publish path has the same limit, so a release from this server never holds such a file. No setting changes the limit. The code `backup.registry-files-too-large` carries the size in bytes and the limit in bytes as its arguments.
+The server refuses a backup when one registry file is larger than 512 MiB. A restore refuses the same size, so such a backup would never restore. The registry files of a namespace together have no limit. A backup and a restore copy each file as a stream and hold no whole file in memory. The server checks the sizes before it copies a blob and before it writes the manifest, so no manifest exists for the refused backup. The failed row names the release, the version, the size and the limit. The publish path has the same limit, so a release from this server never holds such a file. No setting changes the limit. The code `backup.registry-files-too-large` carries the size in bytes and the limit in bytes as its arguments.
 
 A restore does not apply the bound. A manifest with more unverified keys than the bound restores as before. Such a manifest can come from an earlier version of the server. The restore checks the same rule: the list must name every blob that the data names. The audit log then holds one entry with the count and the limit.
 
@@ -245,6 +268,8 @@ Each of these texts starts with the lost state, when there is any: missing state
 Each of these stops has an error code in the restore answer (`errorCode`): `restore.live-blobs-damaged` or `restore.live-blobs-missing`. `opendustpan restore` chooses its next step from the code.
 
 A restore always takes a new backup before restore. A pre-backup ID can name a backup that exists, or a backup that another restore started. Then the restore stops before any live change with the code `restore.pre-backup-foreign`. Run the restore again.
+
+When this backup fails, the restore stops before any live change with the code `restore.pre-backup-failed`. Its error text gives the cause of the failed backup and says that the live data did not change. Look for the cause in the table, end it, run `opendustpan backup` until it succeeds, then run the restore again.
 
 A step of a restore can fail to end while the process that runs it lives. After 20 claims that expired in this step, the server ends the restore failed. The code says what is live:
 

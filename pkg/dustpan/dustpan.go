@@ -1223,6 +1223,8 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
+	registerBackupMetrics(cfg.observed.Registry(), backups, cfg.now)
+
 	svc.tempAdmins, err = newTempAdminService(cfg)
 	if err != nil {
 		return nil, err
