@@ -22,7 +22,7 @@ import (
 
 const submitBlueprint = `{"schemaVersion": 1, "name": "postgres", "title": "Database", "tool": "opentofu",
 "program": {"module": {"source": "registry.example.com/platform/database/aws", "version": "1.2.3"}},
-"unitName": "'databases/' + request.name",
+"collectionID": "col-databases", "unitName": "'databases/' + request.name",
 "inputs": [{"name": "size", "type": "integer", "maps": "size", "required": true}],
 "quotas": %s, "delivery": {"homes": ["opendustpan"], "default": "opendustpan"}}`
 
