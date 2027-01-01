@@ -652,6 +652,8 @@ func (r *phaseRun) open(ctx context.Context) (*session.Session, launcher.ExitCod
 			if !sleep(ctx, r.cfg.Stop, versionAheadWait) {
 				return nil, launcher.ExitHandoff
 			}
+		case errors.Is(err, protocol.ErrDisplay):
+			return nil, launcher.ExitUsage
 		case errors.Is(err, session.ErrClaimLost):
 			r.log.WarnContext(ctx, "the claim of the session is lost", slog.Any("error", err))
 

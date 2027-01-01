@@ -96,7 +96,7 @@ func Parse(doc []byte) (Settings, error) {
 		}
 
 		for _, o := range st.Outputs {
-			step.Outputs = append(step.Outputs, job.Output{Kind: o.Kind, Path: o.Path, Args: nil})
+			step.Outputs = append(step.Outputs, job.FileOutput(o.Kind, o.Path))
 		}
 
 		s.Steps = append(s.Steps, step)
@@ -128,7 +128,7 @@ func encodeSteps(steps []job.Step) []storedStep {
 		}
 
 		for _, o := range st.Outputs {
-			enc.Outputs = append(enc.Outputs, storedStepOutput{Kind: o.Kind, Path: o.Path})
+			enc.Outputs = append(enc.Outputs, storedStepOutput{Kind: o.Kind, Path: o.Path()})
 		}
 
 		out = append(out, enc)

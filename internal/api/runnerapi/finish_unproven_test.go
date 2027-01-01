@@ -64,7 +64,7 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 		"no stored plan": {
 			map[string]int{"init": 0, "plan": 0},
 			1,
-			[]job.Output{{Kind: job.OutputPlanApply, Path: "plan.bin", Args: nil}},
+			[]job.Output{job.FileOutput(job.OutputPlanApply, "plan.bin")},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

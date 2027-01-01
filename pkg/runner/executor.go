@@ -62,12 +62,11 @@ func (e *Executor) Phases(ctx context.Context, spec job.Spec) ([]job.PhaseKind, 
 		return nil, fmt.Errorf("phases of the job: %w", err)
 	}
 
-	validate := job.ValidateSteps
 	if spec.Purpose == job.PurposeDriftCheck {
-		validate = job.ValidateDriftSteps
+		err = job.ValidateDriftSteps(spec.Steps)
+	} else {
+		err = spec.ValidateRunnerSteps()
 	}
-
-	err = validate(spec.Steps)
 	if err != nil {
 		return nil, fmt.Errorf("steps: %w", err)
 	}

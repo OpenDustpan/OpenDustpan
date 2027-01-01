@@ -55,6 +55,11 @@ func refusePlanf(format string, args ...any) error {
 // Defense in depth: the server checks the outputs at the start of a job; this
 // check stays so that a hostile output in an assignment never reaches a path.
 func (r *phaseRun) checkOutputs(step *protocol.Step) error {
+	// Defense in depth: the step can change after the assignment check.
+	if err := r.sess.Assignment.CheckStepDisplay(step); err != nil {
+		return refusePlanf("%s", err)
+	}
+
 	for _, o := range step.Outputs {
 		// The kind comes from the assignment, so it may hold CR or LF: remove
 		// both before the kind goes into the reason and the log.
@@ -65,6 +70,9 @@ func (r *phaseRun) checkOutputs(step *protocol.Step) error {
 			return refusePlanf("the step declares output %q, and only a plan phase stores an output", kind)
 		case o.Kind != string(job.OutputPlanDisplay) && o.Kind != string(job.OutputPlanApply):
 			return refusePlanf("this launcher release cannot upload output %q", kind)
+		case o.StandardOutput:
+			// Never send a structured preview to the log while capture is unavailable.
+			return refusePlanf("this launcher release cannot capture the Pulumi preview")
 		case len(o.Args) != 0 && !validOutputProgram(o):
 			return refusePlanf("the program of output %q is not valid", kind)
 		case len(o.Args) == 0 && !job.ValidOutputPath(o.Path):

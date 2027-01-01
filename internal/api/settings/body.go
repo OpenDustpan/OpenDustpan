@@ -405,7 +405,7 @@ func stepsOf(in []stepBody) ([]job.Step, error) {
 		}
 
 		for _, o := range s.Outputs {
-			step.Outputs = append(step.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path, Args: nil})
+			step.Outputs = append(step.Outputs, job.FileOutput(job.OutputKind(o.Kind), o.Path))
 		}
 
 		out = append(out, step)
@@ -430,7 +430,7 @@ func stepBodies(in []job.Step) []stepBody {
 		}
 
 		for _, o := range s.Outputs {
-			b.Outputs = append(b.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path})
+			b.Outputs = append(b.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path()})
 		}
 
 		out = append(out, b)

@@ -634,3 +634,16 @@ func TestUsable(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveRefusesStandardOutput(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, true)
+	s := settingsFor(r.unit)
+	s.Steps = customSteps()
+	s.Steps[0].Outputs = []job.Output{job.StandardOutput()}
+	r.store.records[r.unit.UnitID()] = s
+	_, _, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
+	if refusalOf(t, err).Reason != job.ExecutionInvalid {
+		t.Fatal("the resolver accepted an invalid output")
+	}
+}

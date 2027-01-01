@@ -201,7 +201,7 @@ func driftCases(ok poolReader) []phaseCase {
 		invalid("a drift check with a hook", func(s *job.Spec) { s.Steps[0].Role = job.RoleHook }),
 		invalid("a drift check with TF_CLI_ARGS", func(s *job.Spec) { s.Steps[0].Env["TF_CLI_ARGS"] = "-lock=false" }),
 		invalid("a drift check with a plan for an apply", func(s *job.Spec) {
-			s.Steps[0].Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: "tfplan", Args: nil}}
+			s.Steps[0].Outputs = []job.Output{job.FileOutput(job.OutputPlanApply, "tfplan")}
 		}),
 		invalid("a drift check of a plan", func(s *job.Spec) { s.Operation = job.OperationPlan }),
 		invalid("a drift check of an apply", func(s *job.Spec) { s.Operation = job.OperationApply }),
@@ -213,5 +213,69 @@ func driftCases(ok poolReader) []phaseCase {
 				s.Steps = []job.Step{toolStep("refresh", job.PhaseApply, "apply", true)}
 			}, ok, []job.PhaseKind{job.PhaseApply}, nil,
 		},
+	}
+}
+
+func TestValidateStepsRefusesStandardOutput(t *testing.T) {
+	t.Parallel()
+	unit, err := identity.UnitObject("pulumi", "acme", "web/dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor, err := runner.NewExecutor(
+		poolReader{pools: map[string]runner.Pool{"rpl-1": testPool("rpl-1", "acme", runner.PurposeJobs)}, err: nil},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*job.Spec){
+		"server":  nil,
+		"tool":    func(s *job.Spec) { s.Unit = planSpec(t).Unit },
+		"apply":   func(s *job.Spec) { s.Operation = job.OperationApply },
+		"part":    func(s *job.Spec) { s.Steps[0].Outputs[0].Kind = job.OutputPlanApply },
+		"phase":   func(s *job.Spec) { s.Steps[0].Phase = job.PhaseApply },
+		"role":    func(s *job.Spec) { s.Steps[0].Role = job.RoleHook },
+		"name":    func(s *job.Spec) { s.Steps[0].Name = "custom" },
+		"program": func(s *job.Spec) { s.Steps[0].Args[0] = "other" },
+		"stack":   func(s *job.Spec) { s.Steps[0].Args[3] = "--stack=other/web/dev" },
+		"failure": func(s *job.Spec) { s.Steps[0].AllowFailure = true },
+		"changes": func(s *job.Spec) { s.Steps[0].ChangesResources = true },
+		"extra": func(s *job.Spec) {
+			s.Steps[0].Outputs = append(s.Steps[0].Outputs, job.FileOutput(job.OutputPlanApply, "plan"))
+		},
+		"missing": func(s *job.Spec) { s.Steps[0].Outputs = nil },
+		"secrets": func(s *job.Spec) {
+			s.Steps[0].Args = []string{"pulumi", "install", "--show-secrets=true"}
+			s.Steps[0].Outputs = nil
+		},
+		"save": func(s *job.Spec) {
+			s.Steps[0].Args = []string{"pulumi", "preview", "--save-plan=x"}
+			s.Steps[0].Outputs = nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			spec := planSpec(t)
+			spec.Unit = unit
+			st := &spec.Steps[0]
+			st.Name = "preview"
+			st.Args = []string{
+				"pulumi",
+				"preview",
+				"--non-interactive",
+				"--stack=acme/web/dev",
+				"--json",
+				"--show-sames",
+				"--show-replacement-steps",
+			}
+			st.Outputs = []job.Output{job.StandardOutput()}
+			if change != nil {
+				change(&spec)
+			}
+			_, err := executor.Phases(t.Context(), spec)
+			if (change == nil && err != nil) || (change != nil && !errors.Is(err, job.ErrInvalid)) {
+				t.Fatalf("Phases = %v", err)
+			}
+		})
 	}
 }

@@ -687,8 +687,8 @@ func checkStepNames(t *testing.T, steps []job.Step) {
 	}
 
 	want := []job.Output{
-		{Kind: job.OutputPlanApply, Path: "tfplan", Args: nil},
-		{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show", "-json", "tfplan"}},
+		job.FileOutput(job.OutputPlanApply, "tfplan"),
+		job.ProgramOutput([]string{"tofu", "show", "-json", "tfplan"}),
 	}
 	if len(steps[0].Outputs) != 0 || !reflect.DeepEqual(steps[1].Outputs, want) {
 		t.Errorf("outputs = %+v, %+v; want both parts of the plan on the plan step only", steps[0].Outputs,

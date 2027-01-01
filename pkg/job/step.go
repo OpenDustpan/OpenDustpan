@@ -54,19 +54,37 @@ const (
 	OutputPlanApply OutputKind = "plan-apply"
 )
 
-// Output is one file that a step leaves. Path is relative to the directory
-// of the code location in the checkout.
-//
-// An output has a Path or Args, and never both. With Args, the launcher runs
-// the program Args[0] with the arguments Args[1:] after the step, as the user
-// of the steps and with no credentials. The standard output of the program is
-// the content of the output. It never reaches the log of the step, because it
-// can hold secret values in plain text.
+// Output has one source. Only the server can declare a display from the step itself.
 type Output struct {
-	Kind OutputKind
-	Path string
-	Args []string
+	Kind           OutputKind
+	path           string
+	args           []string
+	standardOutput bool
 }
+
+// FileOutput names a file relative to the code directory.
+func FileOutput(kind OutputKind, path string) Output {
+	return Output{Kind: kind, path: path, args: nil, standardOutput: false}
+}
+
+// ProgramOutput runs a separate program without credentials after the step.
+func ProgramOutput(args []string) Output {
+	return Output{Kind: OutputPlanDisplay, path: "", args: slices.Clone(args), standardOutput: false}
+}
+
+// StandardOutput keeps the standard output of the preview out of the log.
+func StandardOutput() Output {
+	return Output{Kind: OutputPlanDisplay, path: "", args: nil, standardOutput: true}
+}
+
+// Path returns the file name or an empty string.
+func (o Output) Path() string { return o.path }
+
+// Args returns a copy of the output program arguments.
+func (o Output) Args() []string { return slices.Clone(o.args) }
+
+// FromStep reports whether the step itself writes the readable plan.
+func (o Output) FromStep() bool { return o.standardOutput }
 
 // Step is one command of a runner job. The runner starts Args[0] with the
 // arguments Args[1:], directly, with no shell: no expansion, no quoting, no
@@ -258,13 +276,17 @@ var (
 //   - a step that changes resources in the plan phase,
 //   - an output of an unknown kind.
 func ValidateSteps(steps []Step) error {
+	return validateSteps(steps, false)
+}
+
+func validateSteps(steps []Step, display bool) error {
 	if err := ValidateStepSet(steps); err != nil {
 		return err
 	}
 
 	for i := range steps {
 		s := &steps[i]
-		if err := s.validate(); err != nil {
+		if err := s.validate(display); err != nil {
 			return fmt.Errorf("step %d %q: %w", i, s.Name, err)
 		}
 	}
@@ -317,7 +339,7 @@ func ValidateStepSet(steps []Step) error {
 		}
 
 		for _, o := range s.Outputs {
-			for _, a := range o.Args {
+			for _, a := range o.args {
 				total += len(a)
 			}
 		}
@@ -331,7 +353,7 @@ func ValidateStepSet(steps []Step) error {
 }
 
 // validate checks one step without the rules across steps.
-func (s *Step) validate() error {
+func (s *Step) validate(display bool) error {
 	if err := s.validateFields(); err != nil {
 		return err
 	}
@@ -348,7 +370,7 @@ func (s *Step) validate() error {
 		return err
 	}
 
-	return validateOutputs(s.Outputs)
+	return validateOutputs(s.Outputs, display)
 }
 
 // validateFields checks the name, role, phase and directory of one step.
@@ -418,13 +440,16 @@ func validateEnv(env map[string]string) error {
 }
 
 // validateOutputs checks the outputs of one step.
-func validateOutputs(outputs []Output) error {
+func validateOutputs(outputs []Output, display bool) error {
 	for _, o := range outputs {
 		if o.Kind != OutputPlanDisplay && o.Kind != OutputPlanApply {
 			return fmt.Errorf("%w: unknown output kind %q", ErrInvalid, o.Kind)
 		}
 
-		if len(o.Args) != 0 {
+		if display && o.standardOutput {
+			continue
+		}
+		if len(o.args) != 0 {
 			if err := validateOutputArgs(&o); err != nil {
 				return err
 			}
@@ -432,8 +457,8 @@ func validateOutputs(outputs []Output) error {
 			continue
 		}
 
-		if !ValidOutputPath(o.Path) {
-			return fmt.Errorf("%w: output path %q must stay in the code directory", ErrInvalid, o.Path)
+		if !ValidOutputPath(o.path) {
+			return fmt.Errorf("%w: output path %q must stay in the code directory", ErrInvalid, o.path)
 		}
 	}
 
@@ -447,10 +472,10 @@ func validateOutputArgs(o *Output) error {
 	switch {
 	case o.Kind != OutputPlanDisplay:
 		return fmt.Errorf("%w: output %q cannot come from a program", ErrInvalid, o.Kind)
-	case o.Path != "":
+	case o.path != "":
 		return fmt.Errorf("%w: output %q has a path and a program", ErrInvalid, o.Kind)
 	default:
-		return validateArgs(o.Args)
+		return validateArgs(o.args)
 	}
 }
 

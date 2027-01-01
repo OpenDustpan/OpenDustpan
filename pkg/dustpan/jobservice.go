@@ -1338,7 +1338,7 @@ func applySteps(unit identity.Object) ([]job.Step, error) {
 		preview := pulumiPreviewStep(stack, pulumiPreview)
 		preview.Args = append(preview.Args, "--save-plan="+pulumiPlanFile)
 		preview.Env[pulumiExperimental] = envTrue
-		preview.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: pulumiPlanFile, Args: nil}}
+		preview.Outputs = []job.Output{job.FileOutput(job.OutputPlanApply, pulumiPlanFile)}
 
 		update := pulumiApplyStep(pulumiUp, pulumiProgram, pulumiUp, pulumiNonInteractive, stack,
 			"--plan="+pulumiPlanFile, pulumiYes, pulumiSkipPreview)
@@ -1392,8 +1392,8 @@ func tofuPlanSteps(flags ...string) []job.Step {
 	// The readable plan holds secret values in plain text. The launcher runs the
 	// program and keeps its output out of the log of the step.
 	planStep.Outputs = []job.Output{
-		{Kind: job.OutputPlanApply, Path: tofuPlanFile, Args: nil},
-		{Kind: job.OutputPlanDisplay, Path: "", Args: []string{tofuProgram, "show", "-json", tofuPlanFile}},
+		job.FileOutput(job.OutputPlanApply, tofuPlanFile),
+		job.ProgramOutput([]string{tofuProgram, "show", "-json", tofuPlanFile}),
 	}
 
 	return []job.Step{initStep, planStep}

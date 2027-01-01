@@ -92,7 +92,17 @@ func (s *service) resolveExecution(ctx context.Context, spec *Spec) error {
 		// so that a new resolver cannot start steps that no rule saw. It relies on neither the
 		// block nor the check of the runner.
 		if err := ValidateSteps(steps); err != nil {
-			return fmt.Errorf("steps of the execution settings: %w", err)
+			origin := evidence.StepsOrigin()
+			refusal := &ExecutionRefusedError{
+				Source:  origin.Source,
+				Reason:  ExecutionInvalid,
+				Version: "",
+				Detail:  "the steps of the execution settings are not valid",
+			}
+			if origin.Revision != 0 {
+				refusal.Version = strconv.Itoa(origin.Revision)
+			}
+			return fmt.Errorf("%w: %w", refusal, ErrInvalid)
 		}
 
 		spec.Steps = steps

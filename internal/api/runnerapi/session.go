@@ -964,6 +964,10 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		return none, fmt.Errorf("%w: job %s has no phase %d", runner.ErrInvalid, j.ID, sp.claim.Phase)
 	}
 
+	// Defense in depth: check the stored declaration independently of job start and the launcher.
+	if err := j.Spec.CheckDisplay(); err != nil {
+		return none, fmt.Errorf("assignment: %w", err)
+	}
 	kind := j.Phases[sp.claim.Phase].Kind
 	unit := j.Spec.Unit
 
@@ -1023,7 +1027,13 @@ func stepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current i
 		outputs := make([]protocol.Output, 0, len(s.Outputs))
 		for _, o := range s.Outputs {
 			outputs = append(outputs, protocol.Output{
-				Kind: string(o.Kind), Path: o.Path, Args: o.Args, Needed: outputNeeded(o.Kind, phases, current),
+				Kind: string(
+					o.Kind,
+				),
+				Path:           o.Path(),
+				Args:           o.Args(),
+				StandardOutput: o.FromStep(),
+				Needed:         outputNeeded(o.Kind, phases, current),
 			})
 		}
 

@@ -477,7 +477,8 @@ func outputsOf(n *yaml.Node) ([]job.Output, error) {
 	out := make([]job.Output, 0, len(n.Content))
 
 	for _, c := range n.Content {
-		var o job.Output
+		var kind job.OutputKind
+		var path string
 
 		err := eachField(c, "an output", func(key string, value *yaml.Node) error {
 			var (
@@ -488,9 +489,9 @@ func outputsOf(n *yaml.Node) ([]job.Output, error) {
 			switch key {
 			case "kind":
 				text, err = textOf(value, key)
-				o.Kind = job.OutputKind(text)
+				kind = job.OutputKind(text)
 			case "path":
-				o.Path, err = textOf(value, key)
+				path, err = textOf(value, key)
 			default:
 				err = errUnknownField
 			}
@@ -501,7 +502,7 @@ func outputsOf(n *yaml.Node) ([]job.Output, error) {
 			return nil, err
 		}
 
-		out = append(out, o)
+		out = append(out, job.FileOutput(kind, path))
 	}
 
 	return out, nil

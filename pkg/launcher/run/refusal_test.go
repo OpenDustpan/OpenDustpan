@@ -190,22 +190,25 @@ func TestHostileOutputsFailClosed(t *testing.T) {
 	}{
 		{
 			"an output whose kind holds a line feed", "plan",
-			[]protocol.Output{{Kind: "plan\napply", Path: "tfplan", Args: nil, Needed: true}},
+			[]protocol.Output{{Kind: "plan\napply", Path: "tfplan", Args: nil, StandardOutput: false, Needed: true}},
 			`this launcher release cannot upload output "planapply"`,
 		},
 		{
 			"an output whose kind holds a carriage return", "plan",
-			[]protocol.Output{{Kind: "plan\rapply", Path: "tfplan", Args: nil, Needed: false}},
+			[]protocol.Output{{Kind: "plan\rapply", Path: "tfplan", Args: nil, StandardOutput: false, Needed: false}},
 			`this launcher release cannot upload output "planapply"`,
 		},
 		{
 			"a path out of the checkout", "plan",
-			[]protocol.Output{{Kind: "plan-apply", Path: "../steps/x", Args: nil, Needed: true}},
+			[]protocol.Output{{Kind: "plan-apply", Path: "../steps/x", Args: nil, StandardOutput: false, Needed: true}},
 			`the path of output "plan-apply" is not inside the directory of the code location`,
 		},
 		{
-			"an absolute path", "plan",
-			[]protocol.Output{{Kind: "plan-apply", Path: "/etc/passwd", Args: nil, Needed: true}},
+			"an absolute path",
+			"plan",
+			[]protocol.Output{
+				{Kind: "plan-apply", Path: "/etc/passwd", Args: nil, StandardOutput: false, Needed: true},
+			},
 			`the path of output "plan-apply" is not inside the directory of the code location`,
 		},
 		{
@@ -213,33 +216,42 @@ func TestHostileOutputsFailClosed(t *testing.T) {
 			"plan",
 			[]protocol.Output{
 				{
-					Kind:   "plan-apply",
-					Path:   "a",
-					Args:   nil,
-					Needed: true,
+					Kind:           "plan-apply",
+					Path:           "a",
+					Args:           nil,
+					StandardOutput: false, Needed: true,
 				},
-				{Kind: "plan-apply", Path: "b", Args: nil, Needed: true},
+				{Kind: "plan-apply", Path: "b", Args: nil, StandardOutput: false, Needed: true},
 			},
 			`the phase declares output "plan-apply" more than once`,
 		},
 		{
-			"a plan to apply from a program", "plan",
-			[]protocol.Output{{Kind: "plan-apply", Path: "", Args: []string{"touch", "x"}, Needed: true}},
+			"a plan to apply from a program",
+			"plan",
+			[]protocol.Output{
+				{Kind: "plan-apply", Path: "", Args: []string{"touch", "x"}, StandardOutput: false, Needed: true},
+			},
 			`the program of output "plan-apply" is not valid`,
 		},
 		{
-			"a program and a path", "plan",
-			[]protocol.Output{{Kind: "plan-display", Path: "plan.json", Args: []string{"true"}, Needed: false}},
+			"a program and a path",
+			"plan",
+			[]protocol.Output{
+				{Kind: "plan-display", Path: "plan.json", Args: []string{"true"}, StandardOutput: false, Needed: false},
+			},
 			`the program of output "plan-display" is not valid`,
 		},
 		{
-			"a relative program", "plan",
-			[]protocol.Output{{Kind: "plan-display", Path: "", Args: []string{"./tofu"}, Needed: false}},
+			"a relative program",
+			"plan",
+			[]protocol.Output{
+				{Kind: "plan-display", Path: "", Args: []string{"./tofu"}, StandardOutput: false, Needed: false},
+			},
 			`the program of output "plan-display" is not valid`,
 		},
 		{
 			"an output of an apply phase", "apply",
-			[]protocol.Output{{Kind: "plan-apply", Path: "tfplan", Args: nil, Needed: false}},
+			[]protocol.Output{{Kind: "plan-apply", Path: "tfplan", Args: nil, StandardOutput: false, Needed: false}},
 			`the step declares output "plan-apply", and only a plan phase stores an output`,
 		},
 	}
@@ -256,6 +268,17 @@ func TestHostileOutputsFailClosed(t *testing.T) {
 			f := newFake(s)
 			giveCode(t, f)
 			f.assignment.Phase = tc.phase
+			if tc.name == "a program and a path" {
+				// The decoder refuses a second source before any step starts.
+				wantExit(t, config(t, f), launcher.ExitUsage)
+				if f.finish == nil || f.finish.Succeeded || f.finish.Message != protocol.ErrDisplay.Error() {
+					t.Fatal("no phase refusal")
+				}
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Fatal("the invalid output started a program")
+				}
+				return
+			}
 			wantExit(t, config(t, f), launcher.ExitOK)
 
 			checkRefusedOutputStep(t, f, marker, tc.reason)
@@ -621,5 +644,50 @@ func source() *protocol.Source {
 	return &protocol.Source{
 		Commit: "abc", ObjectFormat: "sha1", PackSHA256: "", PackSize: 0, Directory: "", Submodules: nil,
 		LargeFiles: nil,
+	}
+}
+
+func TestAssignmentRefusesStandardOutput(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*protocol.Assignment){
+		"other tool":  func(a *protocol.Assignment) { a.Tool = "opentofu" },
+		"other phase": func(a *protocol.Assignment) { a.Phase = "apply" },
+		"other role":  func(a *protocol.Assignment) { a.Steps[0].Role = "hook" },
+		"custom":      func(a *protocol.Assignment) { a.Steps[0].Args[0] = "custom" },
+		"apply part":  func(a *protocol.Assignment) { a.Steps[0].Outputs[0].Kind = "plan-apply" },
+		"needed":      func(a *protocol.Assignment) { a.Steps[0].Outputs[0].Needed = true },
+		"missing":     func(a *protocol.Assignment) { a.Steps[0].Outputs = nil },
+		"secrets": func(a *protocol.Assignment) {
+			a.Steps[0].Outputs = nil
+			a.Steps[0].Args = []string{"pulumi", "install", "--show-secrets=true"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := step(
+				"preview",
+				"pulumi",
+				"preview",
+				"--non-interactive",
+				"--stack=acme/web/dev",
+				"--json",
+				"--show-sames",
+				"--show-replacement-steps",
+			)
+			s.Role = "tool"
+			s.Outputs = []protocol.Output{
+				{Kind: "plan-display", StandardOutput: true, Args: nil, Path: "", Needed: false},
+			}
+			f := newFake(s)
+			f.assignment.Tool, f.assignment.Unit, f.assignment.Namespace = "pulumi", "pulumi:acme/web/dev", "acme"
+			if err := f.assignment.CheckDisplay(); err != nil {
+				t.Fatal(err)
+			}
+			change(&f.assignment)
+			wantExit(t, config(t, f), launcher.ExitUsage)
+			if f.finish == nil || f.finish.Succeeded || f.finish.Message != protocol.ErrDisplay.Error() {
+				t.Fatalf("finish = %+v", f.finish)
+			}
+		})
 	}
 }
