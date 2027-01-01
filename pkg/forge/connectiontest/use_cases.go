@@ -276,7 +276,7 @@ func nameInJob(t *testing.T, h Harness, unit identity.Object, connection string)
 		Connection: connection, Repository: "acme/infra", Ref: "main", Directory: "net", Revision: "",
 	}
 	j.Spec.Steps = []job.Step{step}
-	j.Spec.Pool, j.Spec.Profile = "rpl-default", "prf-default"
+	j.Spec.Pool, j.Spec.Profiles = "rpl-default", nil
 
 	e := entry(unit.Namespace(), string(identity.ActionUnitRunPlan))
 	e.At, e.Object = time.UnixMilli(testTimeMs).UTC(), unit.String()

@@ -7048,30 +7048,43 @@ ORDER BY a.id COLLATE "C"
 LIMIT sqlc.arg(page_limit)::bigint;
 
 -- name: ListProfileAttachmentsForUnit :many
--- The attachments that cover a unit, in merge order: the namespace, the
--- collection that holds the unit now, the unit, each by position.
+-- The attachments that cover a live unit, in merge order: the namespace, the
+-- collection that holds the unit now, the unit, each by position. One statement
+-- reads all, because each start of a job makes this read. A unit with no
+-- attachment gives one row with attached = false. No row means that the
+-- namespace holds no such unit.
 -- Defense in depth: the ID of a collection is unique in the database, so the
 -- join on c.id finds one row. The namespace in that join stays so that a schema
 -- without the constraint gives no name of another namespace.
-SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a."position", a.authority_id, a.created_by,
-    a.created_at_ms, a.version,
+SELECT (a.id IS NOT NULL)::boolean AS attached,
+    COALESCE(a.id, '')::text AS id,
+    COALESCE(a.profile_id, '')::text AS profile_id,
+    COALESCE(a.object_kind, '')::text AS object_kind,
+    COALESCE(a.object_id, '')::text AS object_id,
+    COALESCE(a.tag, '')::text AS tag,
+    COALESCE(a."position", 0)::bigint AS "position",
+    COALESCE(a.authority_id, '')::text AS authority_id,
+    COALESCE(a.created_by, '')::text AS created_by,
+    COALESCE(a.created_at_ms, 0)::bigint AS created_at_ms,
+    COALESCE(a.version, 0)::bigint AS version,
     COALESCE(u.tool, d.tool, '')::text AS unit_tool,
     COALESCE(u.name, d.name, '')::text AS unit_name,
     COALESCE(c.name, '')::text AS collection_name
-FROM profile_attachments AS a
-JOIN namespaces AS n ON n.id = a.namespace_id
-LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
-LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
-LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
-WHERE a.namespace_id = sqlc.arg(namespace_id)
+FROM inventory AS target
+JOIN namespaces AS n ON n.name = target.namespace
+LEFT JOIN profile_attachments AS a ON a.namespace_id = n.id
     AND (a.object_kind = 'namespace'
-        OR (a.object_kind = 'unit' AND a.object_id = sqlc.arg(unit_id))
+        OR (a.object_kind = 'unit' AND a.object_id = target.unit_id)
         OR (a.object_kind = 'collection' AND a.object_id = (
             SELECT mc.id
             FROM collection_members AS m
             JOIN collections AS mc ON mc.namespace = m.namespace AND mc.name_key = m.collection_key
-            WHERE m.unit_id = sqlc.arg(unit_id) AND m.namespace = n.name
+            WHERE m.unit_id = target.unit_id AND m.namespace = n.name
         )))
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE target.namespace = sqlc.arg(namespace) AND target.unit_id = sqlc.arg(unit_id)
 ORDER BY CASE a.object_kind WHEN 'namespace' THEN 1 WHEN 'collection' THEN 2 ELSE 3 END, a."position";
 
 -- name: ListProfileAttachmentsOfProfile :many
@@ -7592,6 +7605,27 @@ SELECT COUNT(*) FROM jobs AS j
 JOIN namespaces AS n ON n.id = j.namespace_id
 WHERE n.name = sqlc.arg(namespace)
   AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked');
+
+-- name: ListOpenJobsWithText :many
+-- The jobs of a namespace that are not terminal and whose body holds the text,
+-- oldest first, with the size of each body. The caller decodes each body: the
+-- text can stand in any field. JSON can also write a letter, a digit or a hyphen
+-- as an escape, and a body with such an escape is in the answer too. One read
+-- finds all of them, so the search reads each body one time.
+-- The list of the open jobs comes first, so that the search never reads the
+-- body of a job that ended.
+WITH open_jobs AS MATERIALIZED (
+    SELECT o.id
+    FROM jobs AS o
+    WHERE o.namespace_id = sqlc.arg(namespace_id)
+      AND o.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+)
+SELECT j.id, octet_length(j.body)::bigint AS body_bytes
+FROM open_jobs
+JOIN jobs AS j ON j.id = open_jobs.id
+WHERE strpos(j.body, sqlc.arg(text)::text) > 0
+    OR j.body ~ '\\u00(2[dD]|3[0-9]|[67][0-9a-fA-F])'
+ORDER BY j.seq;
 
 -- name: GetJobHolderOfUnit :one
 -- A job other than the given one that holds the unit for a change.
@@ -9592,7 +9626,8 @@ ON CONFLICT (scope_id) DO UPDATE SET revision = excluded.revision, static_digest
 -- name: GetUnitSettings :one
 -- The namespace is part of the key: a row of the same unit ID in another
 -- namespace reads as no row.
-SELECT s.unit_id, n.name AS namespace, s.version, s.body, s.updated_at_ms
+SELECT s.unit_id, n.name AS namespace, s.version, s.body, s.updated_at_ms, s.approved_connection,
+    s.approved_repository
 FROM unit_settings AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.unit_id = sqlc.arg(unit_id);
@@ -9600,10 +9635,10 @@ WHERE n.name = sqlc.arg(namespace) AND s.unit_id = sqlc.arg(unit_id);
 -- name: InsertUnitSettings :execrows
 -- The caller checks the fence in the same transaction. A row that exists for
 -- the unit is not written: the count is 0.
-INSERT INTO unit_settings (unit_id, namespace_id, version, body, updated_at_ms)
+INSERT INTO unit_settings (unit_id, namespace_id, version, body, updated_at_ms, approved_connection, approved_repository)
 VALUES (
     sqlc.arg(unit_id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), 1,
-    sqlc.arg(body), sqlc.arg(updated_at_ms)
+    sqlc.arg(body), sqlc.arg(updated_at_ms), sqlc.arg(approved_connection), sqlc.arg(approved_repository)
 )
 ON CONFLICT (unit_id) DO NOTHING;
 
@@ -9611,7 +9646,8 @@ ON CONFLICT (unit_id) DO NOTHING;
 -- Replaces the row that the caller read: the version must be the one that the
 -- caller read, and the namespace must match. It sets the version one above.
 UPDATE unit_settings
-SET body = sqlc.arg(body), version = sqlc.arg(expected)::bigint + 1, updated_at_ms = sqlc.arg(updated_at_ms)
+SET body = sqlc.arg(body), version = sqlc.arg(expected)::bigint + 1, updated_at_ms = sqlc.arg(updated_at_ms),
+    approved_connection = sqlc.arg(approved_connection), approved_repository = sqlc.arg(approved_repository)
 WHERE unit_id = sqlc.arg(unit_id) AND version = sqlc.arg(expected)::bigint
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 

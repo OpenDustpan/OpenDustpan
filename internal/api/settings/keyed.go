@@ -34,8 +34,8 @@ const endTimeout = 5 * time.Second
 // settingsAnswer is the answer of a write of the settings of a unit: the record
 // with its effective values. The route sends it and the store keeps it, so a
 // replay and the first answer are the same bytes.
-func settingsAnswer(view *unitsettingssvc.View) (idempotency.Answer, error) {
-	return jsonAnswer(settingsOf(view), view.Settings.Version)
+func settingsAnswer(view *unitsettingssvc.View, notice string) (idempotency.Answer, error) {
+	return jsonAnswer(settingsOf(view, notice), view.Settings.Version)
 }
 
 // defaultsAnswer is the answer of a write of the unit defaults of a namespace.
@@ -145,6 +145,12 @@ func (h *Handler) preflight(
 
 	if authErr := h.authorizeExtra(r, p, t, unitsettingssvc.NeedsKeyed(&in)); authErr != nil {
 		return unitsettingssvc.View{}, authErr
+	}
+
+	// A replay changes no location, so a location that is the one of the unit now
+	// passes here. Another one needs the actions on the profiles again.
+	if err := h.approve(r, p, &cur, &in); err != nil {
+		return unitsettingssvc.View{}, err
 	}
 
 	return cur, nil
@@ -290,10 +296,10 @@ func (h *Handler) abandon(ctx context.Context, ref idempotency.Ref, token string
 
 // itemAnswer is the answer that the record of one item keeps: the result of the
 // item with the version that the write made.
-func itemAnswer(id string, version int64) (idempotency.Answer, error) {
+func itemAnswer(id string, version int64, notice string) (idempotency.Answer, error) {
 	var buf bytes.Buffer
 
-	result := bulkResult{ID: id, Status: statusOK, Version: version, Error: nil}
+	result := bulkResult{ID: id, Status: statusOK, Version: version, Error: nil, ApprovalNotice: notice}
 	if err := json.NewEncoder(&buf).Encode(result); err != nil {
 		return idempotency.Answer{}, fmt.Errorf("encode item answer: %w", err)
 	}
@@ -393,7 +399,7 @@ func (h *Handler) writeItem(
 				return idempotency.Answer{}, errWritten
 			}
 
-			return itemAnswer(run.item.ID, out.Settings.Version)
+			return itemAnswer(run.item.ID, out.Settings.Version, t.notice)
 		})
 
 	keyed := r.WithContext(idempotency.WithCompletion(r.Context(), completion))
@@ -418,7 +424,9 @@ func (h *Handler) writeItem(
 		h.endItem(r.Context(), pending.ref, pending.token)
 	}
 
-	return bulkResult{ID: run.item.ID, Status: statusOK, Version: view.Settings.Version, Error: nil}
+	return bulkResult{
+		ID: run.item.ID, Status: statusOK, Version: view.Settings.Version, Error: nil, ApprovalNotice: t.notice,
+	}
 }
 
 // endItem frees the key of an item that ended with no stored answer.

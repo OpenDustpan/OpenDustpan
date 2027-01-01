@@ -577,6 +577,36 @@ records `unit:write` with outcome `denied` in the audit log.
   applies of other jobs. The server answers 403, stores no claim and writes a
   denied audit entry. The rule does not apply to the local wrapper, which acts
   for a person and names no job.
+<!-- code-rule: job.ErrSecretsWithheld -->
+- A job of a workspace with an attached profile starts only from a protected
+  branch of the connection and the repository in the settings of the workspace.
+  The defaults of the namespace count too. A start that names a commit, another
+  branch, another connection or another repository starts no job, also when the
+  caller holds each action. The reason: a person who may start a job could run
+  their own code with the secrets of the workspace. The server compares the ID
+  of the connection and the exact path of the repository. It answers 409 with
+  the code `job.secrets-withheld`, and the message names what differs. The
+  start also needs an approved code location that is this connection and this
+  repository, as the next rule says. The audit
+  entry has the outcome `denied` and the reason `the code is not a protected
+  branch of the repository of the unit, and a profile covers the unit`, with
+  the route suffix.
+- A change of the code location of a workspace that a profile covers needs
+  `profile:attach` and `profile:open` on each profile that covers it, and
+  `profile:open` on each profile that these import. The profile can cover the
+  workspace through its collection or its namespace. `unit:manage` is not
+  enough. The code location is the effective Git host connection and the
+  repository. The first location of a workspace needs the same actions. Only
+  for a profile that is attached to the collection of the workspace,
+  `collection:create-unit` on the collection is also enough: this action
+  already lets a person make a workspace in the collection with any location.
+  The reason: a person who may change the settings could point the workspace at
+  their own repository, and its jobs would get the profile. The server stores
+  the approved location with the settings. A new default connection of the
+  namespace changes the location with no approval, so the jobs do not start
+  until a person with these actions saves the settings and names the connection
+  in them. A save that does not name it approves nothing. The server
+  answers 403 with the code `access.denied`, and writes a denied audit entry.
 <!-- code-rule: workspace.ErrClaimRequired -->
 - A write of an apply phase needs an accepted claim of the job on the
   workspace. The writes are: start a step, add a log chunk, end a step and

@@ -45,13 +45,9 @@ func TestDamagedProviderCounts(t *testing.T) {
 		Now:       time.Now,
 		Guard:     nil,
 		Static:    nil,
-		Logger: slog.New(
-			slog.DiscardHandler,
-		),
-		PublicURL:     "",
-		CASAllowed:    nil,
-		HeaderAllowed: nil,
-		Egress:        egress.Rules{Allow: nil, LoopbackForTests: false},
+		Logger:    slog.New(slog.DiscardHandler),
+		PublicURL: "", CASAllowed: nil, HeaderAllowed: nil,
+		Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)

@@ -73,9 +73,10 @@ type specBody struct {
 	LocationSource string       `json:"locationSource,omitempty"`
 	Steps          []stepBody   `json:"steps"`
 	Pool           string       `json:"pool"`
-	Profile        string       `json:"profile"`
-	Edits          []editBody   `json:"edits"`
-	Delivery       string       `json:"delivery"`
+	// Profiles is absent from a body of a job with no attached profile.
+	Profiles []profilePinBody `json:"profiles,omitempty"`
+	Edits    []editBody       `json:"edits"`
+	Delivery string           `json:"delivery"`
 	// Defaulted is absent from a body that an older server wrote and from a
 	// job whose request gave every value, and both decode to no list.
 	Defaulted    []string `json:"defaulted,omitempty"`
@@ -432,10 +433,20 @@ func decodeUnit(b unitBody) (identity.Object, error) {
 
 func encodeSpec(s *job.Spec) specBody {
 	out := specBody{
-		Unit: encodeUnit(s.Unit), Operation: string(s.Operation), Purpose: string(s.Purpose),
-		Executor: string(s.Executor),
-		Location: locationBody(s.Location), LocationSource: string(s.LocationSource), Steps: nil, Pool: s.Pool,
-		Profile: s.Profile, Edits: nil, Delivery: string(s.Delivery), Defaulted: slices.Clone(s.Defaulted),
+		Unit:           encodeUnit(s.Unit),
+		Operation:      string(s.Operation),
+		Purpose:        string(s.Purpose),
+		Executor:       string(s.Executor),
+		Location:       locationBody(s.Location),
+		LocationSource: string(s.LocationSource),
+		Steps:          nil,
+		Pool:           s.Pool,
+		Profiles: encodePins(
+			s.Profiles,
+		),
+		Edits:          nil,
+		Delivery:       string(s.Delivery),
+		Defaulted:      slices.Clone(s.Defaulted),
 		RefProtected:   s.RefProtected,
 		RevisionSource: string(s.RevisionSource()),
 		RequiredLabels: s.RequiredLabels(),
@@ -529,7 +540,7 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		Unit: unit, Operation: job.Operation(b.Operation), Purpose: job.Purpose(b.Purpose),
 		Executor: job.ExecutorKind(b.Executor),
 		Location: job.Location(b.Location), LocationSource: job.LocationSource(b.LocationSource), Steps: nil,
-		Pool: b.Pool, Profile: b.Profile, Edits: nil, Delivery: job.Delivery(b.Delivery),
+		Pool: b.Pool, Profiles: nil, Edits: nil, Delivery: job.Delivery(b.Delivery),
 		Defaulted:    slices.Clone(b.Defaulted),
 		RefProtected: b.RefProtected,
 	}
@@ -543,6 +554,10 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 	out, err = out.WithRequiredLabels(b.RequiredLabels)
 	if err != nil {
 		return job.Spec{}, fmt.Errorf("%w: required labels", errBodyValue)
+	}
+
+	if out.Profiles, err = decodePins(unit, b.Profiles); err != nil {
+		return job.Spec{}, err
 	}
 
 	// Defense in depth: the service sets the source of the commit. This check
@@ -1115,6 +1130,13 @@ func encodePhases(j *job.Job) ([]phaseBody, error) {
 
 // encodeBody returns the JSON body of j.
 func encodeBody(j *job.Job) (string, error) {
+	// Defense in depth: the start checks the pins too, and decodePins checks
+	// them again. This check stays so that no writer stores a job that no read
+	// accepts.
+	if err := job.CheckProfilePins(j.Spec.Unit, j.Spec.Profiles); err != nil {
+		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
+	}
+
 	b := jobBody{
 		Spec:        encodeSpec(&j.Spec),
 		Reason:      j.Reason,

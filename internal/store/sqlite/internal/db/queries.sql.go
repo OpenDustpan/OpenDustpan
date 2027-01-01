@@ -15983,7 +15983,8 @@ func (q *Queries) GetUnitOutputSeq(ctx context.Context, arg GetUnitOutputSeqPara
 }
 
 const getUnitSettings = `-- name: GetUnitSettings :one
-SELECT s.unit_id, n.name AS namespace, s.version, s.body, s.updated_at_ms
+SELECT s.unit_id, n.name AS namespace, s.version, s.body, s.updated_at_ms, s.approved_connection,
+    s.approved_repository
 FROM unit_settings AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = ?1 AND s.unit_id = ?2
@@ -15995,11 +15996,13 @@ type GetUnitSettingsParams struct {
 }
 
 type GetUnitSettingsRow struct {
-	UnitID      string
-	Namespace   string
-	Version     int64
-	Body        string
-	UpdatedAtMs int64
+	UnitID             string
+	Namespace          string
+	Version            int64
+	Body               string
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
 }
 
 // The namespace is part of the key: a row of the same unit ID in another
@@ -16013,6 +16016,8 @@ func (q *Queries) GetUnitSettings(ctx context.Context, arg GetUnitSettingsParams
 		&i.Version,
 		&i.Body,
 		&i.UpdatedAtMs,
+		&i.ApprovedConnection,
+		&i.ApprovedRepository,
 	)
 	return i, err
 }
@@ -20850,19 +20855,21 @@ func (q *Queries) InsertUnitDefaults(ctx context.Context, arg InsertUnitDefaults
 }
 
 const insertUnitSettings = `-- name: InsertUnitSettings :execrows
-INSERT INTO unit_settings (unit_id, namespace_id, version, body, updated_at_ms)
+INSERT INTO unit_settings (unit_id, namespace_id, version, body, updated_at_ms, approved_connection, approved_repository)
 VALUES (
     ?1, (SELECT n.id FROM namespaces AS n WHERE n.name = ?2), 1,
-    ?3, ?4
+    ?3, ?4, ?5, ?6
 )
 ON CONFLICT (unit_id) DO NOTHING
 `
 
 type InsertUnitSettingsParams struct {
-	UnitID      string
-	Namespace   string
-	Body        string
-	UpdatedAtMs int64
+	UnitID             string
+	Namespace          string
+	Body               string
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
 }
 
 // The caller checks the fence in the same transaction. A row that exists for
@@ -20873,6 +20880,8 @@ func (q *Queries) InsertUnitSettings(ctx context.Context, arg InsertUnitSettings
 		arg.Namespace,
 		arg.Body,
 		arg.UpdatedAtMs,
+		arg.ApprovedConnection,
+		arg.ApprovedRepository,
 	)
 	if err != nil {
 		return 0, err
@@ -27909,6 +27918,54 @@ func (q *Queries) ListOpenJobs(ctx context.Context, arg ListOpenJobsParams) ([]L
 	return items, nil
 }
 
+const listOpenJobsWithText = `-- name: ListOpenJobsWithText :many
+SELECT j.id, CAST(length(CAST(j.body AS BLOB)) AS INTEGER) AS body_bytes
+FROM jobs AS j
+WHERE j.namespace_id = ?1
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+  AND (instr(j.body, CAST(?2 AS TEXT)) > 0
+    OR j.body GLOB '*\u002[dD]*' OR j.body GLOB '*\u003[0-9]*' OR j.body GLOB '*\u00[67][0-9a-fA-F]*')
+ORDER BY j.seq
+`
+
+type ListOpenJobsWithTextParams struct {
+	NamespaceID string
+	Text        string
+}
+
+type ListOpenJobsWithTextRow struct {
+	ID        string
+	BodyBytes int64
+}
+
+// The jobs of a namespace that are not terminal and whose body holds the text,
+// oldest first, with the size of each body. The caller decodes each body: the
+// text can stand in any field. JSON can also write a letter, a digit or a hyphen
+// as an escape, and a body with such an escape is in the answer too. One read
+// finds all of them, so the search reads each body one time.
+func (q *Queries) ListOpenJobsWithText(ctx context.Context, arg ListOpenJobsWithTextParams) ([]ListOpenJobsWithTextRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenJobsWithText, arg.NamespaceID, arg.Text)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenJobsWithTextRow
+	for rows.Next() {
+		var i ListOpenJobsWithTextRow
+		if err := rows.Scan(&i.ID, &i.BodyBytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenUnitHolds = `-- name: ListOpenUnitHolds :many
 SELECT i.unit_id, i.namespace, i.tool, i.name, h.opened_at_ms, h.open_code
 FROM change_holds AS h
@@ -28737,34 +28794,45 @@ func (q *Queries) ListProfileAttachments(ctx context.Context, arg ListProfileAtt
 }
 
 const listProfileAttachmentsForUnit = `-- name: ListProfileAttachmentsForUnit :many
-SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a.position, a.authority_id, a.created_by,
-    a.created_at_ms, a.version,
+SELECT CAST((a.id IS NOT NULL) AS INTEGER) AS attached,
+    CAST(COALESCE(a.id, '') AS TEXT) AS id,
+    CAST(COALESCE(a.profile_id, '') AS TEXT) AS profile_id,
+    CAST(COALESCE(a.object_kind, '') AS TEXT) AS object_kind,
+    CAST(COALESCE(a.object_id, '') AS TEXT) AS object_id,
+    CAST(COALESCE(a.tag, '') AS TEXT) AS tag,
+    CAST(COALESCE(a.position, 0) AS INTEGER) AS position,
+    CAST(COALESCE(a.authority_id, '') AS TEXT) AS authority_id,
+    CAST(COALESCE(a.created_by, '') AS TEXT) AS created_by,
+    CAST(COALESCE(a.created_at_ms, 0) AS INTEGER) AS created_at_ms,
+    CAST(COALESCE(a.version, 0) AS INTEGER) AS version,
     CAST(COALESCE(u.tool, d.tool, '') AS TEXT) AS unit_tool,
     CAST(COALESCE(u.name, d.name, '') AS TEXT) AS unit_name,
     CAST(COALESCE(c.name, '') AS TEXT) AS collection_name
-FROM profile_attachments AS a
-JOIN namespaces AS n ON n.id = a.namespace_id
-LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
-LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
-LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
-WHERE a.namespace_id = ?1
+FROM inventory AS target
+JOIN namespaces AS n ON n.name = target.namespace
+LEFT JOIN profile_attachments AS a ON a.namespace_id = n.id
     AND (a.object_kind = 'namespace'
-        OR (a.object_kind = 'unit' AND a.object_id = ?2)
+        OR (a.object_kind = 'unit' AND a.object_id = target.unit_id)
         OR (a.object_kind = 'collection' AND a.object_id = (
             SELECT mc.id
             FROM collection_members AS m
             JOIN collections AS mc ON mc.namespace = m.namespace AND mc.name_key = m.collection_key
-            WHERE m.unit_id = ?2 AND m.namespace = n.name
+            WHERE m.unit_id = target.unit_id AND m.namespace = n.name
         )))
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE target.namespace = ?1 AND target.unit_id = ?2
 ORDER BY CASE a.object_kind WHEN 'namespace' THEN 1 WHEN 'collection' THEN 2 ELSE 3 END, a.position
 `
 
 type ListProfileAttachmentsForUnitParams struct {
-	NamespaceID string
-	UnitID      string
+	Namespace string
+	UnitID    string
 }
 
 type ListProfileAttachmentsForUnitRow struct {
+	Attached       int64
 	ID             string
 	ProfileID      string
 	ObjectKind     string
@@ -28780,13 +28848,16 @@ type ListProfileAttachmentsForUnitRow struct {
 	CollectionName string
 }
 
-// The attachments that cover a unit, in merge order: the namespace, the
-// collection that holds the unit now, the unit, each by position.
+// The attachments that cover a live unit, in merge order: the namespace, the
+// collection that holds the unit now, the unit, each by position. One statement
+// reads all, because each start of a job makes this read. A unit with no
+// attachment gives one row with attached = false. No row means that the
+// namespace holds no such unit.
 // Defense in depth: the ID of a collection is unique in the database, so the
 // join on c.id finds one row. The namespace in that join stays so that a schema
 // without the constraint gives no name of another namespace.
 func (q *Queries) ListProfileAttachmentsForUnit(ctx context.Context, arg ListProfileAttachmentsForUnitParams) ([]ListProfileAttachmentsForUnitRow, error) {
-	rows, err := q.db.QueryContext(ctx, listProfileAttachmentsForUnit, arg.NamespaceID, arg.UnitID)
+	rows, err := q.db.QueryContext(ctx, listProfileAttachmentsForUnit, arg.Namespace, arg.UnitID)
 	if err != nil {
 		return nil, err
 	}
@@ -28795,6 +28866,7 @@ func (q *Queries) ListProfileAttachmentsForUnit(ctx context.Context, arg ListPro
 	for rows.Next() {
 		var i ListProfileAttachmentsForUnitRow
 		if err := rows.Scan(
+			&i.Attached,
 			&i.ID,
 			&i.ProfileID,
 			&i.ObjectKind,
@@ -40487,17 +40559,20 @@ func (q *Queries) UpdateUnitDefaults(ctx context.Context, arg UpdateUnitDefaults
 
 const updateUnitSettings = `-- name: UpdateUnitSettings :execrows
 UPDATE unit_settings
-SET body = ?1, version = CAST(?2 AS INTEGER) + 1, updated_at_ms = ?3
-WHERE unit_id = ?4 AND version = CAST(?2 AS INTEGER)
-  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?5)
+SET body = ?1, version = CAST(?2 AS INTEGER) + 1, updated_at_ms = ?3,
+    approved_connection = ?4, approved_repository = ?5
+WHERE unit_id = ?6 AND version = CAST(?2 AS INTEGER)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?7)
 `
 
 type UpdateUnitSettingsParams struct {
-	Body        string
-	Expected    int64
-	UpdatedAtMs int64
-	UnitID      string
-	Namespace   string
+	Body               string
+	Expected           int64
+	UpdatedAtMs        int64
+	ApprovedConnection string
+	ApprovedRepository string
+	UnitID             string
+	Namespace          string
 }
 
 // Replaces the row that the caller read: the version must be the one that the
@@ -40507,6 +40582,8 @@ func (q *Queries) UpdateUnitSettings(ctx context.Context, arg UpdateUnitSettings
 		arg.Body,
 		arg.Expected,
 		arg.UpdatedAtMs,
+		arg.ApprovedConnection,
+		arg.ApprovedRepository,
 		arg.UnitID,
 		arg.Namespace,
 	)

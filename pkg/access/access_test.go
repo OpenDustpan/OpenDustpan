@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/noprofiles"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/access/accesstest"
@@ -1026,7 +1027,7 @@ func redactJobOn(unit identity.Object) job.Job {
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: "", Executor: job.ExecutorRunner,
 			Location: job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
-			Steps:    nil, Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil, LocationSource: "",
+			Steps:    nil, Pool: "", Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil, LocationSource: "",
 			RefProtected: false,
 		},
 		State: job.StateRunning,
@@ -1101,6 +1102,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 		Groups:     nil,
 		Principals: nil,
 		Owners:     nil, GroupNames: nil,
+		Profiles:   noprofiles.Port{},
 		MaxPlanAge: 0,
 		Artifacts:  arts,
 		FreshGuard: freshstep.Guard{}, DispatchQueued: nil,

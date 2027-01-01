@@ -30,15 +30,27 @@ type openFixture struct {
 // openNow is the fixed clock of the services of the open tests.
 func openNow() time.Time { return time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC) }
 
-func newOpenFixture(t *testing.T) openFixture {
+// newEvaluator returns the real expression engine.
+func newEvaluator(t *testing.T) *expr.Evaluator {
 	t.Helper()
 
-	return newOpenFixtureWithLimit(t, time.Minute)
+	eval, err := expr.NewWithTimeout(expr.NewLimiter(), time.Minute)
+	if err != nil {
+		t.Fatalf("expr evaluator: %v", err)
+	}
+
+	return eval
+}
+
+func newOpenFixture(t *testing.T, opts ...profile.Option) openFixture {
+	t.Helper()
+
+	return newOpenFixtureWithLimit(t, time.Minute, opts...)
 }
 
 // newOpenFixtureWithLimit returns the fixture with the time limit d for each
 // expression.
-func newOpenFixtureWithLimit(t *testing.T, d time.Duration) openFixture {
+func newOpenFixtureWithLimit(t *testing.T, d time.Duration, opts ...profile.Option) openFixture {
 	t.Helper()
 
 	m := newMem()
@@ -72,7 +84,7 @@ func newOpenFixtureWithLimit(t *testing.T, d time.Duration) openFixture {
 		Now:       openNow,
 		Retention: 0,
 		Logger:    nil,
-	})
+	}, opts...)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

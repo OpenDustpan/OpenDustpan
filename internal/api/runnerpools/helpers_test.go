@@ -98,10 +98,9 @@ func (c *opsClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Assig
 	j.ID = job.ID(op.Key)
 
 	return job.Assignment{
-		Claim:   job.PhaseClaim{Job: j.ID, Phase: 0, Claim: op.Claim, Fence: fence},
-		Job:     j,
-		Plan:    nil,
-		Profile: "",
+		Claim: job.PhaseClaim{Job: j.ID, Phase: 0, Claim: op.Claim, Fence: fence},
+		Job:   j,
+		Plan:  nil,
 	}, nil
 }
 
@@ -383,7 +382,7 @@ func protocolConfigFor(
 
 		Sweeps: nil, Recorder: nil, Jobs: nil, OnAuditFailure: nil, DenialLimiter: nil,
 		OnHandoffRefusalSuppressed: nil, Sessions: nil, Plans: nil, Artifacts: nil,
-		JobTokens: nil, Starters: nil, Proxies: nil, Claims: nil, JobBlocker: nil, Forges: nil,
+		JobTokens: nil, Starters: nil, Proxies: nil, Claims: nil, JobBlocker: nil, Forges: nil, Profiles: nil,
 		Unstored: nil,
 	}
 }

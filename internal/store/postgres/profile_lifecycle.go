@@ -9,9 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -74,7 +76,7 @@ func (p *Profiles) Delete(ctx context.Context, d profile.Deletion, fence namespa
 
 // checkProfileDeletable refuses the delete of the live profile row: its deletion
 // protection is on, the newest revision of a live profile reads it, or it has an
-// attachment.
+// attachment, or a job that is not terminal reads it.
 //
 // Defense in depth: the service checks both before it asks the store. These
 // checks stay in the transaction of the delete, so a save that adds a read at
@@ -96,13 +98,18 @@ func checkProfileDeletable(
 		return err
 	}
 
-	if len(refs) == 0 && count == 0 {
+	jobs, err := jobsOfProfile(ctx, q, nsID, profile.ID(row.ID))
+	if err != nil {
+		return err
+	}
+
+	if len(refs) == 0 && count == 0 && !jobs.Any() {
 		return nil
 	}
 
 	inUse := &profile.InUseError{
 		Profile: profile.Name(row.Name), Referrers: make([]profile.Referrer, 0, len(refs)), Attached: attached,
-		AttachedCount: count,
+		AttachedCount: count, Jobs: jobs.Jobs, JobsCount: jobs.Count, JobsUnchecked: jobs.Unchecked,
 	}
 	for _, r := range refs {
 		inUse.Referrers = append(inUse.Referrers,
@@ -110,6 +117,39 @@ func checkProfileDeletable(
 	}
 
 	return inUse
+}
+
+// jobsOfProfile returns the jobs of the namespace that are not terminal and that
+// read the profile id. It runs in the transaction of the delete, which holds the
+// fence of the namespace, so no job can start between this read and the delete.
+func jobsOfProfile(
+	ctx context.Context, q *db.Queries, nsID string, id profile.ID,
+) (jobstore.ProfileReaders, error) {
+	var none jobstore.ProfileReaders
+
+	rows, err := q.ListOpenJobsWithText(ctx, db.ListOpenJobsWithTextParams{NamespaceID: nsID, Text: string(id)})
+	if err != nil {
+		return none, fmt.Errorf("select jobs of the profile: %w", err)
+	}
+
+	found := make([]jobstore.OpenJob, 0, len(rows))
+	for _, r := range rows {
+		found = append(found, jobstore.OpenJob{ID: job.ID(r.ID), Bytes: r.BodyBytes})
+	}
+
+	readers, err := jobstore.ProfileUsers(id, found, func(jobID job.ID) (jobstore.Row, error) {
+		row, getErr := q.GetJob(ctx, string(jobID))
+		if getErr != nil {
+			return jobstore.Row{}, fmt.Errorf("select job %s: %w", jobID, getErr)
+		}
+
+		return jobRow(row), nil
+	})
+	if err != nil {
+		return none, fmt.Errorf("read the jobs of the profile: %w", err)
+	}
+
+	return readers, nil
 }
 
 // deletedProfileRow reads the deleted profile id of the namespace with the

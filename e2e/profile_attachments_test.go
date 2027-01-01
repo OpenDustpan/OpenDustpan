@@ -92,12 +92,20 @@ func profileAttachments(t *testing.T, env *e2e.Env, tool, id, etag string) {
 func attachOwner(t *testing.T, env *e2e.Env, name string) e2eServiceOwner {
 	t.Helper()
 
+	return serviceWithRole(t, env, "attach-"+name, "admin")
+}
+
+// serviceWithRole makes a service account with the subject and one role on the
+// namespace.
+func serviceWithRole(t *testing.T, env *e2e.Env, subject, role string) e2eServiceOwner {
+	t.Helper()
+
 	var o e2eServiceOwner
 
 	ctx := t.Context()
 
 	principalCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/principals", `{"subject":"attach-` + name + `","kind":"service"}`,
+		http.MethodPost, "/api/server/principals", `{"subject":"` + subject + `","kind":"service"}`,
 		http.StatusCreated,
 	}, &o.principal)
 	principalCall(ctx, t, env, principalStep{
@@ -106,7 +114,7 @@ func attachOwner(t *testing.T, env *e2e.Env, name string) e2eServiceOwner {
 	}, &o.token)
 	principalCall(ctx, t, env, principalStep{
 		http.MethodPost, "/api/server/namespaces/" + e2e.Namespace + "/grants",
-		`{"subject":"principal:` + o.principal.ID + `","role":"admin"}`, http.StatusCreated,
+		`{"subject":"principal:` + o.principal.ID + `","role":"` + role + `"}`, http.StatusCreated,
 	}, nil)
 
 	return o

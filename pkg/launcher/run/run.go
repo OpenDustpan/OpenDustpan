@@ -86,6 +86,9 @@ type Config struct {
 	// Capabilities reads the capability sets of the launcher. Run refuses a nil
 	// function: the capability rule must run, with and without a step user.
 	Capabilities func() (runner.CapabilitySets, error)
+	// MarkPlan marks the secrets of the profiles in the readable plan. With nil, a
+	// phase that got a secret of a profile stores no readable plan and fails.
+	MarkPlan PlanMarker
 	// sweepSys holds the system calls of the sweep. A test replaces it. Nil
 	// takes the system calls of the platform.
 	sweepSys procSys
@@ -164,6 +167,8 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		mask:    mask,
 		sess:    nil,
 		profile: "", variables: nil,
+		profileMasks:    nil,
+		masksLost:       false,
 		claim:           "",
 		store:           cfg.StepState,
 		audit:           &maskAudit{next: cfg.Audit, mask: mask},
@@ -375,6 +380,13 @@ type phaseRun struct {
 	profile string
 	// variables are the run variables of the job, or nil when it has none.
 	variables *launcher.RunVariables
+	// profileMasks are the secrets of the profiles that a tool step of this phase
+	// got. The tool can leave them in a file, so the log of each later step hides
+	// them too.
+	profileMasks [][]byte
+	// masksLost reports a tool step with profiles that ran before a restart of the
+	// launcher. The launcher does not store its secrets.
+	masksLost bool
 	// claim is the key of the claim that the session runs.
 	claim string
 	// store keeps the durable local state of the steps.

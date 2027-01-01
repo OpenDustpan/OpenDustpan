@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -377,6 +378,44 @@ func TestOpenSession(t *testing.T) {
 	}
 }
 
+// TestOpenSessionNamesTheProfile proves that the assignment of a job with pins
+// names a profile, so that a launcher that cannot deliver it refuses each tool
+// step.
+func TestOpenSessionNamesTheProfile(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			pin, err := job.NewProfilePin(job.ProfilePinParams{
+				Attachment: "pat-1", Authority: "prn-base", Object: identity.NamespaceObject("acme"),
+				Root: job.ProfileRevision{ID: "prf-1", Name: "shared/base", Revision: 1}, Reads: nil,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			s := newSessionEnv(t, b)
+			s.jobs.pins = []job.ProfilePin{pin}
+
+			status, body := s.sendExchange(s.newExchange(s.runner.handoff(s.work.Operation)))
+			if status != http.StatusOK {
+				t.Fatalf("exchange = %d %s, want 200", status, body)
+			}
+
+			var resp protocol.SessionResponse
+
+			decode(t, body, &resp)
+
+			if got := resp.Assignment.Profiles; resp.Assignment.Profile != "" || len(got) != 1 ||
+				got[0].Name != "shared/base" {
+				t.Errorf("profile = %q, profiles = %+v, want the first pin only", resp.Assignment.Profile, got)
+			}
+		})
+	}
+}
+
 // run sends the exchange of the case and checks the answer.
 func (tc exchangeCase) run(t *testing.T, s *sessionEnv) {
 	t.Helper()
@@ -428,8 +467,8 @@ func checkAssignment(t *testing.T, a *protocol.Assignment) {
 
 	if a.Namespace != "acme" || a.Tool != "opentofu" || a.Job != phaseKey || a.Phase != string(job.PhasePlan) ||
 		a.ServerURL != serverURL || a.GitCredentials != string(runner.GitCredentialsNone) ||
-		a.Profile != "prf-default" {
-		t.Fatalf("assignment = %+v, want the plan phase of the unit with git credentials none and the profile", a)
+		a.Profile != "" {
+		t.Fatalf("assignment = %+v, want the plan phase of the unit with git credentials none and no profile", a)
 	}
 
 	if a.TimeLimit.Std() != planTimeLimit {
@@ -448,8 +487,8 @@ func checkPlanSteps(t *testing.T, a *protocol.Assignment) {
 	t.Helper()
 
 	names := make([]string, 0, len(a.Steps))
-	for _, st := range a.Steps {
-		names = append(names, st.Name)
+	for i := range a.Steps {
+		names = append(names, a.Steps[i].Name)
 	}
 
 	if !slices.Equal(names, []string{"init", "plan"}) {

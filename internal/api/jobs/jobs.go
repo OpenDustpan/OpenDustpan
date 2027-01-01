@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
+	"opendustpan.org/opendustpan/internal/api/startrefusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -397,7 +398,7 @@ func keepDenied(err error) (problem.Problem, bool) {
 			http.StatusForbidden, errcode.JobNoRequirement), true
 	}
 
-	return problem.Pass()
+	return startrefusal.KeepDenied(err)
 }
 
 // classify returns the answer to an error of the jobs API, and false for an
@@ -430,6 +431,10 @@ func classifyLookup(err error) (problem.Problem, bool) {
 	case errors.Is(err, errInvalidQuery):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidQuery, err.Error()), true
 	default:
+		if answer, ok := startrefusal.Classify(err); ok {
+			return answer, true
+		}
+
 		return classifyUnstoredOne(err)
 	}
 }

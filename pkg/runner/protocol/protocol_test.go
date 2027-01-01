@@ -185,6 +185,7 @@ func roundTripProfile(t *testing.T, profile string) (bool, string) {
 		GitCredentials: "",
 		GitHelper:      "",
 		Profile:        profile,
+		Profiles:       nil,
 	}
 
 	b, err := json.Marshal(in)

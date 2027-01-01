@@ -231,6 +231,7 @@ func exchangeAssignment(server string) protocol.SessionResponse {
 			AllowFailure:     false,
 			ChangesResources: false,
 			CountResources:   false,
+			TakesValues:      false,
 			Outputs:          nil,
 		}
 	}
@@ -252,6 +253,7 @@ func exchangeAssignment(server string) protocol.SessionResponse {
 			Steps:          []protocol.Step{step("prepare"), step("apply")},
 			TimeLimit:      0,
 			Plan:           nil,
+			Profiles:       nil,
 			GitCredentials: "none",
 			GitHelper:      "",
 			Profile:        "",

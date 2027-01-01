@@ -1465,8 +1465,8 @@ func requestFlows() []requestFlow {
 		// A keyed start looks up the job before reading the execution source.
 		// Both paths check current access again. Only a new job reads the workspace ID and
 		// the unit settings and writes the job, operation and audit entries.
-		{"trigger fire", 146, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 100, (*rtHarness).measureTriggerReplay},
+		{"trigger fire", 146 + profileAttachmentReadTrips, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 100 + profileAttachmentReadTrips, (*rtHarness).measureTriggerReplay},
 		{"lock", 31 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -2302,6 +2302,10 @@ const settingReadTrips = 1
 // settings record of a unit: the lookup of the unit ID and then
 // GetUnitSettings.
 const unitSettingsReadTrips = 2
+
+// profileAttachmentReadTrips is the number of round trips of the read of the profile
+// attachments that cover a unit: one statement. Each start of a job makes it one time.
+const profileAttachmentReadTrips = 1
 
 // triggerPoolCheckTrips counts ListRunnerPools, the lookup of the saver
 // and the four trips of the unit lookup. After the pool read, both the
