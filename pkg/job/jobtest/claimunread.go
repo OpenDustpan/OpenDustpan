@@ -45,24 +45,24 @@ func newUnreadCase(t *testing.T, h Harness) unreadCase {
 	}
 }
 
-// poll polls one time with a claimer whose clock is ahead of the real time.
-func (u *unreadCase) poll(t *testing.T, ahead time.Duration) (job.Assignment, error) {
+// poll polls once with the given claimer clock.
+func (u *unreadCase) poll(t *testing.T, now func() time.Time) (job.Assignment, error) {
 	t.Helper()
 
 	c := job.NewClaimer(u.h.Jobs, u.h.Durable, u.h.Namespaces, unreadGate{unit: u.j.Spec.Unit},
-		job.WithClaimerClock(func() time.Time { return time.Now().Add(ahead) }))
+		job.WithClaimerClock(now))
 
 	return c.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&u.j)))
 }
 
 // pollAfterWait polls until the wait of the job ended and the claimer met it again.
-func (u *unreadCase) pollAfterWait(t *testing.T, ahead time.Duration) {
+func (u *unreadCase) pollAfterWait(t *testing.T, now func() time.Time) {
 	t.Helper()
 
 	end := time.After(claimWait)
 
 	for {
-		a, err := u.poll(t, ahead)
+		a, err := u.poll(t, now)
 		if a.Job.ID != "" {
 			t.Fatalf("the poll claimed the job %s, whose gates cannot be read", a.Job.ID)
 		}
@@ -142,18 +142,22 @@ func testClaimUnreadWaits(t *testing.T, h Harness) {
 
 	u := newUnreadCase(t, h)
 
-	if _, err := u.poll(t, 0); err == nil || errors.Is(err, durable.ErrNoWork) {
+	if _, err := u.poll(t, time.Now); err == nil || errors.Is(err, durable.ErrNoWork) {
 		t.Fatalf("Claim = %v, want the read error", err)
 	}
 
 	u.check(t, func(d time.Duration) bool { return d == time.Second })
 
-	if _, err := u.poll(t, 0); !errors.Is(err, durable.ErrNoWork) {
+	if _, err := u.poll(t, time.Now); !errors.Is(err, durable.ErrNoWork) {
 		t.Fatalf("Claim before the wait ended = %v, want durable.ErrNoWork", err)
 	}
 
-	u.pollAfterWait(t, 0)
-	u.check(t, func(d time.Duration) bool { return d >= 2*time.Second && d < time.Minute })
+	// The operation store decides when the next poll can claim the job.
+	// Its clock can have less precision than the job timestamp. Measure
+	// the backoff from exactly one second after the recorded hold.
+	at := jobOf(t, h, u.j.ID).UpdatedAt.Add(time.Second)
+	u.pollAfterWait(t, func() time.Time { return at })
+	u.check(t, func(d time.Duration) bool { return d == 2*time.Second })
 
 	if got := cancelJob(t, h, u.f, u.j.ID); got.State != job.StateCanceled || got.Wait != job.WaitNone {
 		t.Fatalf("cancel of a job that waits = %s, wait %q; want canceled", got.State, got.Wait)
@@ -171,7 +175,7 @@ func testClaimUnreadLimits(t *testing.T, h Harness) {
 	for _, tc := range []struct{ ahead, want time.Duration }{
 		{0, time.Second}, {-time.Hour, time.Second}, {time.Hour, time.Minute},
 	} {
-		u.pollAfterWait(t, tc.ahead)
+		u.pollAfterWait(t, func() time.Time { return time.Now().Add(tc.ahead) })
 		u.check(t, func(d time.Duration) bool { return d == tc.want })
 	}
 }
@@ -183,7 +187,7 @@ func testClaimUnreadOthers(t *testing.T, h Harness) {
 	u := newUnreadCase(t, h)
 	other := dispatched(t, h, u.f, plannedJob{unit: unitName(1), op: job.OperationRefresh, steps: changeSteps()})
 
-	if a, err := u.poll(t, 0); err != nil || a.Job.ID != other.ID {
+	if a, err := u.poll(t, time.Now); err != nil || a.Job.ID != other.ID {
 		t.Fatalf("Claim = %s, %v; want the job %s behind the unread one", a.Job.ID, err, other.ID)
 	}
 
@@ -205,7 +209,7 @@ func testClaimUnreadTakeover(t *testing.T, h Harness) {
 	u := newUnreadCase(t, h)
 	a := claim(t, h, runnerOne, longRenew, runnerKind(&u.j))
 	lapse(t, h, &a)
-	u.pollAfterWait(t, 0)
+	u.pollAfterWait(t, time.Now)
 
 	got, op := jobOf(t, h, u.j.ID), opState(t, h, a.Claim)
 	if got.State != job.StateRunning || got.Wait != job.WaitNone || op.State != durable.StatePending ||

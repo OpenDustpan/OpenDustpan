@@ -75,6 +75,8 @@ func currentCallersOf(ctx context.Context) (Maker, bool) {
 // request ends: the reads before a slow body can be old. It does nothing for a
 // context with no cache.
 func ForgetRequestCache(ctx context.Context) {
+	gate.ForgetLimitMemo(ctx)
+
 	c := cacheOf(ctx)
 	if c == nil {
 		return

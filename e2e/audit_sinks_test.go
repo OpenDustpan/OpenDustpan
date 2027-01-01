@@ -343,7 +343,10 @@ func runSinkScenario(t *testing.T, db e2e.Store) {
 	ctx := t.Context()
 
 	receivers := e2e.NewAuditReceivers(t)
-	env := e2e.NewEnvWithAuditSinks(ctx, t, db, receivers.Sinks(t)...)
+	sinks := receivers.Sinks(t)
+	env := startWorkerEnv(t, func() *e2e.Env {
+		return e2e.NewEnvWithAuditSinks(ctx, t, db, sinks...)
+	})
 
 	for _, name := range sinkScopes() {
 		env.CreateNamespace(ctx, t, name)

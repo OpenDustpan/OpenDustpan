@@ -262,17 +262,11 @@ type firstAdminRefusal struct {
 func (h *Handler) refuseFirstAdmin(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, at firstAdminRefusal, err error,
 ) {
-	e := callerEntry(r, p, at.action)
-	e.At = h.now()
-	e.Namespace = audit.ServerScope
-	e.Kind = audit.KindChange
-	e.Outcome = audit.OutcomeFailure
-	e.Object = identity.ServerObject().String()
-	e.Changes = append(e.Changes, audit.Change{Key: "rule", Old: nil, New: at.rule, Layer: "", TakesEffect: ""})
-
-	if _, appendErr := h.audit.AppendServer(context.WithoutCancel(r.Context()), e); appendErr != nil {
-		h.failAudit(r.Context())
+	change := serverChange{
+		at: h.now(), action: at.action, object: identity.ServerObject().String(), outcome: audit.OutcomeFailure,
 	}
+	facts := []audit.Change{{Key: "rule", Old: nil, New: at.rule, Layer: "", TakesEffect: ""}}
+	h.appendServerChangeWith(r.WithContext(context.WithoutCancel(r.Context())), p, change, "", facts)
 
 	h.writeError(r.Context(), w, err)
 }
