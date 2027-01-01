@@ -196,7 +196,6 @@ func TestCompleteRefusesAChangeBeforeTheSession(t *testing.T) {
 		if w.entries[0].IDPSubject != "sub-1" {
 			t.Error("the refusal lost the subject")
 		}
-
 	}
 }
 
