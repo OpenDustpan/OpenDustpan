@@ -9,7 +9,7 @@ func pgCopyFirstAdministratorTables() []pgCopyTable {
 		{
 			table: backup.TableFirstAdministrator,
 			columns: []string{
-				"id", pgColPrincipalID, "grant_id", "session_id", pgColCreatedBy, "made_at_ms",
+				"id", pgColPrincipalID, "grant_id", pgColSessionID, pgColCreatedBy, "made_at_ms",
 			},
 			orderBy: []string{"id"},
 		},

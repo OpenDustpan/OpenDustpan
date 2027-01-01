@@ -569,8 +569,8 @@ func pgControlTables() []pgCopyTable {
 		},
 		{
 			table:   backup.TableDurableSteps,
-			columns: []string{"operation_id", pgColName, pgColSeq, "result", "done_at_ms"},
-			orderBy: []string{"operation_id", pgColSeq},
+			columns: []string{pgColOperationID, pgColName, pgColSeq, "result", "done_at_ms"},
+			orderBy: []string{pgColOperationID, pgColSeq},
 		},
 		{
 			table:   backup.TableDurableSchedules,
@@ -793,17 +793,25 @@ func pgUploadAttemptTables() []pgCopyTable {
 		{
 			table: "plan_upload_attempts",
 			columns: []string{
-				"attempt_id",
+				pgColAttemptID,
 				pgColNamespaceID,
 				pgColWorkspaceID,
 				"display_key",
 				"apply_key",
 				pgColCreatedAtMs,
 			},
-			orderBy: []string{"attempt_id"},
+			orderBy: []string{pgColAttemptID},
 		},
 	}
 }
+
+const (
+	pgColAttemptID  = "attempt_id"
+	pgColSessionID  = "session_id"
+	pgColStoredSize = "stored_size"
+	pgColStoredMD5  = "stored_md5"
+	pgColStep       = "step"
+)
 
 // pgColClaimToken is the column that holds the token of a claim.
 const pgColClaimToken = "claim_token"
@@ -901,7 +909,7 @@ func pgEmptiedAgentTables() []pgCopyTable {
 		},
 		{
 			table:   "agent_probes",
-			columns: []string{pgColProbeID, "started_at_ms", "document_hash", pgColState},
+			columns: []string{pgColProbeID, pgColStartedAtMs, "document_hash", pgColState},
 			orderBy: []string{pgColProbeID},
 		},
 	}
@@ -943,7 +951,7 @@ func pgCopyClaimTables() []pgCopyTable {
 				"job_id",
 				"trigger_name",
 				pgColState,
-				"started_at_ms",
+				pgColStartedAtMs,
 				pgColEndedAtMs,
 				"lease_ends_at_ms",
 				"renewed_at_ms",
@@ -968,7 +976,7 @@ func pgCopySessionTables() []pgCopyTable {
 			table: "sessions",
 			columns: []string{
 				"id", pgColPrincipalID, pgColDigest, "provider", pgColCreatedAtMs, "last_seen_at_ms", "auth_time_ms",
-				"ended_at_ms", pgColEndReason, "sign_in_reason", "source_ip", "user_agent", "generation",
+				pgColEndedAtMs, pgColEndReason, "sign_in_reason", "source_ip", "user_agent", "generation",
 			},
 			orderBy: []string{"id"},
 		},
@@ -1061,7 +1069,7 @@ func pgCopyPrincipalTables() []pgCopyTable {
 			table: backup.TableTempAdmins,
 			columns: []string{
 				pgColPrincipalID, pgColSubject, pgColExpiresAtMs, pgColCreatedAtMs, pgColCreatedBy, pgColReason,
-				"ended_at_ms", "review_opened_at_ms",
+				pgColEndedAtMs, "review_opened_at_ms",
 			},
 			orderBy: []string{pgColPrincipalID},
 		},
@@ -2800,7 +2808,7 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 		return err
 	}
 
-	if err := checkStagedJobs(ctx, pool, staging); err != nil {
+	if err := checkStagedJobsAndHolds(ctx, pool, staging); err != nil {
 		return err
 	}
 
@@ -2897,7 +2905,7 @@ func pgCopyRemoteRunTables() []pgCopyTable {
 			table: "file_sets",
 			columns: []string{
 				pgColNamespaceID, pgColTool, pgColUnitID, pgColItem, "manifest", "tar_size",
-				"item_key_id", pgColCreatedBy, pgColCreatedAtMs, "tar_blob", "stored_size", "stored_md5",
+				"item_key_id", pgColCreatedBy, pgColCreatedAtMs, "tar_blob", pgColStoredSize, pgColStoredMD5,
 				"redacted_at_ms",
 			},
 			orderBy: []string{pgColNamespaceID, pgColTool, pgColUnitID, pgColItem},

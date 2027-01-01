@@ -18,7 +18,10 @@ func claimBoundCases() []suiteCase {
 	return []suiteCase{
 		{"claim: the event of a claim is bound to the live claim of its operation", testClaimEventBound},
 		{"claim: a claim whose lease expired before its event leaves no trace in the job", testClaimTwoTakeovers},
-		{"claim: a claim that expires during a cancel ends the job and frees the unit", testExpiryDuringCancel},
+		{
+			"claim: a claim that expires during a cancel ends the job, and frees the unit when no change began",
+			testExpiryDuringCancel,
+		},
 		{"claim: a late result does not decide the end of a canceled job", testLateResultOfCancel},
 		{"claim: the audit entry of a claim has the time of the injected clock", testClaimClock},
 	}
@@ -230,6 +233,12 @@ func testExpiryDuringCancel(t *testing.T, h Harness) {
 
 		if op := opState(t, h, a.Claim); op.State != durable.StateCanceled {
 			t.Fatalf("operation after the claim expired during a cancel, %s = %s, want canceled", tc.name, op.State)
+		}
+
+		// A change that began and has no confirmed end holds the unit.
+		// RunHeldUnit tests that hold.
+		if tc.changed {
+			continue
 		}
 
 		// The unit is free: a new change on it starts at once.

@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -1168,7 +1169,17 @@ func (s *Service) ForceUnlock(
 	)
 }
 
-// ForceUnlockLock is ForceUnlock for the lock expect names. An empty expect.ID
+// forceUnlockChecker lets a store with change holds refuse a force-unlock
+// before any repeat, a fence upload or an override. A release must check
+// again in its own transaction. An open hold returns ErrLocked.
+type forceUnlockChecker interface {
+	CheckForceUnlock(ctx context.Context, w Workspace) error
+}
+
+// ForceUnlockLock is ForceUnlock for the lock expect names. On an open
+// change hold, the built-in stores refuse repeats and requests without
+// a reason with ErrLocked. A reason permits a person to remove only an
+// unrelated lock when no competing claim is live. Otherwise an empty expect.ID
 // releases whatever lock the unit holds. A different lock, or the same ID under
 // another holder, is refused with ErrLockMismatch. On a unit that is not
 // locked, a request that repeats the last forced release by the same principal
@@ -1192,24 +1203,17 @@ func (s *Service) ForceUnlockLock(
 	ctx context.Context, id ID, expect Lock, by string, allow namespace.Overrides, record func() error,
 	entry audit.Entry,
 ) (Workspace, bool, error) {
-	if err := audit.ValidateReason(entry.Reason); err != nil {
-		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", id, err)
-	}
-
-	// Defense in depth: the rule of job tokens gives no job the forced action. This
-	// check does not rely on that rule, on the state guard or on the phase of the
-	// job. It comes first, so a repeat on a free workspace is refused too.
-	if JobFrom(ctx) != "" {
-		return Workspace{}, false, fmt.Errorf(
-			"force-unlock %s: %w: no job forces the release of a lock",
-			id,
-			ErrJobWrite,
-		)
+	if err := validateForceUnlock(ctx, id, entry.Reason); err != nil {
+		return Workspace{}, false, err
 	}
 
 	w, err := s.GetByID(ctx, id)
 	if err != nil {
 		return Workspace{}, false, err
+	}
+
+	if holdErr := s.checkForceUnlock(ctx, w, entry.Reason); holdErr != nil {
+		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", id, holdErr)
 	}
 
 	if !w.Lock.Locked() {
@@ -3484,6 +3488,33 @@ func (s *Service) repeatedLock(ctx context.Context, id ID, req LockRequest) (Wor
 	}
 
 	return w, true, nil
+}
+
+func validateForceUnlock(ctx context.Context, id ID, reason string) error {
+	if err := audit.ValidateReason(reason); err != nil {
+		return fmt.Errorf("force-unlock %s: %w", id, err)
+	}
+
+	// Defense in depth: the rule of job tokens gives no job the forced action. This
+	// check does not rely on that rule, on the state guard or on the phase of the
+	// job. It comes first, so a repeat on a free workspace is refused too.
+	if JobFrom(ctx) != "" {
+		return fmt.Errorf(
+			"force-unlock %s: %w: no job forces the release of a lock",
+			id,
+			ErrJobWrite,
+		)
+	}
+
+	return nil
+}
+
+func (s *Service) checkForceUnlock(ctx context.Context, w Workspace, reason string) error {
+	if checker, ok := s.workspaces.(forceUnlockChecker); ok && (!w.Lock.Locked() || strings.TrimSpace(reason) == "") {
+		return checker.CheckForceUnlock(ctx, w)
+	}
+
+	return nil
 }
 
 // repeatedForceUnlock answers a force-unlock of the free workspace w. A

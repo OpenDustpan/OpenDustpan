@@ -40,8 +40,8 @@ func sqliteLocalUserBackupTables() []sqliteBackupTable {
 // passkey ceremonies, which a backup leaves out.
 func sqlitePasskeyChallengeColumns() []string {
 	return []string{
-		backupColDigest, backupColKind, backupColPrincipalID, "pending_id", "session_id",
-		backupColCreatedAtMs, "expires_at_ms",
+		backupColDigest, backupColKind, backupColPrincipalID, "pending_id", backupColSessionID,
+		backupColCreatedAtMs, backupColExpiresAtMs,
 	}
 }
 
@@ -50,6 +50,6 @@ func sqlitePasskeyChallengeColumns() []string {
 func sqliteLocalUserResetColumns() []string {
 	return []string{
 		"id", "user_id", backupColPrincipalID, "digest", backupColPurpose, backupColCreatedBy, backupColReason,
-		"revoke_access_tokens", backupColCreatedAtMs, "expires_at_ms",
+		"revoke_access_tokens", backupColCreatedAtMs, backupColExpiresAtMs,
 	}
 }

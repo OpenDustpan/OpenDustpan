@@ -14,6 +14,7 @@ Changed by:
 - ADR 239 changes decision 6: the OpenTofu force-release needs
   unit:write-forced.
 - ADR 439 changes decision 6: the release of an unknown outcome, or of a result after the lease, through the cancel route needs `unit:write-forced`.
+- ADR 474 extends decision 6: one more route releases a hold with a reason.
 
 ## Context
 

@@ -519,7 +519,8 @@ runner key cannot call them.
 | `GET /session/source` | none | the code of the job, as a git pack, with its commit, size and hash in the headers |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
-| `POST /session/finish` | `succeeded` and a reason. After a destroy, also `resourcesLeft`. When the launcher ended its steps because its lease ended, also `leaseLost` | 204 |
+| `PUT /session/unstored-state/{step}` | one recovery file, with `Dustpan-Content-SHA256` in the header | 204 |
+| `POST /session/finish` | `succeeded` and a reason. After a destroy, also `resourcesLeft`. When the launcher ended its steps because its lease ended, also `leaseLost`. For a changing step with a recovery file, `unstoredState` with `step`, `result` (`kept` or `lost`), `size`, `sha256` and the loss `reason` | 204 |
 
 This version of the server does not use `leaseLost`. While the claim is live, it takes the result
 as a normal one, and the apply claims of the job end. A state lock that the step still holds stays.
@@ -538,6 +539,22 @@ these parts. Otherwise the answer is 400
 others in the next entry. The refusal does not end the phase and does not release
 the claim. If the claim then ends and a step that changes resources began, the job
 fails, and its reason tells the user to read the state of the unit first.
+
+A launcher sends the recovery file of a changing step to
+`PUT /session/unstored-state/{step}`. The session proof signs the
+`Dustpan-Content-SHA256` header. The server checks the body against that hash
+and the limit of 32 MiB, then binds the encrypted bytes to the exact job,
+attempt, invocation, step and claim. A live launcher session of the claim sends
+it before the finish. After the claim lease ends, the original session can send
+it through the late window of 15 minutes, before the finish, a takeover or a
+restore fence. The window stays after a person releases the hold, but a late
+file serves only as evidence. An identical retry returns 204 with the original
+receipt. Other bytes answer 409 `conflict`. A closed window, another session or
+a step that did not start answers 409 `claim-lost`. A file above the limit
+answers 413 `too-large`. The finish with `result: kept` must name a file that
+the server has for the attempt and step. Otherwise the finish answers 400
+`invalid`. A `lost` report records the loss of the step and never replaces a
+kept file.
 
 A step of the assignment with `countResources: true` is the last step of a destroy that
 changes resources. When it ends with the exit code 0, the launcher counts the managed
@@ -1111,4 +1128,5 @@ the field `supported`.
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
 | `rules-not-renderable` | 422 | The server cannot use the stored proxy rules of the unit or its namespace. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |
+| `too-large` | 413 | The recovery file is above the state upload limit. |
 | `rate-limited`, `unavailable` | 429, 503 | Wait for `Retry-After`. |

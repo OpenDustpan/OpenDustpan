@@ -73,6 +73,7 @@ func TestFinishCarriesTheCount(t *testing.T) {
 					Message:       "",
 					ResourcesLeft: left,
 					LeaseLost:     false,
+					UnstoredState: nil,
 				},
 			), http.StatusNoContent, "")
 
@@ -80,6 +81,31 @@ func TestFinishCarriesTheCount(t *testing.T) {
 			if got == nil || (got.ResourcesLeft == nil) != (left == nil) ||
 				left != nil && *got.ResourcesLeft != (job.ResourceCount{Resources: *left.Count, State: left.State}) {
 				t.Fatalf("outcome = %+v, want the count of the launcher", got)
+			}
+		})
+	}
+}
+
+// TestFinishReportsLostLease checks the signed finish while the server
+// still has a live claim. An ordinary exit does not clear the report.
+func TestFinishReportsLostLease(t *testing.T) {
+	t.Parallel()
+
+	for name, success := range map[string]bool{"success": true, "failure": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSessionEnv(t, backends()[0])
+			l := s.launch()
+			s.jobs.endPlan()
+			l.expect(t, "finish", l.post(protocol.PathSessionFinish, protocol.Finish{
+				Succeeded: success, Message: "", ResourcesLeft: nil, LeaseLost: true,
+				UnstoredState: nil,
+			}), http.StatusNoContent, "")
+
+			got := s.claimer.outcome.Load()
+			if got == nil || !got.LeaseLost || got.Succeeded != success {
+				t.Fatalf("outcome = %+v, want the reported loss and success %t", got, success)
 			}
 		})
 	}
@@ -108,8 +134,16 @@ func TestFinishRefusesABadCount(t *testing.T) {
 			s, log := newAuditedSessionEnvWith(t, backends()[0], func(*runnerapi.Config) {})
 			l := s.launch()
 			s.jobs.endPlan()
-			l.expect(t, "finish", l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: &left, LeaseLost: false}),
+			l.expect(t, "finish", l.post(
+				protocol.PathSessionFinish,
+				protocol.Finish{
+					Succeeded:     true,
+					Message:       "",
+					ResourcesLeft: &left,
+					LeaseLost:     false,
+					UnstoredState: nil,
+				},
+			),
 				http.StatusBadRequest, protocol.ErrorInvalid)
 
 			if n := s.claimer.finished.Load(); n != 0 {

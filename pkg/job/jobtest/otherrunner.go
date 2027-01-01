@@ -239,8 +239,15 @@ func testAvoidOnOtherEnd(t *testing.T, h Harness) {
 	} {
 		c := change(&before, job.EventRelease)
 		c.End = &job.OperationEnd{
-			Claim: a.Claim.Claim, Kind: tt.kind, Refusal: tt.refusal, Avoid: tt.avoid, Delay: 0,
-			Failure: durable.Failure{Message: "", Final: false, RetryAfter: 0},
+			Claim:         a.Claim.Claim,
+			Kind:          tt.kind,
+			Reported:      false,
+			LeaseLost:     false,
+			Refusal:       tt.refusal,
+			Avoid:         tt.avoid,
+			Delay:         0,
+			Failure:       durable.Failure{Message: "", Final: false, RetryAfter: 0},
+			UnstoredState: nil,
 		}
 
 		if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrInvalid) {

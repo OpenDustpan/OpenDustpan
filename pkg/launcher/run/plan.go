@@ -227,7 +227,7 @@ func (r *phaseRun) uploadFile(ctx context.Context, kind string, f *os.File, size
 // plan. A refusal has an audit record.
 func (r *phaseRun) refusePlan(ctx context.Context, step *protocol.Step, log launcher.Masker) (stepResult, bool) {
 	if r.sess.Assignment.Plan == nil {
-		return stepResult{exitCode: 0, reason: ""}, false
+		return stepResult{exitCode: 0, reason: "", unstored: nil}, false
 	}
 
 	work, end := r.interruptible(ctx)
@@ -240,14 +240,14 @@ func (r *phaseRun) refusePlan(ctx context.Context, step *protocol.Step, log laun
 		// that ended during the read of the plan gets no credentials of a step.
 		reason := r.endReason()
 
-		return stepResult{exitCode: -1, reason: reason}, reason != ""
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}, reason != ""
 	}
 
 	reason := r.planFailed(ctx, readWork, step.Name, err)
 	r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 	r.note(log, reason)
 
-	return stepResult{exitCode: -1, reason: reason}, true
+	return stepResult{exitCode: -1, reason: reason, unstored: nil}, true
 }
 
 // ensurePlan checks that the checkout holds the plan of the assignment at its

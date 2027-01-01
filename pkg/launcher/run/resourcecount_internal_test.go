@@ -111,7 +111,7 @@ func TestNoCountStartsAfterALostClaim(t *testing.T) {
 	started := false
 	r, _ := countPhase(t, newWorld(1), "exit 0", func(*phaseRun) { started = true })
 	log := launcher.NewMasker(func([]byte) error { return nil })
-	done := stepResult{exitCode: 0, reason: ""}
+	done := stepResult{exitCode: 0, reason: "", unstored: nil}
 
 	r.markLost()
 

@@ -169,6 +169,7 @@ func (h *Handler) buildRoutes() []Route {
 	}
 
 	routes = append(routes, h.planRoutes()...)
+	routes = append(routes, h.unstoredRoutes()...)
 
 	// Without a job service the server starts no job, so it serves no route
 	// that would only answer an error.

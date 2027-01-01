@@ -104,6 +104,17 @@ type OperationEnd struct {
 	// refusal, which keeps an earlier one. Only EndRelease with a
 	// Refusal accepts it.
 	Avoid *durable.Avoidance
+	// Reported is true for the end that the holder of the claim reported as
+	// the result of the phase. Only such an end can confirm a change. Each
+	// other end of a phase that began a change leaves the change hold of the
+	// unit in place.
+	Reported bool
+	// LeaseLost says that the launcher could not confirm its last renewal.
+	// Such a result cannot confirm that a change ended.
+	LeaseLost bool
+	// UnstoredState is the recovery file fact of the finish, or nil when the
+	// launcher reported none. A kept or lost file keeps the hold.
+	UnstoredState *UnstoredState
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
@@ -111,21 +122,26 @@ type OperationEnd struct {
 // Refusal that does not count as a refusal, and for an Avoid on another end than a
 // refused release.
 func (e *OperationEnd) Validate() error {
-	switch {
-	case e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0:
-		return fmt.Errorf("%w: the end of an operation needs a claim with an operation, an owner and a token",
-			ErrInvalid)
-	case e.Kind != EndComplete && e.Kind != EndFail && e.Kind != EndRelease:
-		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
-	case e.Refusal != "" && !e.Refusal.Counts():
-		return fmt.Errorf("%w: the reason %q is no refusal", ErrInvalid, string(e.Refusal))
-	case e.Delay != 0:
-		return e.validateDelay()
-	case e.Avoid != nil:
-		return e.validateAvoid()
-	default:
-		return nil
+	if err := e.UnstoredState.Validate(); err != nil {
+		return err
 	}
+	if err := e.validateClaim(); err != nil {
+		return err
+	}
+	if err := e.validateKind(); err != nil {
+		return err
+	}
+	if e.Refusal != "" && !e.Refusal.Counts() {
+		return fmt.Errorf("%w: the reason %q is no refusal", ErrInvalid, string(e.Refusal))
+	}
+	if e.Delay != 0 {
+		return e.validateDelay()
+	}
+	if e.Avoid != nil {
+		return e.validateAvoid()
+	}
+
+	return nil
 }
 
 // Refuse returns refusals with the refusal of e at the end, at the time now of the
@@ -147,6 +163,23 @@ func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
 	}
 
 	return append(out, last)
+}
+
+func (e *OperationEnd) validateClaim() error {
+	if e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0 {
+		return fmt.Errorf("%w: the end of an operation needs a claim with an operation, an owner and a token",
+			ErrInvalid)
+	}
+
+	return nil
+}
+
+func (e *OperationEnd) validateKind() error {
+	if e.Kind != EndComplete && e.Kind != EndFail && e.Kind != EndRelease {
+		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
+	}
+
+	return nil
 }
 
 // validateDelay returns ErrInvalid for a delay that is out of its bounds, or that the end

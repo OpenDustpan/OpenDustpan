@@ -16,7 +16,8 @@ func deletingSweepSetup() sweepSetup {
 	return sweepSetup{
 		names: sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: nil},
 		ahead: sweepAhead, instance: 0, step: 0, wrap: nil, jobs: nil, ops: nil, at: time.Time{}, guard: nil,
-		wait: nil,
+		wait:     nil,
+		unstored: nil,
 	}
 }
 

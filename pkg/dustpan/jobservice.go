@@ -56,10 +56,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, fmt.Errorf("job decider: %w", err)
 	}
 
-	log := cfg.logger
-	if log == nil {
-		log = slog.Default()
-	}
+	log := artifactSweepLogger(cfg)
 
 	var freezes job.FreezeStore
 	if f, ok := cfg.jobStore.(job.FreezeStore); ok {
@@ -1506,6 +1503,18 @@ func newJobWorkers(svc services, cfg *settings) (*job.Reconciler, *job.ArtifactS
 	return reconciler, sweeper, nil
 }
 
+func artifactSweepReady(svc services, cfg *settings) bool {
+	return cfg.jobStore != nil && svc.namespaces != nil && cfg.durableStore != nil && cfg.blobStore != nil
+}
+
+func artifactSweepLogger(cfg *settings) *slog.Logger {
+	if cfg.logger == nil {
+		return slog.Default()
+	}
+
+	return cfg.logger
+}
+
 // newArtifactSweeper builds the sweep of the plan and log blobs of jobs, the
 // schedule job.artifact-sweep. It returns false when the server lacks a port
 // that the sweep needs: the job store, the durable store, the blob store or
@@ -1513,7 +1522,7 @@ func newJobWorkers(svc services, cfg *settings) (*job.Reconciler, *job.ArtifactS
 // artifact blobs, or a store that cannot tell whether a backup runs, logs a
 // warning and runs no sweep, so the server deletes no artifact blob.
 func newArtifactSweeper(svc services, cfg *settings) (*job.ArtifactSweeper, bool, error) {
-	if cfg.jobStore == nil || svc.namespaces == nil || cfg.durableStore == nil || cfg.blobStore == nil {
+	if !artifactSweepReady(svc, cfg) {
 		return nil, false, nil
 	}
 
@@ -1550,6 +1559,11 @@ func newArtifactSweeper(svc services, cfg *settings) (*job.ArtifactSweeper, bool
 		return nil, false, fmt.Errorf("job artifact blobs: %w", err)
 	}
 
+	var retention job.UnstoredRetention
+	if r, ok := cfg.jobStore.(job.UnstoredRetention); ok {
+		retention = r
+	}
+
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
 		Jobs:         cfg.jobStore,
 		Names:        ports.names,
@@ -1561,6 +1575,7 @@ func newArtifactSweeper(svc services, cfg *settings) (*job.ArtifactSweeper, bool
 		Audit:        ports.entries,
 		Principal:    principal.Housekeeping(purpose),
 		Authorizer:   cfg.authorizer,
+		Unstored:     retention,
 		Logger:       log,
 		Now:          cfg.now,
 		OnDeleteWait: blobDeleteWait(cfg.observed),

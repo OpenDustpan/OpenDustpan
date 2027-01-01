@@ -47,6 +47,7 @@ func TestLinkedDependencies(t *testing.T) {
 // and links more packages, which this list does not hold.
 func linkedInternalPackages() []string {
 	return []string{
+		"opendustpan.org/opendustpan/internal/changehold",
 		"opendustpan.org/opendustpan/internal/ctxread",
 		"opendustpan.org/opendustpan/internal/ident",
 		"opendustpan.org/opendustpan/internal/jobattempt",

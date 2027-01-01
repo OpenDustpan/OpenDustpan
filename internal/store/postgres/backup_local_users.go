@@ -45,8 +45,8 @@ func pgCopyLocalUserTables() []pgCopyTable {
 // ceremonies, which a backup leaves out.
 func pgPasskeyChallengeColumns() []string {
 	return []string{
-		pgColDigest, pgColKind, pgColPrincipalID, "pending_id", "session_id",
-		pgColCreatedAtMs, "expires_at_ms",
+		pgColDigest, pgColKind, pgColPrincipalID, "pending_id", pgColSessionID,
+		pgColCreatedAtMs, pgColExpiresAtMs,
 	}
 }
 
@@ -54,8 +54,8 @@ func pgPasskeyChallengeColumns() []string {
 // a backup leaves out.
 func pgLocalUserResetColumns() []string {
 	return []string{
-		"id", "user_id", pgColPrincipalID, "digest", pgColPurpose, pgColCreatedBy, "reason", "revoke_access_tokens",
-		pgColCreatedAtMs, "expires_at_ms",
+		"id", "user_id", pgColPrincipalID, "digest", pgColPurpose, pgColCreatedBy, pgColReason, "revoke_access_tokens",
+		pgColCreatedAtMs, pgColExpiresAtMs,
 	}
 }
 

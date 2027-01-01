@@ -419,7 +419,7 @@ type swapNames struct {
 // keeps the locks of earlier restores, drops the schema previous when
 // names.drop says so and the control schema of the staging area, fences the
 // restored schema live (see fenceRestored), and ends the open jobs of the
-// backup (see endRestoredJobs). It sets kept.ExpiredUpdateLeases, kept.Runners
+// backup (see endRestoredJobs). It sets kept.ExpiredUpdateLeases, kept.HeldUnits, kept.Runners
 // and kept.Jobs. The installation, backups, restores and revocation journal
 // tables live in the control schema, which the swap never renames, so they stay
 // across the swap with no copy.
@@ -451,20 +451,20 @@ func (s *Store) finishSwap(
 
 	kept.Runners = changes
 
-	if err := keepRestoreLocks(ctx, tx, live, previous); err != nil {
-		return err
-	}
-
 	version, versionErr := nextFailoverVersion(ctx, tx, live, previous)
 	if versionErr != nil {
 		return versionErr
 	}
 
-	if err := dropSwapSchemas(ctx, tx, names); err != nil {
+	if err := fenceRestored(ctx, tx, live, version, kept); err != nil {
 		return err
 	}
 
-	if err := fenceRestored(ctx, tx, live, version, kept); err != nil {
+	if err := keepRestoreHoldsAndLocks(ctx, tx, live, previous, kept); err != nil {
+		return err
+	}
+
+	if err := dropSwapSchemas(ctx, tx, names); err != nil {
 		return err
 	}
 
@@ -484,6 +484,23 @@ func (s *Store) finishSwap(
 	kept.Jobs = ended
 
 	return nil
+}
+
+// keepRestoreHoldsAndLocks reads the holds and locks from the previous
+// schema before the swap drops it. It runs after the new namespace fence is
+// set, so the opening audit entries carry that fence. It records the units
+// still held in kept.
+func keepRestoreHoldsAndLocks(
+	ctx context.Context, tx pgx.Tx, live, previous string, kept *backup.KeepAccessResult,
+) error {
+	held, err := mergeChangeHolds(ctx, tx, live, previous)
+	if err != nil {
+		return err
+	}
+
+	kept.HeldUnits = held
+
+	return keepRestoreLocks(ctx, tx, live, previous)
 }
 
 // dropSwapSchemas drops the old data when the restore has no cleanup step

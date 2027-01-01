@@ -41,6 +41,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/dependency"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -1699,6 +1700,20 @@ func updateConflictText(err error) string {
 	return stack.ErrUpdateConflict.Error() + ": " + updateConflictHint
 }
 
+// holdConflictText never includes the storage error or a job ID. Starting
+// an update or deleting a stack does not grant permission to read jobs.
+func holdConflictText(held *changehold.HeldError) string {
+	if held.Running {
+		return "A job is changing this stack. Wait for it to end, then try again."
+	}
+	const message = "This stack has an open change hold."
+	if _, err := namespace.ParseName(held.Namespace); err != nil || !changehold.KnownUnitID(held.UnitID) ||
+		!strings.HasPrefix(held.UnitID, "stk-") || held.UnitID == "stk-" {
+		return message
+	}
+	return message + " Examine the infrastructure. Then run " + held.ReleaseCommand()
+}
+
 // updateExpiredText returns the expiry detail of the update that expired.
 func updateExpiredText(err error) string {
 	if expired, ok := errors.AsType[*stack.ExpiredError](err); ok && expired != nil {
@@ -1774,6 +1789,10 @@ func classifyItemKey(err error) (failure, bool) {
 // blocks, or that changed or holds another state than the request needs. ok is
 // false for any other error.
 func classifyUpdateState(err error) (failure, bool) {
+	if held, ok := errors.AsType[*changehold.HeldError](err); ok && held != nil {
+		return coded(http.StatusConflict, holdConflictText(held), errcode.UpdateConflict), true
+	}
+
 	switch {
 	case errors.Is(err, stack.ErrUpdateConflict):
 		return coded(http.StatusConflict, updateConflictText(err), errcode.UpdateConflict), true

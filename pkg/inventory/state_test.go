@@ -24,6 +24,7 @@ func TestStateWireValues(t *testing.T) {
 		{inventory.StateApplyNeeded, "apply-needed"},
 		{inventory.StateDrifted, "drifted"},
 		{inventory.StateFailed, "failed"},
+		{inventory.StateNotStored, "state-not-stored"},
 		{inventory.StateUnknown, "unknown"},
 	}
 	for _, tt := range tests {
@@ -63,7 +64,7 @@ func TestStatesReturnsACopy(t *testing.T) {
 func TestStatesBadgeOrder(t *testing.T) {
 	t.Parallel()
 	want := []inventory.State{
-		inventory.StateFailed, inventory.StateAwaitingApproval,
+		inventory.StateFailed, inventory.StateNotStored, inventory.StateAwaitingApproval,
 		inventory.StateApplyNeeded, inventory.StateDrifted,
 		inventory.StateRunning, inventory.StateQueued, inventory.StateLocked,
 		inventory.StateUnknown, inventory.StateInSync,

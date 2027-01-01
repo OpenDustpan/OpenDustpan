@@ -132,6 +132,10 @@ type KeepAccessResult struct {
 	// swap expired. Those updates stay running and keep their stack locked
 	// until an operator cancels them.
 	ExpiredUpdateLeases int64
+	// HeldUnits lists the IDs of the restored units with an open change hold, in
+	// the order of the ID. It has at most MaxHeldUnits entries and one more: the
+	// extra entry says that more units have a hold.
+	HeldUnits []string
 	// Jobs counts the jobs that the swap ended, because they had not ended in
 	// the backup and could change real resources or the code in git.
 	Jobs JobChanges
@@ -139,6 +143,9 @@ type KeepAccessResult struct {
 	// the backup.
 	Runners RunnerChanges
 }
+
+// MaxHeldUnits bounds the held units that the result of a restore names.
+const MaxHeldUnits = 500
 
 // Fencer increments the failover version of every namespace, so writes
 // that carry a fence from before the restore stop working. The version does

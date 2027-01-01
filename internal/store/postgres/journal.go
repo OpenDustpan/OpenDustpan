@@ -330,7 +330,16 @@ func (s *Store) JournalKeys(ctx context.Context, stackID stack.ID, update stack.
 func (s *Store) JournalBatches(
 	ctx context.Context, stackID stack.ID, update stack.UpdateID,
 ) ([]stack.JournalBatchRef, error) {
-	rows, err := s.queries.JournalBatchRefs(
+	return readJournalBatches(ctx, s.queries, stackID, update)
+}
+
+func readJournalBatches(
+	ctx context.Context,
+	q *db.Queries,
+	stackID stack.ID,
+	update stack.UpdateID,
+) ([]stack.JournalBatchRef, error) {
+	rows, err := q.JournalBatchRefs(
 		ctx,
 		db.JournalBatchRefsParams{StackID: stackID.String(), UpdateID: update.String()},
 	)
@@ -688,6 +697,8 @@ func (s *Store) PutBuiltCheckpoint(
 		return closeErr
 	})
 	if err != nil {
+		s.recordCheckpointRefusal(ctx, fence, cp.Ref, cp.Update)
+
 		return nil, err
 	}
 

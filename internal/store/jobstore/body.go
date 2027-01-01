@@ -305,6 +305,7 @@ type phaseBody struct {
 	Decision     *decisionBody  `json:"decision,omitempty"`
 	StartedAt    time.Time      `json:"startedAt"`
 	FinishedAt   time.Time      `json:"finishedAt"`
+	ReportedAt   time.Time      `json:"reportedAt,omitzero"`
 	// EarlierAttempts is absent from a phase that no replan ran again.
 	EarlierAttempts []phaseAttemptBody `json:"earlierAttempts,omitempty"`
 }
@@ -778,6 +779,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		Decision:     encodeDecision(p.Decision),
 		StartedAt:    p.StartedAt,
 		FinishedAt:   p.FinishedAt,
+		ReportedAt:   p.ReportedAt,
 
 		EarlierAttempts: nil,
 	}
@@ -941,6 +943,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		Decision:   decodeDecision(b.Decision),
 		FinishedAt: b.FinishedAt,
+		ReportedAt: b.ReportedAt,
 		Refusals:   nil,
 		Waits:      b.Waits,
 		HeldToken:  b.HeldToken,

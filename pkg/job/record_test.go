@@ -43,6 +43,7 @@ func emptyPhase(k job.PhaseKind) job.Phase {
 		HeldToken:    0,
 		Decision:     nil,
 		Earlier:      nil,
+		ReportedAt:   time.Time{},
 	}
 }
 

@@ -144,7 +144,15 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 			return err
 		}
 
-		return cancelPhase(ctx, tx, cur, c.Event)
+		if err := cancelPhase(ctx, tx, cur, c.Event); err != nil {
+			return err
+		}
+
+		if err := settleHold(ctx, tx, a, now); err != nil {
+			return err
+		}
+
+		return recordHoldResult(ctx, tx, a)
 	})
 }
 
@@ -330,6 +338,18 @@ func bindClaim(ctx context.Context, tx Tx, cur *job.Job, c *job.Change) error {
 	if cur.Current >= len(cur.Phases) || cur.Phases[cur.Current].Operation != string(c.Claim.Operation) {
 		return fmt.Errorf("%w: %w: job %s is not at the phase of operation %s", job.ErrClaimLost,
 			durable.ErrClaimLost, cur.ID, c.Claim.Operation)
+	}
+
+	// The dispatch can be older than the hold, so the claim checks it again.
+	if cur.Phases[cur.Current].Kind.Changes() {
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		if err := checkHold(ctx, tx, cur, now); err != nil {
+			return err
+		}
 	}
 
 	err := tx.CheckClaim(ctx, *c.Claim)
@@ -652,6 +672,10 @@ func (s *Store) AppendStepRecord(ctx context.Context, pc job.PhaseClaim, r job.S
 
 		now, err := tx.Now(ctx)
 		if err != nil {
+			return err
+		}
+
+		if err := beginHold(ctx, tx, begunStep{job: &j, pc: &pc, name: r.Name, at: now}); err != nil {
 			return err
 		}
 

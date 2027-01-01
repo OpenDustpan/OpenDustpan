@@ -186,6 +186,9 @@ type builtinStoreSettings struct {
 	dsn    string
 	config storeConfig
 	handle *BuiltinStore
+	// Jobs returns a fresh adapter on every call. Keep the one installed
+	// by this handle so a hold release can reject a replacement.
+	jobs job.Store
 	// open opens the store at path or dsn and sets its store options. It is a
 	// function value because NewServer has no context: the open gets its own
 	// bound, builtinStoreOpenTimeout.
@@ -198,7 +201,7 @@ type builtinStoreSettings struct {
 // StoreOption values applied.
 func newBuiltinStoreSettings(kind builtinStoreSource, opts []StoreOption) builtinStoreSettings {
 	return builtinStoreSettings{
-		source: kind, path: "", dsn: "", config: newStoreConfig(opts), handle: nil,
+		source: kind, path: "", dsn: "", config: newStoreConfig(opts), handle: nil, jobs: nil,
 		open: nil, close: nil,
 	}
 }
@@ -386,6 +389,7 @@ func (o *settings) setStoreOptions(opts []Option) {
 	for _, opt := range opts {
 		opt(o)
 	}
+	o.builtinStore.jobs = o.jobStore
 }
 
 // closeFunc returns the function that closes the store that the server opened,

@@ -600,11 +600,7 @@ func (m applyMode) apply(ctx context.Context, l *restoreServiceLive) (backup.Kee
 		return l.ApplyStagingKeepingAccess(ctx)
 	}
 
-	l.mu.Lock()
-	expired, jobs, runners := l.dev.expiredLeases, l.dev.jobs, l.dev.runners
-	l.mu.Unlock()
-
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: jobs, Runners: runners}, l.ApplyStaging(ctx)
+	return l.swapWithReport(ctx)
 }
 
 // ApplyRestoreArea implements backup.RestoreStaging over the applies of the

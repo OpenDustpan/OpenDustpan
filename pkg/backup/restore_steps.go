@@ -753,11 +753,9 @@ func auditLostReport(op durable.Operation, ended *DevStripReport) *DevStripRepor
 	return &report
 }
 
-// addSwapChanges adds to end what the swap of op did with the jobs, the runners
-// and the join tokens, for a restore that fails after its swap: the restored
-// data is live, so an operator must see the changes that the restore cut and
-// the runners that are active again. A swap record that does not decode does
-// not stop the end of the restore.
+// addSwapChanges reports the held units and changes to jobs, runners and join
+// tokens when a restore fails after its swap. The restored data is already live.
+// A swap record that does not decode does not stop the end of the restore.
 func (s *RestoreService) addSwapChanges(
 	ctx context.Context, op durable.Operation, in restoreInput, end *RestoreEnd,
 ) {
@@ -771,13 +769,13 @@ func (s *RestoreService) addSwapChanges(
 
 	report, err := withSwapChanges(report, op)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "the job and runner changes of a failed restore could not be read",
+		s.logger.ErrorContext(ctx, "the changes of a failed restore could not be read",
 			slog.String("restore_id", in.ID.String()), slog.String("error", durable.ErrorClass(err)))
 
 		return
 	}
 
-	if report.Jobs != nil || report.Runners != nil {
+	if report.Jobs != nil || report.Runners != nil || len(report.HeldUnits) > 0 {
 		end.DevReport = &report
 	}
 }
@@ -2077,6 +2075,10 @@ func (s *RestoreService) afterApplyEntries(
 		entries = append(entries, s.restoreAuditEntry(in, expiredUpdateLeasesAuditObject(in, kept.ExpiredUpdateLeases)))
 	}
 
+	for _, object := range heldUnitAuditObjects(in, kept.HeldUnits) {
+		entries = append(entries, s.restoreAuditEntry(in, object))
+	}
+
 	if kept.Jobs.Ended() > 0 {
 		entries = append(entries, s.restoreAuditEntry(in, endedJobsAuditObject(in, kept.Jobs)))
 	}
@@ -2105,6 +2107,25 @@ func swapCountsOf(op durable.Operation) (KeepAccessResult, error) {
 	}
 
 	return kept, nil
+}
+
+// heldUnitAuditObjects names each unit that has an open change hold after the
+// restore in, for one audit entry each. No change of such a unit starts until a
+// person releases the hold.
+func heldUnitAuditObjects(in restoreInput, units []string) []string {
+	objects := make([]string, 0, len(units))
+
+	for i, id := range units {
+		if i == MaxHeldUnits {
+			return append(objects, "restore "+in.ID.String()+" keeps a change hold on more than "+
+				strconv.Itoa(MaxHeldUnits)+" units: this entry stands for the other units")
+		}
+
+		objects = append(objects, "restore "+in.ID.String()+" keeps a change hold on the unit "+id+
+			": examine the infrastructure, then release the hold")
+	}
+
+	return objects
 }
 
 // endedJobsAuditObject returns the audit object of the count of the jobs that
@@ -2373,14 +2394,18 @@ func withPreBackupFindings(report DevStripReport, op durable.Operation) DevStrip
 	return report
 }
 
-// withSwapChanges returns report with what the swap of op did with the jobs, the
-// runners and the join tokens of the backup, and the warning of the runners and
-// the join tokens that an empty installation got back active.
+// withSwapChanges adds the held units and changes to jobs, runners and join
+// tokens to report. It warns when an empty installation got active runners
+// or open join tokens back from the backup.
 func withSwapChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
 	kept, err := swapCountsOf(op)
 	if err != nil {
 		return DevStripReport{}, err
 	}
+
+	// The extra ID signals overflow. It is not part of the report.
+	report.HeldUnits = slices.Clone(kept.HeldUnits[:min(len(kept.HeldUnits), MaxHeldUnits)])
+	report.MoreHeldUnits = len(kept.HeldUnits) > MaxHeldUnits
 
 	if !kept.Jobs.Empty() {
 		report.Jobs = &kept.Jobs

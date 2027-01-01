@@ -74,6 +74,8 @@ only if the transcript leaves doubt; most need no second pass. Tick each task wh
 
 - [ ] 5.2 From `runners` task 5.2. Use only `docs/guides/runner-pools.md` to explain why a job stays queued and which label to add. Check that the TFE agent token error gives the recovery command. Record the walk in the pull request.
 
+- [ ] change-hold 3.3 (#4843). As the on-call operator, follow only [the runner guide](../../../docs/guides/runners.md#a-change-with-no-proof-of-completion). Find the hold, check the process and provider state, decline once, then release when safe. Verify the audit reason, a denied release and that each error names a useful command. For a deleted unit, verify the deletion time and that release leaves it deleted. See the [agent transcript](../change-hold/usability.md). A person's step.
+
 ## Strictly human (needs a person, no agent counterpart)
 
 - [ ] 1.1 A person's step: confirm that the regen GitHub App, whose token `.github/workflows/auto-regen-push.yml:103` mints, has the permission Actions read and write. The token step of task 1.2 fails with a clear error when it does not. When it does not, stop and report it to the PM: a person with access to the settings of the App adds the permission. Record the result in the pull request body. Check: the pull request body states the permission of the App. The cloud agent cannot push .github/workflows. Write the full diff of the workflow file in the pull request description under the heading 'Workflow patch (apply locally)', and leave the PR as a draft. Confirmed by: A person's step.

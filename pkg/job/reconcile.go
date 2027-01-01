@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -680,6 +681,11 @@ func holdOf(err error) WaitHold {
 		if e, ok := errors.AsType[*manuallock.LockedError](err); ok {
 			h.For = string(e.Lock.Target.Kind)
 		}
+	case errors.Is(err, ErrChangeHold):
+		h.Reason = WaitChangeHold
+		if e, ok := errors.AsType[*changehold.HeldError](err); ok {
+			h.For = e.Job
+		}
 	default:
 		if e, ok := errors.AsType[*BusyError](err); ok {
 			h.For = string(e.Holder)
@@ -702,8 +708,8 @@ func (j *Job) shows(h WaitHold) bool {
 	return j.Hold() == h || h.For == "" && j.Wait == h.Reason
 }
 
-// holdBlocked shows the wait of the queued job j whose dispatch a busy unit or a
-// manual lock refused. It writes the wait and one denied entry when the job does
+// holdBlocked shows the wait of the queued job j whose dispatch a busy unit, a
+// change hold or a manual lock refused. It writes the wait and one denied entry when the job does
 // not show this wait yet, and nothing otherwise.
 func (run *reconcileRun) holdBlocked(ctx context.Context, j *Job, refusal error) {
 	h := holdOf(refusal)
@@ -1006,8 +1012,8 @@ func (run *reconcileRun) afterApply(ctx context.Context, j *Job, c *Change, err 
 	}
 }
 
-// afterRefusedDispatch handles the error of a dispatch. A busy unit, a freeze
-// and a manual lock are waits: the job stays queued, and it shows the wait and what
+// afterRefusedDispatch handles the error of a dispatch. A busy unit, a freeze,
+// a change hold and a manual lock are waits: the job stays queued, and it shows the wait and what
 // holds it. A stale plan sends the job back to its plan phase. A missing plan and a
 // unit that is gone end the job. Any other error is a failure of this pass, and the
 // job stays queued.
@@ -1019,7 +1025,7 @@ func (run *reconcileRun) afterRefusedDispatch(ctx context.Context, j *Job, err e
 		run.denyFrozen(ctx, j, err)
 
 		return false, nil
-	case errors.Is(err, ErrUnitBusy) || errors.Is(err, ErrLocked):
+	case errors.Is(err, ErrUnitBusy) || errors.Is(err, ErrLocked) || errors.Is(err, ErrChangeHold):
 		run.res.Waiting++
 
 		run.holdBlocked(ctx, j, err)

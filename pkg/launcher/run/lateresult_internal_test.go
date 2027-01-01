@@ -154,7 +154,7 @@ func TestLateResultWhenTheFirstRenewalIsRefused(t *testing.T) {
 		t.Errorf("exit code = %d, want %d", code, launcher.ExitClaimLost)
 	}
 
-	want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: true}
+	want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: true, UnstoredState: nil}
 	if len(tr.finishes) != 1 || tr.finishes[0] != want || tr.begins != 0 {
 		t.Errorf("finishes = %+v, begins = %d, want one %+v and no begin", tr.finishes, tr.begins, want)
 	}
@@ -315,7 +315,7 @@ func TestNoLateResultAfterATakenFinish(t *testing.T) {
 			t.Errorf("exit code = %d, lost = %t; want 0 after a lost claim", code, r.isLost())
 		}
 
-		want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false}
+		want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil}
 		if len(tr.finishes) != 1 || tr.finishes[0] != want {
 			t.Errorf("finishes = %+v, want one %+v", tr.finishes, want)
 		}

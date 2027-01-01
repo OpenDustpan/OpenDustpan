@@ -142,6 +142,29 @@ type Config struct {
 	// mux. A registry needs Workspaces and Versions; see
 	// workspace.NewClaimRegistry.
 	Claims *workspace.ClaimRegistry
+	// Unstored stores the recovery files of changing steps. Without it, the
+	// upload answers not-found and a finish that reports a recovery file is
+	// refused.
+	Unstored UnstoredRecorder
+}
+
+// UnstoredKept is one recovery file upload from a launcher session.
+type UnstoredKept struct {
+	Claim     job.PhaseClaim
+	Unit      identity.Object
+	SessionID string
+	Step      string
+	Body      []byte
+	SignedSHA []byte
+}
+
+// UnstoredRecorder stores and verifies the recovery files of changing steps.
+type UnstoredRecorder interface {
+	PutKept(ctx context.Context, in UnstoredKept) (job.UnstoredReceipt, error)
+	PutLost(
+		ctx context.Context, pc job.PhaseClaim, sessionID, step string, report job.UnstoredState,
+	) (job.UnstoredReceipt, error)
+	CheckFinishKept(ctx context.Context, pc job.PhaseClaim, step string, report job.UnstoredState) error
 }
 
 // JobReader is the part of job.Store that the session exchange needs.
@@ -216,6 +239,7 @@ type Handler struct {
 	proxies       *proxysessionsvc.Service
 	claims        *workspace.ClaimRegistry
 	authenticator identity.Authenticator
+	unstored      UnstoredRecorder
 }
 
 // handlerClock returns the clock of the handler. The store keeps a time at
@@ -399,6 +423,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		proxies:             cfg.Proxies,
 		claims:              cfg.Claims,
 		authenticator:       cfg.Authenticator,
+		unstored:            cfg.Unstored,
 	}
 
 	if err := h.setHandoffCheck(cfg.Handoffs); err != nil {

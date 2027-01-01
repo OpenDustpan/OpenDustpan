@@ -63,6 +63,22 @@ func (f *fakeServer) Stream(_ context.Context, req *session.StreamRequest) (*ses
 
 // servePart stores or sends a part of a plan. The caller holds the lock.
 func (f *fakeServer) servePart(req *session.StreamRequest) (*session.Response, error) {
+	if step, ok := strings.CutPrefix(req.Request.Path, "/runner/v1/session/unstored-state/"); ok {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, fmt.Errorf("body: %w", err)
+		}
+
+		if int64(len(body)) != req.Size ||
+			sum(string(body)) != req.Request.Header[protocol.HeaderContentSHA256] {
+			return refusal(401, protocol.ErrorBadProof), nil
+		}
+
+		f.unstored[step] = string(body)
+
+		return noBody(), nil
+	}
+
 	if kind, ok := strings.CutPrefix(req.Request.Path, "/runner/v1/session/plan/uploads/"); ok {
 		body, err := io.ReadAll(req.Body)
 		if err != nil {

@@ -113,8 +113,9 @@ func isLogOrPlan(kind secret.ItemKind) bool {
 	switch kind {
 	case secret.ItemKindState, secret.ItemKindPlan, secret.ItemKindJobLog:
 		return true
-	case secret.ItemKindFileSet:
-		// The file set holds the uploaded source of a run.
+	case secret.ItemKindFileSet, secret.ItemKindUnstoredState:
+		// The file set holds the uploaded source of a run, and the recovery
+		// file holds the state of a changing step while its hold stands.
 		return false
 	}
 

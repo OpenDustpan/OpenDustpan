@@ -13,6 +13,8 @@ page is relative to that prefix.
 | Method and path | Action | Answer |
 | --- | --- | --- |
 | `GET /namespaces/{namespace}/units` | `namespace:read`, then `unit:read` on each unit | One page of the units that the caller can read |
+| `GET /namespaces/{namespace}/units/{unit_id}/change-hold` | `namespace:read`, `unit:read`, `job:read` and `unit:write-forced` | The [open holds](#release-a-change-hold) of a live unit or a deleted unit selected by `deletedAt` |
+| `POST /namespaces/{namespace}/units/{unit_id}/change-hold/release` | `namespace:read`, `unit:read` and `unit:write-forced` | `204` after the release |
 | `GET /namespaces/{namespace}/units/{unit_id}/dependents` | `unit:read` on the source | Direct declared followers |
 | `GET /namespaces/-/units/{unit_id}` | `unit:read` on the unit, and `namespace:read` on its namespace | One unit |
 | `GET /namespaces/{namespace}/deleted-units` | `namespace:read`, then `unit:read` on each unit | One page of the deleted units |
@@ -95,6 +97,7 @@ The [saved views guide](../guides/saved-views.md) describes the view routes.
 | `resourceCount` | The count of resources. The field is not there when the count is not known. |
 | `lock` | `holder`, `since` (an RFC 3339 time in UTC) and `operation`. The field is not there when the unit is not locked. |
 | `lastRelease` | The last released lock of an OpenTofu workspace: `id` (the lock ID), `holder`, `releasedBy`, `releasedAt` (an RFC 3339 time in UTC) and `kind` (`normal` or `forced`). A repeated unlock of the same lock succeeds for 24 hours after `releasedAt`, because of this record. The field is not there when the workspace never released a lock, and it is never there for a Pulumi stack. The TFE workspace document does not show it. |
+| `changeHolds` | Each open change hold gives its recorded `openedAt` time in UTC and its `reason` code. The list omits job IDs. This field is absent when no opening is recorded or when you request a view at a past time. |
 | `manualLock` | The manual lock that covers the unit: `kind` (`unit`, `collection` or `namespace`), `object`, `holder`, `reason` and `since` (an RFC 3339 time in UTC). The field is not there when no manual lock covers the unit. It is separate from `lock`. |
 | `collection` | The name of the collection. The field is not there when the unit has none. |
 | `labels` | The labels of the unit, as an object of strings. The field is not there when the unit has no label. |
@@ -136,6 +139,7 @@ the unit keeps the state only if another job has it. A caller with
 | State | Meaning |
 | --- | --- |
 | `failed` | The latest change to end failed. |
+| `state-not-stored` | The last apply did not store its final state. An open `final-state-missing` or `final-state-refused` change hold records it, separately from the tool lock. |
 | `awaiting-approval` | A job of the unit waits for an approval. |
 | `apply-needed` | A change is ready and nobody applied it. |
 | `drifted` | The latest drift check found a difference. |
@@ -146,7 +150,10 @@ the unit keeps the state only if another job has it. A caller with
 | `in-sync` | The latest drift check found no difference. |
 
 The list is in the order of this table. The order is the order of the badges
-in the console. It does not rank the states.
+in the console. It does not rank the states. `state-not-stored` names a missing
+or refused final state. It stays after the tool lock ends, until a person
+reconciles the real resources and releases the hold. It is separate from
+`locked`.
 
 `locked` is in the list when the unit has a `lock` field, a `manualLock` field, or both.
 This is true for a Pulumi stack with a running update, for an OpenTofu
@@ -239,6 +246,52 @@ answer: the unit is not in the list.
 printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/units?label=app=web&label=team=payments&pageSize=50"
 ```
+
+## Release a change hold
+
+The built-in SQLite and PostgreSQL stores support release by a person.
+Both calls require the stable unit ID. Omit the query for a live unit.
+The preview gives the namespace, the unit ID and all recorded openings.
+For example, a workspace can have one opening after a restore.
+
+```json
+{"namespace":"acme","unit":"ws-1","changeHolds":[{"job":"job-a","reason":"restored","openedAt":"2026-12-01T10:00:00Z"}]}
+```
+
+If a change hold prevents the restore of a deleted unit, the server
+returns `409 change-hold.held`. The error arguments give the namespace
+and the stable unit ID in `namespace` and `unit`. If a job still runs,
+wait for it to end.
+
+For a deleted unit, copy `deletedAt` from the row with that unit ID in
+`GET /namespaces/{namespace}/deleted-units`. Send the same query on the
+preview and the release, for example `?deletedAt=2026-12-01T10:00:00Z`.
+Check that the preview returns that exact time. A stale selection returns
+`404`. Neither request falls back to a live unit. Release leaves the unit
+in deleted inventory.
+
+An opening with reason `unknown` has a code the server cannot read.
+Check the job and its effects before you decide whether to release it.
+
+Check the [effects of the interrupted change](../guides/runners.md#check-the-effects-before-another-change).
+Send the distinct job IDs from the preview and a reason of 1 to 500 characters.
+The server records the reason in the audit log. Keep secrets out of it.
+
+```json
+{"jobs":["job-a"],"reason":"The process stopped and the stored state matches the provider."}
+```
+
+The server checks the state gates for a forced unlock. A changed set of
+jobs returns `409 change-hold.changed`. A live claim, another holder's lock
+or a running job can also prevent release. Read the holds again after a
+conflict or a lost response. Never retry a release blindly.
+
+The release accepts an optional `Idempotency-Key` header. If you lose the
+response, repeat the same request with the same key, query and body.
+The server checks your permissions and the state gates again. A replay
+of a successful release returns `204` and `Idempotent-Replayed: true`.
+It does not release a new hold. A different reason or list of jobs
+with the same key returns `422`.
 
 ## Declared followers
 

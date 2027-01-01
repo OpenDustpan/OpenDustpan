@@ -825,7 +825,7 @@ func idBDone(name string, code int, reason string) StepState {
 	return StepState{
 		Name: name, State: stepDone, ExitCode: code, Reason: reason, StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "",
-		Sid: 0, Reported: true, CleanupMode: "", SweepFailure: "",
+		Sid: 0, Reported: true, CleanupMode: "", SweepFailure: "", UnstoredState: nil,
 	}
 }
 

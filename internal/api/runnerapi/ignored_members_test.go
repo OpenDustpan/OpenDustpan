@@ -72,7 +72,7 @@ func sendNewFields(t *testing.T, s *sessionEnv) {
 		protocol.PathSessionFinish,
 		newMembers(
 			t,
-			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil},
 		),
 	), http.StatusNoContent, "")
 

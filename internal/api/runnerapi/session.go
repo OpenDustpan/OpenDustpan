@@ -286,6 +286,24 @@ func (h *Handler) lookupSession(
 		return sess, nil, nil
 	}
 
+	if rt.Path == protocol.PathSessionUnstoredState && errors.Is(err, runner.ErrClaimLost) {
+		ended, endedErr := h.handoffs.EndedSession(ctx, id)
+		if endedErr != nil {
+			return runner.Session{}, nil, fmt.Errorf("look up the session of an ended claim: %w", endedErr)
+		}
+		if ended.Kind != runner.SessionKindLauncher {
+			return runner.Session{}, nil, errWrongRecoverySessionKind
+		}
+
+		sess := runner.Session{
+			ID: ended.ID, Kind: ended.Kind, Operation: string(ended.Claim.Operation), Token: ended.Claim.Token,
+			Runner: ended.Claim.Owner, Key: ended.Key, CreatedAt: time.Time{}, StepUser: nil,
+		}
+		late := &runner.LateSession{Session: sess, Job: ended.Job, Phase: -1}
+
+		return sess, late, nil
+	}
+
 	if rt.Path != protocol.PathProxyRecords || !errors.Is(err, runner.ErrClaimLost) {
 		return runner.Session{}, nil, fmt.Errorf("look up the session: %w", err)
 	}
@@ -2021,20 +2039,12 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	// The finish of an apply phase needs the accepted claim of its job. A
-	// handler with no job reader cannot read the phase kind, so it denies every
-	// finish: phaseOf refuses only a job that a restore ended, and not this case.
-	//
-	// Defense in depth: the apply gate of the claimer denies the finish of an
-	// apply phase too; this check stays so that the session layer denies alone.
-	if h.jobs == nil {
-		h.writeError(ctx, w, fmt.Errorf("%w: this server cannot read the job of a phase", runner.ErrNotFound))
-
+	if !h.checkFinishApply(w, r, &sp, c.session.Runner) {
 		return
 	}
 
-	if applyErr := h.checkApplyPhase(r, &sp, c.session.Runner); applyErr != nil {
-		h.writeError(ctx, w, applyErr)
+	if err = h.finishUnstoredState(ctx, c, &sp, unstoredStateOf(req.UnstoredState)); err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -2057,6 +2067,34 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// checkFinishApply proves that the finish names an apply phase of a job whose
+// claim is accepted. A handler with no job reader denies every finish:
+// phaseOf refuses only a job that a restore ended, and not this case.
+//
+// Defense in depth: the apply gate of the claimer denies the finish of an
+// apply phase too; this check stays so that the session layer denies alone.
+func (h *Handler) checkFinishApply(
+	w http.ResponseWriter, r *http.Request, sp *sessionPhase, runnerID string,
+) bool {
+	if h.jobs == nil {
+		h.writeError(r.Context(), w, fmt.Errorf("%w: this server cannot read the job of a phase", runner.ErrNotFound))
+
+		return false
+	}
+	if err := h.checkApplyPhase(r, sp, runnerID); err != nil {
+		h.writeError(r.Context(), w, err)
+
+		return false
+	}
+
+	return true
+}
+
+// leaseLossReporter accepts a verified loss without accepting a finish.
+type leaseLossReporter interface {
+	ReportLeaseLoss(ctx context.Context, pc job.PhaseClaim) error
+}
+
 // finishPhase ends the phase of sp with the outcome o. It refuses a success that
 // the step records or the stored plan of the job do not support.
 //
@@ -2071,7 +2109,7 @@ func (h *Handler) finishPhase(ctx context.Context, sp *sessionPhase, o job.Outco
 		}
 
 		if err = job.CheckSuccess(&j, sp.claim.Phase, sp.claim.Claim.Token); err != nil {
-			return fmt.Errorf("check the success of the phase: %w", err)
+			return h.refuseSuccess(ctx, sp, o, err)
 		}
 	}
 
@@ -2080,6 +2118,20 @@ func (h *Handler) finishPhase(ctx context.Context, sp *sessionPhase, o job.Outco
 	}
 
 	return nil
+}
+
+// refuseSuccess keeps the reported loss even though the runner has no
+// proof of success. phaseOf has checked the session and operation owner.
+// The store rechecks the fence and claim before opening anything.
+func (h *Handler) refuseSuccess(ctx context.Context, sp *sessionPhase, o job.Outcome, proofErr error) error {
+	if store, ok := h.jobs.(leaseLossReporter); ok && o.LeaseLost && errors.Is(proofErr, job.ErrUnprovenSuccess) {
+		write, cancel := context.WithTimeout(context.WithoutCancel(ctx), endRefusalReadTimeout)
+		defer cancel()
+		if err := store.ReportLeaseLoss(write, sp.claim); err != nil {
+			return fmt.Errorf("record the reported lease loss: %w", err)
+		}
+	}
+	return fmt.Errorf("check the success of the phase: %w", proofErr)
 }
 
 // recordUnprovenFinish writes the audit entry of a success that the job record
@@ -2109,7 +2161,7 @@ var stateNamePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // number of the members that the server ignored. A report with no number,
 // with a number below 0 or with no valid name of the state is not valid. A finish with no count is valid.
 func decodeFinish(body []byte) (protocol.Finish, int, error) {
-	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false}
+	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil}
 
 	ignored, err := decodeBody(body, &req)
 	if err != nil {
@@ -2121,12 +2173,38 @@ func decodeFinish(body []byte) (protocol.Finish, int, error) {
 		return req, 0, fmt.Errorf("%w: the count of the resources is not valid", runner.ErrInvalid)
 	}
 
+	if unf := unstoredStateOf(req.UnstoredState); unf != nil {
+		if err := unf.Validate(); err != nil {
+			return req, 0, fmt.Errorf("%w: the recovery file report is not valid: %w", runner.ErrInvalid, err)
+		}
+	}
+
 	return req, ignored, nil
+}
+
+// unstoredStateOf converts the wire report into the job model report.
+func unstoredStateOf(in *protocol.UnstoredState) *job.UnstoredState {
+	if in == nil {
+		return nil
+	}
+
+	var size *int64
+	if in.Size != nil {
+		v := *in.Size
+		size = &v
+	}
+
+	return &job.UnstoredState{
+		Step: in.Step, Result: in.Result, Reason: in.Reason, Size: size, SHA256: in.SHA256,
+	}
 }
 
 // outcomeOf returns the outcome of the phase that req ends.
 func outcomeOf(req *protocol.Finish) job.Outcome {
-	o := job.Outcome{Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: nil}
+	o := job.Outcome{
+		Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: nil, LeaseLost: req.LeaseLost,
+		UnstoredState: unstoredStateOf(req.UnstoredState),
+	}
 	if left := req.ResourcesLeft; left != nil && left.Count != nil {
 		o.ResourcesLeft = &job.ResourceCount{Resources: *left.Count, State: left.State}
 	}

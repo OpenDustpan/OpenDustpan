@@ -52,7 +52,7 @@ func (h *Handler) planRoutes() []Route {
 // handler streams the body and compares the hash.
 func isUpload(path string) bool {
 	return path == protocol.PathSessionLog || path == protocol.PathSessionPlanUpload ||
-		path == protocol.PathSessionSweepReport
+		path == protocol.PathSessionSweepReport || path == protocol.PathSessionUnstoredState
 }
 
 // planKindOf returns the kind of the plan part that name stands for. Only the

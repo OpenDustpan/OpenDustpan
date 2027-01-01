@@ -829,6 +829,7 @@ type Server struct {
 	// reconciler does the periodic work of the job model: the schedule
 	// job.reconcile. It is nil without a job store or a namespace service.
 	reconciler *job.Reconciler
+	holdSweep  *holdSweep
 	// artifactSweeper deletes the plan and log blobs of jobs that no row names:
 	// the schedule job.artifact-sweep. It is nil without the ports that it
 	// needs.
@@ -904,6 +905,7 @@ type Server struct {
 
 // services holds the domain services that NewServer wires together.
 type services struct {
+	holdRelease *holdReleaseInputs
 	// forgeSvc is the Git host service, or nil when no Git host store is set.
 	// prepareBackground sets it.
 	forgeSvc   *forge.Service
@@ -1090,7 +1092,7 @@ func defaultSettings() *settings {
 		operationLease: 0,
 		watch:          nil,
 		builtinStore: builtinStoreSettings{
-			source: builtinStoreNone, path: "", dsn: "", config: defaultStoreConfig(), handle: nil,
+			source: builtinStoreNone, path: "", dsn: "", config: defaultStoreConfig(), handle: nil, jobs: nil,
 			open: nil, close: nil,
 		},
 		observed: nil,
@@ -1485,6 +1487,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable: cfg.durableStore, sourceSweeper: workers.sourceSweeper,
 		durableOwner: cfg.instanceID, profilePurger: workers.purger, sourceFetches: workers.fetches,
+		holdSweep:  newHoldSweep(cfg),
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
 		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
 		itemKeyCleaner:    workers.itemKeys,
@@ -1854,7 +1857,7 @@ func newNeutralHandlers(
 ) (neutralHandlers, error) {
 	onFailure := func() { observed.IncAuditAppendFailure() }
 
-	units, err := newInventoryHandler(svc, cfg, onFailure)
+	units, err := inventoryWithHolds(svc, cfg, onFailure)
 	if err != nil {
 		return neutralHandlers{}, err
 	}
@@ -2320,6 +2323,13 @@ func newTFEHandler(
 		return nil, fmt.Errorf("tfe api: %w", err)
 	}
 
+	if svc.holdRelease != nil {
+		release, releaseErr := serverHoldService(&svc, cfg)
+		if releaseErr != nil {
+			return nil, releaseErr
+		}
+		handler.SetHoldRelease(release)
+	}
 	handler.SetFreshPolicy(freshPolicyOf(cfg))
 
 	return handler, nil
@@ -2462,7 +2472,7 @@ func checkAuditStores(cfg *settings) error {
 // state with secrets.
 func newWorkspaceService(
 	cfg *settings, namespaces *namespace.Service, secrets *secret.Service, manual *manuallock.Service,
-) (*workspace.Service, error) {
+) (*workspace.Service, *workspace.Config, error) {
 	var locks workspace.ManualLocks
 	if manual != nil {
 		locks = manual
@@ -2477,17 +2487,17 @@ func newWorkspaceService(
 
 	refusals, err := blobRefusals(cfg, workspace.StateBlobFamily())
 	if err != nil {
-		return nil, fmt.Errorf("workspace service: %w", err)
+		return nil, nil, fmt.Errorf("workspace service: %w", err)
 	}
 
 	sweepPrincipal, err := housekeepingPrincipalOf("blob-sweep")
 	if err != nil {
-		return nil, fmt.Errorf("workspace service: %w", err)
+		return nil, nil, fmt.Errorf("workspace service: %w", err)
 	}
 
 	sweepAudit, err := serverAuditOf(cfg.namespaceStore)
 	if err != nil {
-		return nil, fmt.Errorf("workspace service: %w", err)
+		return nil, nil, fmt.Errorf("workspace service: %w", err)
 	}
 
 	config := workspace.Config{
@@ -2520,10 +2530,10 @@ func newWorkspaceService(
 		workspaces, err = workspace.NewService(config)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("workspace service: %w", err)
+		return nil, nil, fmt.Errorf("workspace service: %w", err)
 	}
 
-	return workspaces, nil
+	return workspaces, &config, nil
 }
 
 // noCollections is the membership of a store that holds no collections.
@@ -2552,7 +2562,7 @@ func clockOf(cfg *settings) func() time.Time {
 func newUpdateService(
 	cfg *settings, namespaces *namespace.Service, journal *stack.JournalEntries, tokens *accesstoken.Service,
 	manual *manuallock.Service,
-) (*stack.Updates, error) {
+) (*stack.Updates, *stack.UpdatesConfig, error) {
 	var checker stack.TokenChecker
 	if tokens != nil {
 		checker = tokens
@@ -2576,20 +2586,20 @@ func newUpdateService(
 
 	sealer, err := newItemSealer(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("update service: %w", err)
+		return nil, nil, fmt.Errorf("update service: %w", err)
 	}
 
 	sweepPrincipal, err := housekeepingPrincipalOf("checkpoint-sweep")
 	if err != nil {
-		return nil, fmt.Errorf("update service: %w", err)
+		return nil, nil, fmt.Errorf("update service: %w", err)
 	}
 
 	sweepAudit, err := serverAuditOf(cfg.namespaceStore)
 	if err != nil {
-		return nil, fmt.Errorf("update service: %w", err)
+		return nil, nil, fmt.Errorf("update service: %w", err)
 	}
 
-	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+	config := stack.UpdatesConfig{
 		SupersededGrace: supersededGraceOf(newSettingService(cfg, cfg.namespaceStore)),
 		CheckpointSweep: stack.SweepAccess{
 			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
@@ -2613,12 +2623,13 @@ func newUpdateService(
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 		Sealer:             sealer,
-	})
+	}
+	updates, err := stack.NewUpdates(config)
 	if err != nil {
-		return nil, fmt.Errorf("update service: %w", err)
+		return nil, nil, fmt.Errorf("update service: %w", err)
 	}
 
-	return updates, nil
+	return updates, &config, nil
 }
 
 // checkTLSAndAllowlist validates the TLS pair, the IP allowlist switch and the
@@ -2680,7 +2691,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		return services{}, err
 	}
 
-	updates, err := newUpdateService(cfg, namespaces, journal, tokens, manual)
+	updates, writer, err := newUpdateService(cfg, namespaces, journal, tokens, manual)
 	if err != nil {
 		return services{}, err
 	}
@@ -2709,12 +2720,13 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		return services{}, fmt.Errorf("secret service: %w", err)
 	}
 
-	workspaces, err := newWorkspaceService(cfg, namespaces, secrets, manual)
+	workspaces, states, err := newWorkspaceService(cfg, namespaces, secrets, manual)
 	if err != nil {
 		return services{}, err
 	}
 
 	return services{
+		holdRelease: holdReleaseInputsOf(cfg, authz, states, writer),
 		forgeSvc:    nil,
 		manualLocks: manual,
 		namespaces:  namespaces,
@@ -3768,7 +3780,7 @@ func checkRetention(d time.Duration) error {
 // tool (ADR 47). Every SQL adapter also reads the deleted units through the
 // inventory reader. A custom reader that keeps no deleted units fails here
 // with a clear error.
-func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Handler, error) {
+func newInventoryHandler(svc services, cfg *settings, onFailure func()) (*inventoryapi.Handler, error) {
 	neutralAudit, err := auditStoreOf(cfg)
 	if err != nil {
 		return nil, err

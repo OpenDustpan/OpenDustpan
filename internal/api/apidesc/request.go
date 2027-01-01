@@ -289,12 +289,13 @@ var requestHeaders = map[string]string{
 	CSRFHeader:        "the security scheme csrfHeader",
 	// The headers below change no answer of a route, or only name where the
 	// request comes from. The description has no place for them.
-	"Dustpan-Channel": "not described: the audit record only",
-	"User-Agent":      "not described: the audit record only",
-	"Origin":          "not described: set by the browser; the server checks it against the allowed origins",
-	"Sec-Fetch-Site":  "not described: set by the browser; the server refuses a cross-site request with a session",
-	"Forwarded":       "not described: set by the proxy that the server trusts, for the address of the client",
-	"X-Forwarded-For": "not described: set by the proxy that the server trusts, for the address of the client",
+	"Dustpan-Channel":            "not described: the audit record only",
+	"User-Agent":                 "not described: the audit record only",
+	"Origin":                     "not described: set by the browser; the server checks it against the allowed origins",
+	"Sec-Fetch-Site":             "not described: set by the browser; the server refuses a cross-site request with a session",
+	"Forwarded":                  "not described: set by the proxy that the server trusts, for the address of the client",
+	"X-Forwarded-For":            "not described: set by the proxy that the server trusts, for the address of the client",
+	"X-Dustpan-Break-Glass-Pass": "not described: a break-glass pass for the state.write gate",
 }
 
 // requestCookies lists the cookies that a handler, or a helper that a handler

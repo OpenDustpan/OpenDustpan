@@ -143,6 +143,13 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 		})
 	}
 
+	if s.holdSweep != nil {
+		specs = append(specs, durable.ScheduleSpec{
+			Name: holdSweepName, Kind: kindHoldSweep, Version: jobScheduleVersion,
+			Interval: job.ReconcileInterval, Input: nil,
+		})
+	}
+
 	if s.reconciler != nil {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: job.ReconcileName, Kind: job.KindReconcile, Version: job.ReconcileVersion,
@@ -225,6 +232,10 @@ func (s *Server) jobKinds() []durable.KindSpec {
 
 	if s.chain != nil {
 		kinds = append(kinds, jobKind(kindAuditChain, s.chain.check))
+	}
+
+	if s.holdSweep != nil {
+		kinds = append(kinds, s.holdSweep.kind())
 	}
 
 	if s.reconciler != nil {

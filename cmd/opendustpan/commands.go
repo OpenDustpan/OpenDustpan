@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/cli"
@@ -29,6 +30,10 @@ func commandTable() cli.Table {
 		cli.PlacementDeleteCommand(cli.PlacementDelete),
 		cli.RunnerPoolsListCommand(cli.RunnerPoolsList),
 		cli.JobPlanCommand(cli.JobPlan),
+		cli.JobUnstoredShowCommand(cli.JobUnstored("show")),
+		cli.JobUnstoredReadCommand(cli.JobUnstored("read")),
+		cli.JobUnstoredStoreCommand(cli.JobUnstored("store")),
+		cli.ReleaseHoldCommand(cli.ReleaseHold(os.Stdin)),
 		cli.UpgradeCheckCommand(func(
 			ctx context.Context, args []string, stdout, stderr io.Writer,
 		) error {

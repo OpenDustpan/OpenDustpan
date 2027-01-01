@@ -253,6 +253,18 @@ func TestForceUnlockWithFailedPutLeavesNoFence(t *testing.T) {
 		t.Fatalf("push v1: %v", err)
 	}
 
+	failingSvc, failing := failedFenceService(t, f)
+	_, _, err := failingSvc.ForceUnlock(ctx, f.ws.ID, "admin", noOverrides(), nil, forceEntry())
+	if !errors.Is(err, errPutFailed) {
+		t.Fatalf("force unlock with a failed content write: err = %v, want the failed write", err)
+	}
+
+	assertFailedFenceCleanup(t, f, failing)
+}
+
+func failedFenceService(t *testing.T, f fixture) (*workspace.Service, *failPutBlobs) {
+	t.Helper()
+
 	failing := &failPutBlobs{Store: f.blobs, mu: sync.Mutex{}, keys: nil}
 
 	failingSvc, err := workspace.NewService(workspace.Config{
@@ -277,11 +289,12 @@ func TestForceUnlockWithFailedPutLeavesNoFence(t *testing.T) {
 		t.Fatalf("service: %v", err)
 	}
 
-	_, _, err = failingSvc.ForceUnlock(ctx, f.ws.ID, "admin", noOverrides(), nil, forceEntry())
-	if !errors.Is(err, errPutFailed) {
-		t.Fatalf("force unlock with a failed content write: err = %v, want the failed write", err)
-	}
+	return failingSvc, failing
+}
 
+func assertFailedFenceCleanup(t *testing.T, f fixture, failing *failPutBlobs) {
+	t.Helper()
+	ctx := t.Context()
 	keys := failing.attempted()
 	if len(keys) != 1 {
 		t.Fatalf("attempted content writes = %d, want 1", len(keys))
@@ -453,5 +466,71 @@ func sweepUnnamedBlobs(t *testing.T, f fixture, blobs blob.Store) {
 		if err := blobs.Delete(ctx, listed[i].Key); err != nil {
 			t.Errorf("delete %s: %v", listed[i].Key, err)
 		}
+	}
+}
+
+// TestBuildFenceWithoutLock separates preparation from publication. A tool
+// can release its lock before a person examines a change hold. The server
+// can still prepare a fence from the sealed state without taking a lock.
+func TestBuildFenceWithoutLock(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newSealFixture(t)
+	// Exercise an existing state beyond the initial upload.
+	content := strings.Replace(stateDoc, `"serial":1`, `"serial":7`, 1)
+	f.pushSealed(t, content, nil, 7)
+
+	w, err := f.sealed.GetByID(ctx, f.ws.ID)
+	if err != nil || w.Lock.Locked() {
+		t.Fatalf("workspace after the ordinary unlock: locked = %t, %v", w.Lock.Locked(), err)
+	}
+
+	cur, err := f.store.CurrentStateVersion(ctx, w.ID)
+	if err != nil {
+		t.Fatalf("current state: %v", err)
+	}
+
+	candidate, plain, err := workspace.BuildFenceForTest(ctx, f.sealed, w, cur, "admin")
+	if err != nil {
+		t.Fatalf("build the fence: %v", err)
+	}
+
+	assertPreparedLineage(t, plain, cur.Lineage, &candidate)
+
+	if candidate.LockID != "" || candidate.UnlockedWrite || !candidate.Sealed || candidate.FenceBy != "admin" {
+		t.Fatal("the candidate must be a sealed fence with no lock or unlocked-write override")
+	}
+
+	after, err := f.store.CurrentStateVersion(ctx, w.ID)
+	if err != nil || after.ID != cur.ID {
+		t.Fatalf("current version after preparation = %s, %v, want %s", after.ID, err, cur.ID)
+	}
+
+	if _, err := f.store.GetStateVersion(ctx, candidate.ID); !errors.Is(err, workspace.ErrStateVersionNotFound) {
+		t.Fatalf("the candidate before staging = %v, want no stored row", err)
+	}
+}
+
+func assertPreparedLineage(t *testing.T, plain []byte, previous string, candidate *workspace.StateVersion) {
+	t.Helper()
+
+	var doc struct {
+		Lineage   string            `json:"lineage"`
+		Resources []json.RawMessage `json:"resources"`
+	}
+	if err := json.Unmarshal(plain, &doc); err != nil {
+		t.Fatalf("read candidate: %v", err)
+	}
+
+	if candidate.Status != workspace.StatusPending {
+		t.Fatalf("candidate status = %s, want pending", candidate.Status)
+	}
+
+	if doc.Lineage == "" || doc.Lineage == "lin-old" || doc.Lineage == previous || doc.Lineage != candidate.Lineage {
+		t.Fatalf("candidate lineage = %q, want a new lineage in the document and its row", doc.Lineage)
+	}
+	if len(doc.Resources) != 1 || !strings.Contains(string(doc.Resources[0]), "null_resource") {
+		t.Fatal("the fence lost the resource")
 	}
 }

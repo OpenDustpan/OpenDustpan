@@ -112,6 +112,14 @@ func (m *MemorySealer) SealContent(
 	return bytes.NewReader(aead.Seal(nonce, nonce, plain, memoryAAD(ref, binding))), nil
 }
 
+// SealPreparedContent implements secret.ItemSealer: the MemorySealer keeps the
+// key before any store writes its record, so it seals as SealContent does.
+func (m *MemorySealer) SealPreparedContent(
+	ctx context.Context, p secret.PreparedItemKey, binding []byte, r io.Reader,
+) (io.Reader, error) {
+	return m.SealContent(ctx, p.Ref(), binding, r)
+}
+
 // OpenContent implements secret.ItemSealer. It returns secret.ErrDecrypt for
 // content of another item or binding, or changed content.
 func (m *MemorySealer) OpenContent(

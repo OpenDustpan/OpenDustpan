@@ -128,12 +128,14 @@ const (
 	ItemKindJobLog ItemKind = "job-log"
 	// ItemKindFileSet is the tar file of one uploaded file set.
 	ItemKindFileSet ItemKind = "file-set"
+	// ItemKindUnstoredState is one kept recovery file of a changing step.
+	ItemKindUnstoredState ItemKind = "unstored-state"
 )
 
 // Valid reports whether k is one of the item kinds.
 func (k ItemKind) Valid() bool {
 	switch k {
-	case ItemKindState, ItemKindPlan, ItemKindJobLog, ItemKindFileSet:
+	case ItemKindState, ItemKindPlan, ItemKindJobLog, ItemKindFileSet, ItemKindUnstoredState:
 		return true
 	default:
 		return false

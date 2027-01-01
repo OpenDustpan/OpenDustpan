@@ -345,7 +345,7 @@ func (w *abandonWorld) deliver(t *testing.T) (job.ID, string) {
 		t.Fatalf("record the delivery: %v", err)
 	}
 
-	success := job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}
+	success := job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil}
 	if err = w.cfg.jobClaimer(noGates{}).Finish(ctx, claim, success); err != nil {
 		t.Fatalf("finish the phase: %v", err)
 	}

@@ -224,6 +224,7 @@ func TestStepStateRootRefusesEscape(t *testing.T) {
 		Name: "../escape", State: stepDone, ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
 		Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	})
 	if err == nil {
 		t.Fatal("writeFile = nil error, want the os root to refuse the escape")
@@ -244,6 +245,7 @@ func TestStepStateValidateRefusesAHostileName(t *testing.T) {
 		Name: "../x", State: stepDone, ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
 		Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	}
 
 	if err := st.validate(); !errors.Is(err, ErrStepID) {
@@ -383,6 +385,7 @@ func checkWriteFileFails(t *testing.T, op string) {
 		Name: "step", State: stepDone, ExitCode: 1, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
 		Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	}
 	if err = store.Store("step", previous); err != nil {
 		t.Fatalf("store the previous state: %v", err)
@@ -445,6 +448,7 @@ func TestStepStoreFailTempReportsTheRemoveError(t *testing.T) {
 		Name: "step", State: stepDone, ExitCode: 1, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
 		Reported: false, CleanupMode: "", SweepFailure: "",
+		UnstoredState: nil,
 	}
 	if err = store.Store("step", previous); err != nil {
 		t.Fatalf("store the previous state: %v", err)
@@ -638,6 +642,7 @@ func TestStepStateRefusesABadSweepValue(t *testing.T) {
 				Name: "step", State: stepDone, ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
 				NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "",
 				Sid: 0, Reported: false, CleanupMode: tt.mode, SweepFailure: tt.failure,
+				UnstoredState: nil,
 			}
 
 			err := st.validate()

@@ -12,9 +12,11 @@ import (
 	"regexp"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdcaller"
 	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -361,6 +363,10 @@ func (h *Handler) writeLockRefusal(ctx context.Context, c lockCall, err error) {
 		return
 	}
 
+	if h.writeChangeHold(ctx, c.w, c.p, c.obj.WithUnitID(c.id.String()), err) {
+		return
+	}
+
 	lock, ok := workspace.RefusingLock(err)
 	if !ok {
 		ws, readErr := h.lockTarget(ctx, c.id, c.obj)
@@ -480,9 +486,23 @@ func (h *Handler) recordLockBindingDenied(r *http.Request, p identity.Principal,
 // forceUnlockAttributes holds the attributes of a force-unlock body. Every
 // attribute is optional.
 type forceUnlockAttributes struct {
+	// Jobs binds a hold release to the openings the person saw.
+	Jobs []string `json:"jobs"`
+
 	Reason     string `json:"reason"`
 	LockID     string `json:"lock-id"`     //nolint:tagliatelle // The TFE wire name; it must not change.
 	LockHolder string `json:"lock-holder"` //nolint:tagliatelle // The TFE wire name; it must not change.
+}
+
+func (attrs forceUnlockAttributes) expectedLock() workspace.Lock {
+	return workspace.Lock{
+		LockedAt: time.Time{},
+		ID:       attrs.LockID,
+		Holder:   attrs.LockHolder,
+		Reason:   "",
+		TokenID:  "",
+		JobID:    "",
+	}
 }
 
 // forceUnlockData holds the data object of a force-unlock body.
@@ -491,7 +511,7 @@ type forceUnlockData struct {
 }
 
 // forceUnlockBody is the body of a force-unlock request. `tofu force-unlock`
-// sends none. Every field other than data.attributes is ignored.
+// sends none. Requests that name jobs require the exact fields.
 type forceUnlockBody struct {
 	Data forceUnlockData `json:"data"`
 }
@@ -508,7 +528,7 @@ func parseForceUnlock(body []byte) (forceUnlockAttributes, error) {
 	}
 
 	var req forceUnlockBody
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeForceUnlock(body, &req); err != nil {
 		return none, errInvalidBody
 	}
 
@@ -534,6 +554,29 @@ func forceUnlockEntry(r *http.Request, p identity.Principal, obj identity.Object
 	})
 }
 
+func readForceUnlockAttributes(w http.ResponseWriter, r *http.Request) (forceUnlockAttributes, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		return forceUnlockAttributes{}, errInvalidBody
+	}
+
+	return parseForceUnlock(body)
+}
+
+// forceUnlockContext keeps the credential check and any agent declaration
+// through the SQL hold check. The audit entry records only API or console
+// for this route. A client header may restrict access but never grant it.
+func forceUnlockContext(
+	ctx context.Context, r *http.Request, p identity.Principal, entry *audit.Entry,
+) context.Context {
+	ctx = workspace.WithJob(ctx, p.JobMark())
+	if !holdcaller.Person(r, p, entry) {
+		return changehold.RestrictHeldUnlock(ctx)
+	}
+
+	return ctx
+}
+
 // forceUnlockWorkspace serves POST
 // /api/v2/workspaces/{id}/actions/force-unlock. It releases the lock whoever
 // holds it. The body is optional: `tofu force-unlock` sends none. A body can
@@ -554,17 +597,16 @@ func (h *Handler) forceUnlockWorkspace(
 	ctx := r.Context()
 	id := workspace.ID(r.PathValue("id"))
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	attrs, err := readForceUnlockAttributes(w, r)
 	if err != nil {
-		h.writeError(ctx, w, errInvalidBody)
-
+		h.recordHoldUnlockDenial(r, p, obj, classify(err).code, "invalid force-unlock request")
+		h.writeError(ctx, w, err)
 		return
 	}
-
-	attrs, err := parseForceUnlock(body)
-	if err != nil {
-		h.writeError(ctx, w, err)
-
+	// A caller naming jobs requests only an atomic hold release. Even a
+	// missing hold or a lost response must never trigger a second unlock.
+	if attrs.Jobs != nil {
+		h.forceReleaseHolds(w, r, p, obj, attrs)
 		return
 	}
 
@@ -598,22 +640,21 @@ func (h *Handler) forceUnlockWorkspace(
 	// release, and a failed entry stops it (ADR 41, decision 5).
 	record := func() error { return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "") }
 
-	expect := workspace.Lock{
-		LockedAt: time.Time{},
-		ID:       attrs.LockID,
-		Holder:   attrs.LockHolder,
-		Reason:   "",
-		TokenID:  "",
-		JobID:    "",
-	}
-
+	entry := forceUnlockEntry(r, p, obj, attrs.Reason)
 	unlocked, _, err := h.workspaces.ForceUnlockLock(
-		workspace.WithJob(ctx, p.JobMark()), id, expect, p.Subject, allow, record,
-		forceUnlockEntry(r, p, obj, attrs.Reason),
+		forceUnlockContext(ctx, r, p, &entry), id, attrs.expectedLock(), p.Subject, allow, record, entry,
 	)
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.rules().RecordJobUnlockRefusal(ctx, r, p, obj, err)
+		if detail, held := tofuunit.ForceUnlockRefusal(err); held {
+			h.writeClassError(ctx, w, errorClass{
+				status: http.StatusConflict, title: titleConflict, detail: detail,
+				code: errcode.WorkspaceLocked, args: nil,
+			})
+			return
+		}
+
 		h.writeError(ctx, w, err)
 
 		return

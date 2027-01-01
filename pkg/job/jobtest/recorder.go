@@ -891,7 +891,7 @@ func testWritesAfterEnd(t *testing.T, h RecorderHarness) {
 		err := h.Claimer.Finish(
 			t.Context(),
 			a.Claim,
-			job.Outcome{Succeeded: false, Message: "stopped", ResourcesLeft: nil},
+			job.Outcome{LeaseLost: false, Succeeded: false, Message: "stopped", ResourcesLeft: nil, UnstoredState: nil},
 		)
 		if err != nil {
 			t.Fatalf("%s: Finish = %v", w.name, err)

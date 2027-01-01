@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -77,7 +78,7 @@ func checkHolds(t *testing.T, s *queuedStore, want []job.WaitHold) {
 		}
 
 		e := s.held[i]
-		if e.Outcome != audit.OutcomeDenied || !strings.Contains(e.Reason, string(job.WaitUnitBusy)) ||
+		if e.Outcome != audit.OutcomeDenied || !strings.Contains(e.Reason, string(want[i].Reason)) ||
 			strings.Contains(e.Reason, "\n") || strings.Contains(e.Reason, "second line") {
 			t.Fatalf("entry = %s, %q; want a denied entry with the wait reason and no text of the error",
 				e.Outcome, e.Reason)
@@ -100,6 +101,12 @@ func TestReconcileShowsTheWait(t *testing.T) {
 	busy, hostile := new(job.BusyError), new(job.BusyError)
 	busy.Holder, hostile.Holder = "job-1", "job-1\nlevel=error"
 
+	held := job.WaitHold{Reason: job.WaitChangeHold, For: "job-3"}
+	change := fmt.Errorf("%w: %w", job.ErrChangeHold, &changehold.HeldError{
+		Noun: "Workspace", Name: "network", Namespace: "acme", UnitID: "unt-abc", Job: held.For, Running: false,
+		OpenCode: "",
+	})
+
 	driver := fmt.Errorf("%w: %w", job.ErrUnitBusy, errFreezeReadBroken)
 
 	tests := []struct {
@@ -108,6 +115,9 @@ func TestReconcileShowsTheWait(t *testing.T) {
 		refusal error
 		want    []job.WaitHold
 	}{
+		{"a change hold replaces a busy unit", busyHold, change, []job.WaitHold{held}},
+		{"the same change hold", held, change, nil},
+		{"a change hold without a job", none, job.ErrChangeHold, []job.WaitHold{{Reason: job.WaitChangeHold, For: ""}}},
 		{"the first refusal", none, busy, []job.WaitHold{busyHold}},
 		{"the same holder", busyHold, busy, nil},
 		{"another holder", busyOther, busy, []job.WaitHold{busyHold}},

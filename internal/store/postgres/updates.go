@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
@@ -280,6 +281,10 @@ func startVersion(
 		return 0, err
 	}
 
+	by := changehold.Write{Job: u.JobID, NewClaim: false}
+	if err := refuseUnderHold(ctx, q, by, holdUnitOfStack(u.Ref, stackID), stack.ErrUpdateConflict); err != nil {
+		return 0, err
+	}
 	if err := refuseStartAfterGateChange(ctx, q, u.Ref); err != nil {
 		return 0, err
 	}
@@ -425,6 +430,14 @@ func saveUpdateTx(ctx context.Context, tx unitStateTx, save updateSave) error {
 	if save.leased {
 		if jobErr := checkSaveOwner(ctx, q, locked.ID, save); jobErr != nil {
 			return jobErr
+		}
+	}
+
+	// Defense in depth: a hold can open after the checkpoint build.
+	// A cancel without a journal never runs that build.
+	if u.Status == stack.StatusCanceled {
+		if holdErr := refusePulumiCancel(ctx, q, u.Ref, locked.ID); holdErr != nil {
+			return holdErr
 		}
 	}
 
@@ -663,6 +676,8 @@ func (s *Store) PutCheckpoint(ctx context.Context, cp stack.Checkpoint, fence na
 		return writeErr
 	})
 	if err != nil {
+		s.recordCheckpointRefusal(ctx, fence, cp.Ref, cp.Update)
+
 		return false, err
 	}
 
@@ -723,7 +738,7 @@ func (s *Store) writeCheckpoint(
 		}
 	}
 
-	return upsertCheckpoint(ctx, tx, cp, stackID, row)
+	return by.upsertCheckpoint(ctx, tx, cp, stackID, row)
 }
 
 // writeBuiltCheckpoint writes the checkpoint row of the built checkpoint of a
@@ -735,10 +750,17 @@ func (s *Store) writeCheckpoint(
 func (s *Store) writeBuiltCheckpoint(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
 ) (bool, error) {
+	// Defense in depth: the later check at the end of the update
+	// cannot undo this transaction, which removes the journal.
+	if err := refusePulumiCancel(ctx, tx.q, cp.Ref, stackID); err != nil {
+		return false, err
+	}
+
 	// This write does not check the job that started the update: the built
 	// checkpoint holds only batches that the store accepted while the claim of
 	// the job lived, and a cancel by a person builds it after the job ended.
-	if _, err := checkCheckpointWrite(ctx, tx, cp, stackID, row); err != nil {
+	by, err := checkCheckpointWrite(ctx, tx, cp, stackID, row)
+	if err != nil {
 		return false, err
 	}
 
@@ -751,7 +773,7 @@ func (s *Store) writeBuiltCheckpoint(
 		return finishCheckpointWrite(ctx, tx, cp, true)
 	}
 
-	return upsertCheckpoint(ctx, tx, cp, stackID, row)
+	return by.upsertCheckpoint(ctx, tx, cp, stackID, row)
 }
 
 // checkCheckpointWrite checks the key, the lease and the kind of the update of
@@ -805,7 +827,7 @@ func sequenceWrite(
 // upsertCheckpoint upserts the row of the write and checks the attempt window
 // of cp against the clock of the database. A write that lost the race reads
 // the row of the update for its answer.
-func upsertCheckpoint(
+func (by updateJob) upsertCheckpoint(
 	ctx context.Context, tx unitStateTx, cp stack.Checkpoint, stackID string, row codec.CheckpointRow,
 ) (bool, error) {
 	write, err := putCheckpointRow(ctx, tx, cp, stackID, row)
@@ -814,7 +836,18 @@ func upsertCheckpoint(
 	}
 
 	if write.checked {
-		return write.known, nil
+		if by.id == "" {
+			return write.known, nil
+		}
+
+		markErr := tx.q.MarkStackHoldStored(ctx, db.MarkStackHoldStoredParams{
+			UnitID: stackID, JobID: by.id, OperationID: by.claim.Operation, ClaimToken: by.claim.Token,
+		})
+		if markErr != nil {
+			return false, fmt.Errorf("record stack state for change hold: %w", markErr)
+		}
+
+		// The hold write can wait for a lock. Check the attempt again below.
 	}
 
 	return finishCheckpointWrite(ctx, tx, cp, write.known)
@@ -999,6 +1032,10 @@ func (s *Store) CheckpointByVersion(
 		return stack.Checkpoint{}, fmt.Errorf("select checkpoint: %w", readConflict(err))
 	}
 
+	return decodeVersionCheckpoint(row, ref)
+}
+
+func decodeVersionCheckpoint(row db.GetCheckpointByVersionRow, ref stack.Ref) (stack.Checkpoint, error) {
 	return codec.FromCheckpointRow(codec.CheckpointRow{
 		StackID:       row.StackID,
 		NamespaceID:   row.NamespaceID,
@@ -1591,5 +1628,12 @@ func markSuperseded(
 
 // clampInt32 bounds n to the range of a PostgreSQL integer parameter.
 func clampInt32(n int) int32 {
-	return int32(max(min(n, math.MaxInt32), 0))
+	if n < 0 {
+		return 0
+	}
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+
+	return int32(n)
 }

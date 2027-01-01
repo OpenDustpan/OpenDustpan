@@ -648,23 +648,6 @@ func sqliteOutputSharingBackupTables() []sqliteBackupTable {
 func sqliteControlTables() []sqliteBackupTable {
 	core := []sqliteBackupTable{
 		{
-			table: backup.TableDurableOperations,
-			columns: []string{
-				"id", "start_key", backupColKind, "input", backupColVersion, "state", colAttempt, "expiries",
-				"living_expiries", "deadline_releases", "failures", "last_error", "claim_owner", backupColClaimToken,
-				"claim_expires_at_ms", "cancel_requested", "cancel_requested_at_ms", "not_before_ms", "created_at_ms",
-				"updated_at_ms", "required_labels", "avoid_owners", "avoid_until_ms",
-			},
-		},
-		{
-			table:   backup.TableDurableSteps,
-			columns: []string{backupColOperationID, "name", "seq", "result", "done_at_ms"},
-		},
-		{
-			table:   backup.TableDurableSchedules,
-			columns: []string{"name", "interval_ms", "next_run_at_ms", "last_claimed_at_ms"},
-		},
-		{
 			table:   backup.TableSignInFailures,
 			columns: []string{"source", "window_end_ms", "count"},
 		},
@@ -699,10 +682,52 @@ func sqliteControlTables() []sqliteBackupTable {
 	}
 
 	return slices.Concat(
-		core, sqliteRevocationControlTables(), sqliteAgreementControlTables(),
+		sqliteDurableControlTables(), core, sqliteRevocationControlTables(), sqliteAgreementControlTables(),
 		sqliteBlobDeleteLeaseControlTables(), sqliteRunnerControlTables(),
 		sqliteNameLockControlTables(), sqliteMFAControlTables(),
 	)
+}
+
+// sqliteDurableControlTables lists the columns of operations, steps and schedules.
+func sqliteDurableControlTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: backup.TableDurableOperations,
+			columns: []string{
+				"id",
+				"start_key",
+				backupColKind,
+				"input",
+				backupColVersion,
+				"state",
+				colAttempt,
+				"expiries",
+				"living_expiries",
+				"deadline_releases",
+				"failures",
+				"last_error",
+				"claim_owner",
+				backupColClaimToken,
+				"claim_expires_at_ms",
+				"cancel_requested",
+				"cancel_requested_at_ms",
+				"not_before_ms",
+				"created_at_ms",
+				"updated_at_ms",
+				"required_labels",
+				"avoid_owners",
+				"avoid_until_ms",
+			},
+		},
+		{
+			table:   backup.TableDurableSteps,
+			columns: []string{backupColOperationID, "name", "seq", "result", "done_at_ms"},
+		},
+		{
+			table:   backup.TableDurableSchedules,
+			columns: []string{"name", "interval_ms", "next_run_at_ms", "last_claimed_at_ms"},
+		},
+	}
 }
 
 // sqliteNameLockControlTables lists the columns of the counts of the lockout
@@ -802,8 +827,14 @@ func sqliteSweepTables() []sqliteBackupTable {
 			columns: []string{"id", "after_job_id", backupColUpdatedAtMs},
 		},
 		{
-			table:   backup.TableRegistryBlobHolds,
-			columns: []string{backupColNamespaceID, "sha256", backupColHolder, backupColPurpose, backupColExpiresAtMs},
+			table: backup.TableRegistryBlobHolds,
+			columns: []string{
+				backupColNamespaceID,
+				backupColSHA256,
+				backupColHolder,
+				backupColPurpose,
+				backupColExpiresAtMs,
+			},
 		},
 	}
 }
@@ -905,6 +936,14 @@ func sqliteUploadAttemptTables() []sqliteBackupTable {
 }
 
 // backupColClaimToken is the column that holds the token of a claim.
+const (
+	backupColAttemptID  = "attempt_id"
+	backupColSessionID  = "session_id"
+	backupColStoredSize = "stored_size"
+	backupColStoredMD5  = "stored_md5"
+	backupColStep       = "step"
+)
+
 const backupColClaimToken = "claim_token"
 
 // sqliteDurableExpiries is the emptied table of the counted expiries.
@@ -1002,7 +1041,7 @@ func sqliteAgentEmptiedTables() []sqliteBackupTable {
 		},
 		{
 			table:   "agent_probes",
-			columns: []string{backupColProbeID, "started_at_ms", "document_hash", backupColState},
+			columns: []string{backupColProbeID, backupColStartedAtMs, "document_hash", backupColState},
 		},
 	}
 }
@@ -1041,7 +1080,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 				"job_id",
 				"trigger_name",
 				backupColState,
-				"started_at_ms",
+				backupColStartedAtMs,
 				backupColEndedAtMs,
 				"lease_ends_at_ms",
 				"renewed_at_ms",
@@ -1070,7 +1109,7 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				backupColCreatedAtMs,
 				"last_seen_at_ms",
 				"auth_time_ms",
-				"ended_at_ms",
+				backupColEndedAtMs,
 				backupColEndReason,
 				"sign_in_reason",
 				"source_ip",
@@ -1225,7 +1264,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				backupColCreatedAtMs,
 				backupColCreatedBy,
 				backupColReason,
-				"ended_at_ms",
+				backupColEndedAtMs,
 				"review_opened_at_ms",
 			},
 		},
@@ -1386,8 +1425,18 @@ func sqliteRemoteRunBackupTables() []sqliteBackupTable {
 		{
 			table: "file_sets",
 			columns: []string{
-				backupColNamespaceID, backupColTool, backupColUnitID, "item", "manifest", "tar_size",
-				"item_key_id", backupColCreatedBy, backupColCreatedAtMs, "tar_blob", "stored_size", "stored_md5",
+				backupColNamespaceID,
+				backupColTool,
+				backupColUnitID,
+				"item",
+				"manifest",
+				"tar_size",
+				"item_key_id",
+				backupColCreatedBy,
+				backupColCreatedAtMs,
+				"tar_blob",
+				backupColStoredSize,
+				backupColStoredMD5,
 				"redacted_at_ms",
 			},
 		},

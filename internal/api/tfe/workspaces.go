@@ -16,6 +16,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -252,12 +253,29 @@ func (h *Handler) deleteWorkspace(
 
 	if err := h.forceDelete(r, p, obj, ref); err != nil {
 		h.guard.RecordFollowerRefusal(r, p, obj, err)
-		h.writeError(ctx, w, err)
+		h.writeDeleteRefusal(ctx, w, p, ref, err)
 
 		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// A delete names the workspace by name alone. Only show release guidance
+// if that name still refers to the same ID as the refused transaction.
+func (h *Handler) writeDeleteRefusal(
+	ctx context.Context, w http.ResponseWriter, p identity.Principal, ref workspace.Ref, err error,
+) {
+	if errors.Is(err, changehold.ErrHeld) {
+		ws, readErr := h.workspaces.Get(ctx, ref)
+		unit, unitErr := unitObject(ref)
+		if readErr == nil && unitErr == nil && ws.Ref == ref &&
+			h.writeChangeHold(ctx, w, p, unit.WithUnitID(ws.ID.String()), err) {
+			return
+		}
+	}
+
+	h.writeError(ctx, w, err)
 }
 
 // forceDelete deletes the workspace ref as tofu workspace delete -force asks. A

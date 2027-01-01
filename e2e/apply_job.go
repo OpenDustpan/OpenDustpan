@@ -105,6 +105,31 @@ func (e *Env) KeepApplyClaim(ctx context.Context, tb testing.TB, id string) {
 	}
 }
 
+// MakeApplyClaimWhole makes the accepted apply claim of job id the claim of the
+// whole workspace, as a runner that claims an apply phase gets from the server.
+// The test registers the claim before the apply phase starts through the runner
+// claim route, so the claim names explicit addresses until this call.
+func (e *Env) MakeApplyClaimWhole(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	var err error
+
+	switch e.store {
+	case StoreSQLite:
+		_, err = e.openSQLite(tb).ExecContext(ctx,
+			`UPDATE workspace_claims SET strict_case = 'whole-workspace', addresses = '[]' WHERE job_id = ?`, id)
+	case StorePostgres:
+		_, err = e.openPostgres(ctx, tb).Exec(ctx,
+			`UPDATE workspace_claims SET strict_case = 'whole-workspace', addresses = '[]' WHERE job_id = $1`, id)
+	default:
+		tb.Fatalf("unknown store: %s", e.store)
+	}
+
+	if err != nil {
+		tb.Fatalf("make the apply claim of job %s whole: %v", id, err)
+	}
+}
+
 // applyJobBody returns the stored body of a plan job with an apply phase, as a job of
 // operation.
 func applyJobBody(tb testing.TB, stored, operation string) string {

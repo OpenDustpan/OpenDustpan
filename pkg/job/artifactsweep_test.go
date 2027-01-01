@@ -308,6 +308,8 @@ type sweepSetup struct {
 	guard func() blobguard.Leases
 	// wait receives the reason of each refused take. Nil counts nothing.
 	wait blobguard.WaitCounter
+	// unstored purges expired recovery files. Nil leaves recovery files alone.
+	unstored job.UnstoredRetention
 }
 
 // pagedJobs is a job store that holds one job for each of ids, in the order of
@@ -379,6 +381,7 @@ func sweepCase(t *testing.T, names job.ArtifactKeyStore, ahead time.Duration) (*
 		at:       time.Time{},
 		guard:    nil,
 		wait:     nil,
+		unstored: nil,
 	})
 
 	return r.s, r.store, r.jobs
@@ -474,6 +477,7 @@ func newSweepRigWith(t *testing.T, setup sweepSetup, p identity.Principal, authz
 		Logger:       nil,
 		Now:          now,
 		OnDeleteWait: setup.wait,
+		Unstored:     setup.unstored,
 	})
 	if err != nil {
 		t.Fatalf("NewArtifactSweeper = %v", err)
@@ -582,6 +586,7 @@ func TestSweepDeletesNothingWhenTheTakeIsRefused(t *testing.T) {
 	r := newSweepRig(t, sweepSetup{
 		names: sweepNames{names: storedPlanNames(), err: nil},
 		ahead: sweepAhead, instance: 0, step: 0, wrap: nil, jobs: nil, ops: nil, at: time.Time{}, guard: nil, wait: nil,
+		unstored: nil,
 	})
 	r.leases.Start(blobguard.Work{Kind: blobguard.Backup, ID: "bkp-1"})
 
@@ -666,6 +671,7 @@ func TestSweepCountsRefusedTakes(t *testing.T) {
 				at:       time.Time{},
 				guard:    tc.guard,
 				wait:     func(reason blobguard.WaitReason) { got = append(got, reason) },
+				unstored: nil,
 			})
 
 			if _, err := r.s.SweepJob(t.Context(), &r.jobs.j); err == nil {
@@ -692,6 +698,7 @@ func TestSweepReleasesTheDeleteLease(t *testing.T) {
 	r := newSweepRig(t, sweepSetup{
 		names: sweepNames{names: storedPlanNames(), err: nil},
 		ahead: sweepAhead, instance: 0, step: 0, wrap: nil, jobs: nil, ops: nil, at: time.Time{}, guard: nil, wait: nil,
+		unstored: nil,
 	})
 
 	res, err := r.s.SweepJob(t.Context(), &r.jobs.j)
@@ -803,6 +810,7 @@ func TestNewArtifactSweeperNeedsItsPorts(t *testing.T) {
 		Logger:       nil,
 		Now:          nil,
 		OnDeleteWait: nil,
+		Unstored:     nil,
 	}
 
 	for name, edit := range map[string]func(c *job.ArtifactSweeperConfig){
@@ -854,6 +862,7 @@ func TestSweepRecordsItsRun(t *testing.T) {
 		at:       time.Time{},
 		guard:    nil,
 		wait:     nil,
+		unstored: nil,
 	})
 
 	res, err := r.s.Sweep(t.Context())
@@ -918,6 +927,7 @@ func TestSweepDeletesNothingOnClockSkew(t *testing.T) {
 				at:       time.Time{},
 				guard:    nil,
 				wait:     nil,
+				unstored: nil,
 			},
 		)
 
@@ -976,6 +986,7 @@ func TestSweepDeletesNothingWhenTheLeaseEnded(t *testing.T) {
 		at:       time.Time{},
 		guard:    nil,
 		wait:     nil,
+		unstored: nil,
 	})
 
 	res, err := r.s.Sweep(t.Context())
@@ -1027,6 +1038,7 @@ func TestSweepKeepsABlobWithNoModificationTime(t *testing.T) {
 		at:       time.Time{},
 		guard:    nil,
 		wait:     nil,
+		unstored: nil,
 	})
 
 	res, err := r.s.SweepJob(t.Context(), &r.jobs.j)
@@ -1081,6 +1093,7 @@ func TestSweepCapsOnlyWhenJobsRemain(t *testing.T) {
 			at:       time.Time{},
 			guard:    nil,
 			wait:     nil,
+			unstored: nil,
 		})
 
 		res, err := r.s.Sweep(t.Context())
@@ -1131,6 +1144,7 @@ func TestSweepReportsACappedPass(t *testing.T) {
 			at:       time.Time{},
 			guard:    nil,
 			wait:     nil,
+			unstored: nil,
 		})
 		r.jobs.full = tc.full
 

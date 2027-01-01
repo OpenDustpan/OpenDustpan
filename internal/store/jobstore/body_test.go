@@ -151,6 +151,7 @@ func fullJob(t *testing.T) job.Job {
 				Claims: 2, Steps: 1, Executor: "rnr-1", StateVersion: "sv-0", Plan: "pln-0", Reason: "stale",
 				StartedAt: at, FinishedAt: at, ReplacedAt: at,
 			}},
+			ReportedAt: time.Time{},
 		}},
 		Current:    1,
 		StartedBy:  "ada",

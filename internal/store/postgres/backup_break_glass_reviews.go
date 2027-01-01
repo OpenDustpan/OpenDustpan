@@ -18,7 +18,7 @@ func pgCopyBreakGlassReviewTables() []pgCopyTable {
 			columns: []string{
 				"id", "use_kind", "use_ref", "use_scope", "use_object", "use_subject", "use_people",
 				"use_reason", "use_at_ms", "use_until_ms", pgColState, pgColCreatedAtMs, "due_at_ms", "calendar",
-				"calendar_from_namespace", "calendar_from_group", "step", "next_notice_at_ms", "verdict_reviewer",
+				"calendar_from_namespace", "calendar_from_group", pgColStep, "next_notice_at_ms", "verdict_reviewer",
 				"verdict_note", "verdict_auth", "verdict_auth_at_ms", "verdict_reviewed_at_ms", "verdict_act_as",
 				pgColVersion,
 			},

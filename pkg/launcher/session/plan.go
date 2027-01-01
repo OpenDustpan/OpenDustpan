@@ -138,6 +138,43 @@ func (s *Session) GetPlanPart(ctx context.Context, kind string, maxSize int64, w
 	return planAnswer("read the plan part "+kind, resp, statusOK)
 }
 
+// PutUnstoredState uploads the recovery file errored.tfstate of a changing
+// step from body. The proof signs the hash of the file, and the server refuses
+// a body with another hash. A successful upload answers 204.
+func (s *Session) PutUnstoredState(
+	ctx context.Context, step string, size int64, sha256Hex string, body io.Reader,
+) error {
+	if err := checkStep(step); err != nil {
+		return err
+	}
+
+	if size < 0 || size > job.MaxUnstoredStateBytes {
+		return fmt.Errorf("%w: the recovery file has %d bytes", ErrInvalid, size)
+	}
+
+	if !job.ValidUnstoredSHA256(sha256Hex) {
+		return fmt.Errorf("%w: the hash of the recovery file is not valid", ErrInvalid)
+	}
+
+	sum, err := hex.DecodeString(sha256Hex)
+	if err != nil {
+		return fmt.Errorf("%w: the hash of the recovery file is not valid", ErrInvalid)
+	}
+
+	resp, err := s.stream(ctx, &StreamRequest{
+		Request: Request{
+			Method: methodPut, Path: StepPath(protocol.PathSessionUnstoredState, step, 0), Body: nil,
+			Header: map[string]string{headerContentType: contentBytes}, NewConn: false,
+		},
+		Body: body, Size: size, Sink: nil, SinkMax: 0,
+	}, sum)
+	if err != nil {
+		return err
+	}
+
+	return planAnswer("upload the recovery file of step "+step, resp, statusNoContent)
+}
+
 // planAnswer checks the answer to a call of a plan.
 func planAnswer(what string, resp *Response, want int) error {
 	err := check(resp, want)

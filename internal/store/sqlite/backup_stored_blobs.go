@@ -26,8 +26,48 @@ func addStoredBlobRefs(ctx context.Context, conn *sql.DB, c *blobrefs.Collector)
 	if err := addFileSetBlobRefs(ctx, conn, c); err != nil {
 		return err
 	}
+	if err := addUnstoredBlobRefs(ctx, conn, c); err != nil {
+		return err
+	}
 
 	return addReleaseBlobRefs(ctx, conn, c)
+}
+
+// addUnstoredBlobRefs adds the kept recovery files of changing steps.
+func addUnstoredBlobRefs(ctx context.Context, conn *sql.DB, c *blobrefs.Collector) error {
+	rows, err := statementOf(`SELECT namespace_id, job_id, blob_key, stored_size, stored_md5
+FROM job_unstored_states WHERE result = 'kept' ORDER BY namespace_id, job_id, attempt_id, invocation_id`).query(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("read backup recovery file blob references: %w", err)
+	}
+
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			_ = closeErr
+		}
+	}()
+
+	for rows.Next() {
+		var (
+			row  blobrefs.UnstoredRow
+			size sql.NullInt64
+		)
+		if scanErr := rows.Scan(&row.NamespaceID, &row.JobID, &row.BlobKey, &size, &row.StoredMD5); scanErr != nil {
+			return fmt.Errorf("read backup recovery file blob references: %w", scanErr)
+		}
+		if size.Valid {
+			row.StoredSize = size.Int64
+		}
+		if addErr := c.Unstored(row); addErr != nil {
+			return addErr
+		}
+	}
+
+	if iterErr := rows.Err(); iterErr != nil {
+		return fmt.Errorf("read backup recovery file blob references: %w", iterErr)
+	}
+
+	return nil
 }
 
 // addPlanBlobRefs adds the parts of each stored plan. The item key of a

@@ -166,6 +166,8 @@ type devLiveState struct {
 	remove   backup.DevStripReport
 	stripErr map[backup.DevStripMode]error
 	// expiredLeases is the count of update leases that each swap reports.
+	// heldUnits is the held units that a swap reports.
+	heldUnits     []string
 	expiredLeases int64
 	// jobs is what each swap reports for the jobs.
 	jobs backup.JobChanges
@@ -285,11 +287,7 @@ func (l *restoreServiceLive) ApplyStagingKeepingAccess(ctx context.Context) (bac
 		return backup.KeepAccessResult{}, keepingErr
 	}
 
-	l.mu.Lock()
-	expired, jobs, runners := l.dev.expiredLeases, l.dev.jobs, l.dev.runners
-	l.mu.Unlock()
-
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: jobs, Runners: runners}, l.ApplyStaging(ctx)
+	return l.swapWithReport(ctx)
 }
 
 func (l *restoreServiceLive) BumpFailoverVersions(_ context.Context) (int64, error) {
@@ -377,6 +375,20 @@ func (l *restoreServiceLive) AppendServer(_ context.Context, e audit.Entry) (aud
 	l.dev.appends = append(l.dev.appends, e)
 
 	return e, nil
+}
+
+// swapWithReport captures the same swap result for both access modes.
+func (l *restoreServiceLive) swapWithReport(ctx context.Context) (backup.KeepAccessResult, error) {
+	l.mu.Lock()
+	result := backup.KeepAccessResult{
+		ExpiredUpdateLeases: l.dev.expiredLeases,
+		Jobs:                l.dev.jobs,
+		HeldUnits:           slices.Clone(l.dev.heldUnits),
+		Runners:             l.dev.runners,
+	}
+	l.mu.Unlock()
+
+	return result, l.ApplyStaging(ctx)
 }
 
 // devSnapshot returns a copy of the dev state, under the lock.
@@ -2271,10 +2283,21 @@ func noRunnerChanges() backup.RunnerChanges {
 // emptyReport returns a strip report that names no removal.
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
-		LeftOutJobs: nil,
-		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, UnprovenKey: nil, Runners: nil, ErrorCode: "",
-		Jobs: nil,
+		LeftOutJobs:     nil,
+		Principals:      nil,
+		OtherPrincipals: 0,
+		OtherCounts:     nil,
+		Classes:         nil,
+		Approvers:       nil,
+		Warnings:        nil,
+		PreBackupFound:  nil,
+		NotHeld:         nil,
+		UnprovenKey:     nil,
+		HeldUnits:       nil,
+		MoreHeldUnits:   false,
+		Runners:         nil,
+		ErrorCode:       "",
+		Jobs:            nil,
 	}
 }
 
@@ -2311,6 +2334,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 			remove:        emptyReport(),
 			stripErr:      map[backup.DevStripMode]error{},
 			expiredLeases: 0,
+			heldUnits:     nil,
 			jobs:          backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
 			runners:       noRunnerChanges(),
 			order:         nil,

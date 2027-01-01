@@ -88,7 +88,7 @@ func sqliteRunnerControlTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
 			table:   "runner_claims",
-			columns: []string{backupColOperationID, backupColToken, "claimed_at_ms", backupColJobID, "phase"},
+			columns: []string{backupColOperationID, backupColToken, "claimed_at_ms", backupColJobID, backupColPhase},
 		},
 		{
 			table: "runner_handoff_tokens",

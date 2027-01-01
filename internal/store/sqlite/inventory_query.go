@@ -359,6 +359,11 @@ func unitStateFilter(states []inventory.State) string {
 	if slices.Contains(states, inventory.StateAwaitingApproval) {
 		terms = append(terms, "w.approval_since_ms IS NOT NULL")
 	}
+	if slices.Contains(states, inventory.StateNotStored) {
+		terms = append(terms, "EXISTS (SELECT 1 FROM change_holds AS ch "+
+			"WHERE ch.unit_id = i.unit_id AND ch.namespace_id = ns.id AND ch.ended_at_ms IS NULL "+
+			"AND ch.opened_at_ms IS NOT NULL AND ch.open_code IN ('final-state-missing', 'final-state-refused'))")
+	}
 
 	return " AND (" + strings.Join(terms, " OR ") + ")"
 }

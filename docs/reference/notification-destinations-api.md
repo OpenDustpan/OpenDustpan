@@ -243,9 +243,9 @@ The server suspends a subscription, and `reason` says why, in these cases:
 
 ### Job notifications
 
-The server appends the notification of a job in the transaction that changes the
-state of the job. So each change of state in this table has its notification,
-and a change that the server rolls back has none.
+The server records each notification in the transaction that changes the
+state of the job or opens the hold. A change that the server rolls back
+has no notification.
 
 | Type | Severity | When |
 | --- | --- | --- |
@@ -257,6 +257,7 @@ and a change that the server rolls back has none.
 | `job.rejected` | `warning` | An approver rejected the job, or a person closed its review request without a merge. |
 | `job.expired` | `warning` | The job waited longer than its limit for an approval, a dispatch or the state version. |
 | `job.blocked` | `warning` | The server refused the claim of the job because it overlaps an accepted claim. |
+| `job.end-not-confirmed` | `critical` | The server opens a [change hold](../guides/runners.md#a-change-with-no-proof-of-completion) on the stack or workspace. |
 
 The creator of the subscription needs `namespace:read` on the namespace, and
 `unit:read` and `job:read` on the workspace or stack. The server checks them
@@ -267,8 +268,14 @@ subscription stays active.
 
 `object` is the reference of the workspace or stack, and `objectId` is its
 stable ID. `subject` is the subject that caused the change, for example the
-person who canceled the job, or `@server` when the server did. The attributes
-are:
+person who canceled the job, or `@server` when the server did.
+
+The attributes of `job.end-not-confirmed` are `job.id`, `job.phase` (the phase
+number) and `hold.reason` (the code of the opening, for example `restored`).
+The hold can outlast the job. Check the process and its effects before you
+release the hold.
+
+The other job notifications have these attributes:
 
 | Attribute | Content |
 | --- | --- |

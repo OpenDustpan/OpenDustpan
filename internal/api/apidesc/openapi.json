@@ -1631,6 +1631,128 @@
         ],
         "type": "object"
       },
+      "ChangeHoldHeldError": {
+        "description": "The error answer with the code change-hold.held.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/ChangeHoldHeldErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "change-hold.held"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "ChangeHoldHeldErrorArgs": {
+        "description": "The arguments of the text of the error with the code change-hold.held.",
+        "properties": {
+          "namespace": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "ChangeHoldInUseError": {
+        "description": "The error answer with the code change-hold.in-use.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/ChangeHoldInUseErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "change-hold.in-use"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "ChangeHoldInUseErrorArgs": {
+        "description": "The arguments of the text of the error with the code change-hold.in-use.",
+        "properties": {
+          "holder": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "holder"
+        ],
+        "type": "object"
+      },
+      "ChangeHoldOpening": {
+        "properties": {
+          "job": {
+            "type": "string"
+          },
+          "openedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "job",
+          "openedAt",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ChangeHoldResponse": {
+        "properties": {
+          "openedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "openedAt",
+          "reason"
+        ],
+        "type": "object"
+      },
       "ChangeOrder": {
         "properties": {
           "authors": {
@@ -3807,6 +3929,8 @@
             "backup.corrupt": "#/components/schemas/BackupCorruptError",
             "backup.registry-files-too-large": "#/components/schemas/BackupRegistryFilesTooLargeError",
             "backup.too-many-unverified": "#/components/schemas/BackupTooManyUnverifiedError",
+            "change-hold.held": "#/components/schemas/ChangeHoldHeldError",
+            "change-hold.in-use": "#/components/schemas/ChangeHoldInUseError",
             "context.field-from-code": "#/components/schemas/ContextFieldFromCodeError",
             "gate.approvers-count-above": "#/components/schemas/GateApproversCountAboveError",
             "job.log-match-not-found": "#/components/schemas/JobLogMatchNotFoundError",
@@ -3860,6 +3984,12 @@
           },
           {
             "$ref": "#/components/schemas/BackupTooManyUnverifiedError"
+          },
+          {
+            "$ref": "#/components/schemas/ChangeHoldHeldError"
+          },
+          {
+            "$ref": "#/components/schemas/ChangeHoldInUseError"
           },
           {
             "$ref": "#/components/schemas/ContextFieldFromCodeError"
@@ -4000,6 +4130,11 @@
           "break-glass.not-found",
           "break-glass.request-unrecorded",
           "break-glass.self-review",
+          "change-hold.changed",
+          "change-hold.held",
+          "change-hold.in-use",
+          "change-hold.job-runs",
+          "change-hold.none",
           "changeorder.agent-denied",
           "changeorder.applying",
           "changeorder.conflict",
@@ -4488,6 +4623,12 @@
           "unit.no-state",
           "unit.not-found",
           "unit.state-moved",
+          "unstored-state.claimed",
+          "unstored-state.late",
+          "unstored-state.none",
+          "unstored-state.not-held",
+          "unstored-state.not-next",
+          "unstored-state.stored",
           "update.attempt-expired",
           "update.checkpoint-conflict",
           "update.checkpoint-stale",
@@ -4952,6 +5093,12 @@
           "errorCode": {
             "type": "string"
           },
+          "heldUnits": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -4966,6 +5113,9 @@
           },
           "missingBlobLimit": {
             "$ref": "#/components/schemas/MissingBlobLimit"
+          },
+          "moreHeldUnits": {
+            "type": "boolean"
           },
           "notHeld": {
             "$ref": "#/components/schemas/BlobFindings"
@@ -5529,6 +5679,16 @@
           "breakGlass": {
             "$ref": "#/components/schemas/JobBreakGlass"
           },
+          "changeHold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ChangeHoldResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cleanup": {
             "$ref": "#/components/schemas/JobCleanup"
           },
@@ -5580,6 +5740,12 @@
             "type": "string"
           },
           "operation": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "outcomeCode": {
             "type": "string"
           },
           "phases": {
@@ -5641,6 +5807,12 @@
           },
           "unit": {
             "$ref": "#/components/schemas/JobUnit"
+          },
+          "unstoredState": {
+            "items": {
+              "$ref": "#/components/schemas/UnstoredStateResponse"
+            },
+            "type": "array"
           },
           "updatedAt": {
             "format": "date-time",
@@ -10729,6 +10901,24 @@
         ],
         "type": "object"
       },
+      "ReleaseUnitChangeHoldsRequest": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobs",
+          "reason"
+        ],
+        "type": "object"
+      },
       "RenderedProxyRules": {
         "properties": {
           "operation": {
@@ -13735,6 +13925,21 @@
         ],
         "type": "object"
       },
+      "StoreJobUnstoredStateRequest": {
+        "properties": {
+          "sha256": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "version"
+        ],
+        "type": "object"
+      },
       "SweptUnit": {
         "properties": {
           "namespace": {
@@ -14351,6 +14556,12 @@
       },
       "Unit": {
         "properties": {
+          "changeHolds": {
+            "items": {
+              "$ref": "#/components/schemas/UnitChangeHold"
+            },
+            "type": "array"
+          },
           "collection": {
             "type": "string"
           },
@@ -14418,6 +14629,47 @@
           "states",
           "tool",
           "unitID"
+        ],
+        "type": "object"
+      },
+      "UnitChangeHold": {
+        "properties": {
+          "openedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "openedAt",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "UnitChangeHoldPreview": {
+        "properties": {
+          "changeHolds": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeHoldOpening"
+            },
+            "type": "array"
+          },
+          "deletedAt": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "changeHolds",
+          "namespace",
+          "unit"
         ],
         "type": "object"
       },
@@ -15362,6 +15614,94 @@
         "required": [
           "itemKeys",
           "wrapperID"
+        ],
+        "type": "object"
+      },
+      "UnstoredStateResponse": {
+        "properties": {
+          "attempt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expiringSoon": {
+            "type": "boolean"
+          },
+          "invocation": {
+            "type": "string"
+          },
+          "lastDurableVersion": {
+            "type": "string"
+          },
+          "late": {
+            "type": "boolean"
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "receivedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reconciledAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "step": {
+            "type": "string"
+          },
+          "stored": {
+            "$ref": "#/components/schemas/UnstoredStoredResponse"
+          }
+        },
+        "required": [
+          "attempt",
+          "invocation",
+          "late",
+          "limit",
+          "receivedAt",
+          "result",
+          "scope",
+          "step"
+        ],
+        "type": "object"
+      },
+      "UnstoredStoredResponse": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "by",
+          "version"
         ],
         "type": "object"
       },
@@ -25178,6 +25518,180 @@
           },
           {
             "action": "job:approve",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/attempts/{attempt}/invocations/{invocation}/unstored-state": {
+      "get": {
+        "operationId": "getJobUnstoredState",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attempt",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "invocation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "unit:read",
+            "object": "unit"
+          },
+          {
+            "action": "unit:read-secrets",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/attempts/{attempt}/invocations/{invocation}/unstored-state/store": {
+      "post": {
+        "operationId": "storeJobUnstoredState",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attempt",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "invocation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StoreJobUnstoredStateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "unit:read-secrets",
+            "object": "unit"
+          },
+          {
+            "action": "unit:write",
+            "object": "unit"
+          },
+          {
+            "action": "unit:write-forced",
             "object": "unit"
           }
         ]
@@ -35281,6 +35795,158 @@
           {
             "action": "namespace:manage-gates",
             "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/change-hold": {
+      "get": {
+        "operationId": "previewUnitChangeHolds",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "unit_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "For a deleted unit, send its exact UTC deletion time from deleted inventory. Omit for a live unit.",
+            "in": "query",
+            "name": "deletedAt",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnitChangeHoldPreview"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "units"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "unit:read",
+            "object": "unit"
+          },
+          {
+            "action": "unit:write-forced",
+            "object": "unit"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/change-hold/release": {
+      "post": {
+        "operationId": "releaseUnitChangeHolds",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "unit_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "For a deleted unit, send its exact UTC deletion time from deleted inventory. Omit for a live unit.",
+            "in": "query",
+            "name": "deletedAt",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseUnitChangeHoldsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "units"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "unit:read",
+            "object": "unit"
+          },
+          {
+            "action": "unit:write-forced",
+            "object": "unit"
           }
         ]
       }

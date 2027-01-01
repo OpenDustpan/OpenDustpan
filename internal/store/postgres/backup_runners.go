@@ -100,7 +100,7 @@ func pgRunnerControlTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
 			table:   "runner_claims",
-			columns: []string{pgColOperationID, pgColToken, "claimed_at_ms", pgColJobID, "phase"},
+			columns: []string{pgColOperationID, pgColToken, "claimed_at_ms", pgColJobID, pgColPhase},
 			orderBy: []string{pgColOperationID, pgColToken},
 		},
 		{

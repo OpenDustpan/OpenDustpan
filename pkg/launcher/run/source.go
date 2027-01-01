@@ -71,7 +71,7 @@ func (r *phaseRun) sourceFailed(ctx context.Context, err error) protocol.Finish 
 		r.inputFailure = message
 	}
 
-	return protocol.Finish{Succeeded: false, Message: message, ResourcesLeft: nil, LeaseLost: false}
+	return protocol.Finish{Succeeded: false, Message: message, ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil}
 }
 
 // sourceReason returns the text of err for the report of the phase. For code that never

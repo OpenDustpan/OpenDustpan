@@ -56,7 +56,7 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		return err
 	}
 
-	return c.store.inFencedUpdateTx(ctx, c.fence, func(locked auditlock.Tx) error {
+	err = c.store.inFencedUpdateTx(ctx, c.fence, func(locked auditlock.Tx) error {
 		q := locked.Queries()
 
 		tx := c.store.publication(locked, c.fence)
@@ -97,6 +97,11 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 			},
 		)
 	})
+	if err != nil {
+		c.store.recordFinalizeRefusal(ctx, c.fence, row.WorkspaceID, row.OriginJob, row.OriginAttempt)
+	}
+
+	return err
 }
 
 func recordMerge(ctx context.Context, locked auditlock.Tx, m codec.MergeRecord) error {
@@ -215,16 +220,21 @@ func (c stateCommit) commitFinalize(
 	}
 
 	if !row.UnlockedWrite {
-		return c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
+		err = c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
 			tx := unitStateTx{q: q, locked: auditlock.Tx{}, logger: c.store.logger}
 
 			return finalizeInTx(ctx, publicationTx{unitStateTx: tx, namespace: c.fence.Namespace}, sv, row, expect)
 		})
+	} else {
+		err = c.store.inSharedAppendTx(ctx, c.fence, func(locked auditlock.Tx) error {
+			return finalizeInTx(ctx, c.store.publication(locked, c.fence), sv, row, expect)
+		})
+	}
+	if err != nil {
+		c.store.recordFinalizeRefusal(ctx, c.fence, row.WorkspaceID, row.OriginJob, row.OriginAttempt)
 	}
 
-	return c.store.inSharedAppendTx(ctx, c.fence, func(locked auditlock.Tx) error {
-		return finalizeInTx(ctx, c.store.publication(locked, c.fence), sv, row, expect)
-	})
+	return err
 }
 
 // finalizeRestore finalizes the restored version sv as commitFinalize does and

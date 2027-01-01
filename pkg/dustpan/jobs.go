@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/pulumiplan"
 	"opendustpan.org/opendustpan/internal/tofuplan"
@@ -96,15 +97,10 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		return nil, err
 	}
 
-	// A nil runner store must stay a nil interface: a typed nil would pass the
-	// nil check of the handler and panic at the first read.
-	var (
-		pools   runner.PoolReader
-		members runner.MemberLister
-	)
-
-	if cfg.runners != nil {
-		pools, members = cfg.runners, cfg.runners
+	readers := jobPoolReadersOf(cfg)
+	unstoredDeps, err := newJobsUnstoredDeps(svc, cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	config := jobsapi.Config{
@@ -122,23 +118,27 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 			Poll: 0, MaxLife: 0, WriteTimeout: 0, PerPrincipal: 0, Total: 0,
 			Stopping: cfg.streamStop.isStopping,
 		},
-		Cursors:        cfg.secretWrapper,
-		Approvers:      jobApprovers(cfg),
-		Starter:        starter,
-		Principals:     NewJobApprovalReaders(principalStoreOf(cfg)).Principals,
-		Freezes:        nil,
-		Now:            cfg.now,
-		Workers:        cfg.watch,
-		Pools:          pools,
-		Runners:        members,
-		Authenticator:  cfg.authenticator,
-		Authorizer:     cfg.authorizer,
-		Audit:          neutralAudit,
-		OnAuditFailure: onFailure,
-		DenialLimiter:  cfg.denialLimiter,
-		Sessions:       cfg.sessionCookies,
-		Logger:         cfg.logger,
-		FreshPolicy:    freshPolicyOf(cfg),
+		Cursors:           cfg.secretWrapper,
+		Approvers:         jobApprovers(cfg),
+		Starter:           starter,
+		Principals:        NewJobApprovalReaders(principalStoreOf(cfg)).Principals,
+		Freezes:           nil,
+		Now:               cfg.now,
+		Workers:           cfg.watch,
+		Pools:             readers.pools,
+		Runners:           readers.members,
+		Authenticator:     cfg.authenticator,
+		Authorizer:        cfg.authorizer,
+		Audit:             neutralAudit,
+		OnAuditFailure:    onFailure,
+		DenialLimiter:     cfg.denialLimiter,
+		Sessions:          cfg.sessionCookies,
+		Logger:            cfg.logger,
+		FreshPolicy:       freshPolicyOf(cfg),
+		Unstored:          unstoredDeps.service,
+		UnstoredInstaller: unstoredDeps.installer,
+		LastDurable:       unstoredDeps.lastDurable,
+		StateGuard:        unstoredDeps.stateGuard,
 	}
 
 	err = addOptionalPorts(&config, svc, cfg)
@@ -282,3 +282,48 @@ func (s *streamStop) stop() {
 
 // isStopping reports whether the process stops.
 func (s *streamStop) isStopping() bool { return s != nil && s.stopped.Load() }
+
+type jobReaders struct {
+	pools   runner.PoolReader
+	members runner.MemberLister
+}
+
+func jobPoolReadersOf(cfg *settings) jobReaders {
+	// A nil runner store must stay a nil interface: a typed nil would pass the
+	// nil check of the handler and panic at the first read.
+	if cfg.runners == nil {
+		return jobReaders{pools: nil, members: nil}
+	}
+
+	return jobReaders{pools: cfg.runners, members: cfg.runners}
+}
+
+type jobsUnstoredDeps struct {
+	service     jobsapi.UnstoredService
+	installer   jobsapi.UnstoredInstaller
+	lastDurable jobsapi.LastDurableReader
+	stateGuard  stategate.Guard
+}
+
+func newJobsUnstoredDeps(svc services, cfg *settings) (jobsUnstoredDeps, error) {
+	var out jobsUnstoredDeps
+	store, ok, err := newUnstoredStore(svc, cfg)
+	if err != nil {
+		return out, err
+	}
+	if ok {
+		out.service = store
+		if svc.workspaces != nil {
+			out.installer = svc.workspaces
+			out.lastDurable = svc.workspaces
+		}
+		if svc.stateWrite.guard != nil {
+			out.stateGuard = svc.stateWrite.guard
+		}
+	}
+	if svc.workspaces != nil && out.lastDurable == nil {
+		out.lastDurable = svc.workspaces
+	}
+
+	return out, nil
+}

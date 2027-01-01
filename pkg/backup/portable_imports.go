@@ -31,7 +31,7 @@ func portableImportRecords() []PortableTable {
 				{Name: portColCreatedBy, Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: "plan", Kind: KindText},
-				{Name: "ended_at_ms", Kind: KindTime},
+				{Name: portColEndedAtMs, Kind: KindTime},
 			},
 		},
 		{

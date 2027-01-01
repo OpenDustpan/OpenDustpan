@@ -94,6 +94,9 @@ const (
 	// WaitLocked: a manual lock covers the unit. A break-glass does not
 	// pass it. The job keeps its queue timeout.
 	WaitLocked WaitReason = "locked"
+	// WaitChangeHold: a change hold stops the changes of the unit. A
+	// break-glass does not pass it.
+	WaitChangeHold WaitReason = "change-hold"
 	// WaitApprovalDefaults: the reconcile cannot verify the approval
 	// defaults of the unit before the dispatch of a phase that changes. The
 	// job stays queued, and each later run reads the defaults again.
@@ -126,7 +129,7 @@ type WaitHold struct {
 // here: it has its own write, which checks the stored plan.
 func (h WaitHold) Validate() error {
 	switch h.Reason {
-	case WaitUnitBusy, WaitFrozen, WaitLocked, WaitApprovalDefaults:
+	case WaitUnitBusy, WaitFrozen, WaitLocked, WaitChangeHold, WaitApprovalDefaults:
 	case WaitNone:
 		return fmt.Errorf("%w: a wait needs a reason", ErrInvalid)
 	case WaitGitHostBudget:

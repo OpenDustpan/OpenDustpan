@@ -10,6 +10,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // The reveal lookup over bytes and over an opener, and the masked set, for
@@ -298,3 +300,28 @@ func MaskedPageAt(key []byte, paths []string, offset int) (MaskedPage, error) {
 
 // CountRemaining is countInstances for the tests.
 func CountRemaining(state []byte) (int64, error) { return countInstances(state) }
+
+// BuildFenceForTest builds the candidate only. It writes no version.
+func BuildFenceForTest(
+	ctx context.Context, s *Service, w Workspace, cur StateVersion, by string,
+) (StateVersion, []byte, error) {
+	return s.buildFence(ctx, w, cur, by)
+}
+
+// StageFenceForTest uploads a pending fence without publishing it.
+func (s *Service) StageFenceForTest(
+	ctx context.Context, w Workspace, cur StateVersion, by string, fence namespace.Fence,
+) (StateVersion, error) {
+	return s.stageFence(ctx, w, cur, by, fence)
+}
+
+// CommitFenceForTest lets tests simulate transaction outcomes after staging.
+func (s *Service) CommitFenceForTest(
+	ctx context.Context, w Workspace, cur StateVersion, fence namespace.Fence,
+	commit func(context.Context, Workspace, StateVersion, StateVersionID, namespace.Fence) (bool, error),
+) error {
+	return s.commitFence(ctx, w, cur, fencePlan{by: "admin", fence: fence, commit: commit})
+}
+
+// SetStatesForTest substitutes a state adapter on an isolated service.
+func (s *Service) SetStatesForTest(states StateStore) { s.states = states }

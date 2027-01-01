@@ -271,7 +271,7 @@ func guardedConfig(t *testing.T, spec guardSpec) (apiinventory.Config, *memLifec
 		History:    nil,
 		Lifecycles: map[string]coreinventory.Lifecycle{
 			"pulumi":   pulumi,
-			"opentofu": &memLifecycle{err: nil, calls: nil},
+			"opentofu": &memLifecycle{err: lifecycleErr, calls: nil},
 		},
 		ReadScope:     scope,
 		Collections:   nil,

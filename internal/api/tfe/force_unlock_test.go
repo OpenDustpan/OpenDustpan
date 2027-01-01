@@ -174,6 +174,7 @@ func TestForceUnlockBody(t *testing.T) {
 		{"no body", "", ok, "", "", ""},
 		{"empty object", `{}`, ok, "", "", ""},
 		{"empty data", `{"data":{}}`, ok, "", "", ""},
+		{"job text in an extra attribute", `{"data":{"attributes":{"other":"jobs"}}}`, ok, "", "", ""},
 		{"unknown attribute", `{"data":{"attributes":{"other":1}}}`, ok, "", "", ""},
 		{"reason", `{"data":{"attributes":{"reason":"the run crashed"}}}`, ok, "the run crashed", "", ""},
 		{"reason of 500 code points", `{"data":{"attributes":{"reason":"` + long + `"}}}`, ok, long, "", ""},
@@ -452,5 +453,31 @@ func TestForceUnlockReadsTheWorkspaceTwice(t *testing.T) {
 
 	if got := ws.reads.Load(); got != 2 {
 		t.Fatalf("reads of the workspace = %d, want 2", got)
+	}
+}
+
+func TestForceUnlockDoesNotDropJobPreconditions(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{
+		"valid jobs":     `{"data":{"attributes":{"reason":"checked","jobs":["job-private"]}}}`,
+		"root list":      `{"jobs":["job-private"],"data":{"attributes":{"reason":"checked"}}}`,
+		"misplaced":      `{"data":{"jobs":["job-private"],"attributes":{"reason":"checked"}}}`,
+		"case alias":     `{"data":{"attributes":{"reason":"checked","JOBS":["job-private"]}}}`,
+		"nested list":    `{"data":{"attributes":{"reason":"checked","extra":{"jobs":["job-private"]}}}}`,
+		"repeated data":  `{"data":{"attributes":{"jobs":["job-private"]}},"data":{}}`,
+		"null":           `{"data":{"attributes":{"reason":"checked","jobs":null}}}`,
+		"trailing value": `{"data":{"attributes":{"reason":"checked","jobs":["job-private"]}}}{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ws := newRecordingForceUnlock(nil)
+			handler := forceUnlockHandler(t, ws, allowAll())
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, workspaceRequest(t, http.MethodPost, forceUnlockTarget, body))
+			if rec.Code != http.StatusUnprocessableEntity || len(ws.recorded()) != 0 ||
+				strings.Contains(rec.Body.String(), "job-private") {
+				t.Fatalf("status %d, ordinary unlock calls %d, body %s", rec.Code, len(ws.recorded()), rec.Body)
+			}
+		})
 	}
 }

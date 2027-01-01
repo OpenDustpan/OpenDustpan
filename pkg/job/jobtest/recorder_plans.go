@@ -105,7 +105,11 @@ func testFinishNoPlan(t *testing.T, h RecorderHarness) {
 			putPlanKinds(t, h, a, tc.stored)
 		}
 
-		err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+		err := h.Claimer.Finish(
+			t.Context(),
+			a.Claim,
+			job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
+		)
 		if !errors.Is(err, tc.want) {
 			t.Fatalf("Finish, %s = %v, want %v", tc.name, err, tc.want)
 		}
@@ -528,7 +532,11 @@ func testPlanFinishCancel(t *testing.T, h RecorderHarness) {
 	cancelJob(t, h.Harness, f, j.ID)
 	putPlan(t, h, a)
 
-	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	err := h.Claimer.Finish(
+		t.Context(),
+		a.Claim,
+		job.Outcome{LeaseLost: false, Succeeded: true, Message: "", ResourcesLeft: nil, UnstoredState: nil},
+	)
 	if err != nil {
 		t.Fatalf("Finish during a cancel = %v", err)
 	}

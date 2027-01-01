@@ -107,7 +107,7 @@ func restartPhase(ctx context.Context, tx Tx, j *job.Job, op durable.ID) error {
 }
 
 // checkDispatch checks the rules of the dispatch of the current phase of j
-// at now: the manual lock, the unit, the freeze and the plans.
+// at now: the manual lock, the unit, the freeze, the change hold and the plans.
 func checkDispatch(ctx context.Context, tx Tx, j *job.Job, at dispatchTimes) error {
 	if j.Current >= len(j.Phases) {
 		return nil
@@ -128,6 +128,10 @@ func checkDispatch(ctx context.Context, tx Tx, j *job.Job, at dispatchTimes) err
 	}
 
 	if err := checkFreeze(ctx, tx, j, at.now); err != nil {
+		return err
+	}
+
+	if err := checkHold(ctx, tx, j, at.now); err != nil {
 		return err
 	}
 
