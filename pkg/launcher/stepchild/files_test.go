@@ -392,12 +392,12 @@ func TestFilesInput(t *testing.T) {
 			f := &fake{unpacker: w, hardened: 0, umasks: nil, kills: nil, killErr: nil, files: partFiles(t)}
 			got := call(f, nil, tc.input(filesInput(dir)), "files")
 
-			checkFilesResult(t, got, f, w, dir, tc.reason)
+			w.checkFilesResult(t, got, f, dir, tc.reason)
 		})
 	}
 }
 
-func checkFilesResult(t *testing.T, got result, f *fake, w *treeWriter, dir, reason string) {
+func (w *treeWriter) checkFilesResult(t *testing.T, got result, f *fake, dir, reason string) {
 	t.Helper()
 
 	if reason == "" {
