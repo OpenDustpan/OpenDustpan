@@ -193,7 +193,8 @@ The rules:
   sign in as that person.
 - The same rule applies to a `PATCH` that can change who signs in. These
   changes are a new `issuer`, `clientID`, `clientSecret`, `scopes`,
-  `authorizationURL`, `tokenURL` or `userinfoURL`, and `enabled` or
+  `authorizationURL`, `tokenURL` or `userinfoURL`, a change in `cas`,
+  `ldap` or `header`, the correction of a damaged setting, and `enabled` or
   `autoCreate` from `false` to `true`. A change of `displayName` or `claims`,
   and a change of `enabled` or `autoCreate` to `false`, need
   `server:manage-sign-in` only.
@@ -246,6 +247,10 @@ The rules:
   or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
+- The server gives the same 409 when an enabled
+  [damaged provider](trusted-header-sign-in.md#a-damaged-provider) stays and no
+  sound one does. The value of `signIn.localPassword.enabled` does not matter
+  here. First correct, disable or delete the damaged provider.
 - A rebind is for LDAP providers only. See
   [Move to another directory](ldap-sign-in.md#move-to-another-directory).
 - The server refuses a change after which no site administrator whose role has

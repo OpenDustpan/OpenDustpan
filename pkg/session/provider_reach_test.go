@@ -120,11 +120,10 @@ func wantReachRefusals(t *testing.T, what string, write func(check reachCheck) e
 // Enabled and AutoCreate need it for a change to true only.
 func guardedFields() []string {
 	return []string{
-		"AutoCreate", "ClientID", "Enabled", "ID", "Issuer", "Mode", "OAuth.AuthorizationURL", "OAuth.TokenURL",
-		"OAuth.UserinfoURL", "Scopes", "SealedSecret", "CASServerURL", "CASSubjectAttribute",
-		"HeaderPreset", "HeaderName", "HeaderIssuer", "HeaderAudience", "HeaderKeyURL",
-		"Directory",
-		"HeaderSignerARN", "HeaderClientID", "HeaderTrustedProxies", "Unreadable",
+		"AutoCreate", "CASServerURL", "CASSubjectAttribute", "ClientID", "Directory", "Enabled", "HeaderAudience",
+		"HeaderClientID", "HeaderIssuer", "HeaderKeyURL", "HeaderName", "HeaderPreset", "HeaderSignerARN",
+		"HeaderTrustedProxies", "ID", "Issuer", "Mode", "OAuth.AuthorizationURL", "OAuth.TokenURL",
+		"OAuth.UserinfoURL", "Scopes", "SealedSecret", "Unreadable",
 	}
 }
 
@@ -180,7 +179,7 @@ func changeValue(t *testing.T, name string, v reflect.Value) {
 	case []string:
 		v.Set(reflect.ValueOf([]string{"another scope"}))
 	case []netip.Prefix:
-		v.Set(reflect.ValueOf([]netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}))
+		v.Set(reflect.ValueOf([]netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")}))
 	case []byte:
 		v.SetBytes([]byte("another secret"))
 	case json.RawMessage:
@@ -246,10 +245,9 @@ func TestNeedsReachOfANarrowerProvider(t *testing.T) {
 	}
 
 	empty := narrow
-	empty.Scopes = []string{}
-	empty.HeaderTrustedProxies = []netip.Prefix{}
+	empty.Scopes, empty.HeaderTrustedProxies, empty.SealedSecret = []string{}, []netip.Prefix{}, []byte{}
 
 	if empty.NeedsReach(narrow) {
-		t.Error("empty scopes and proxy lists instead of nil needs the reach, want that it does not")
+		t.Error("an empty list instead of nil needs the reach, want that it does not")
 	}
 }

@@ -52,10 +52,7 @@ type signInWrite struct {
 // signInWrites returns each write that a person makes and that can take the way
 // to sign in of an administrator.
 func signInWrites() []signInWrite {
-	password := seeds(seedPerson("local:keeper"), seedExec(
-		`INSERT INTO local_users (id, principal_id, user_name, password_hash, created_by, created_at_ms)
-		VALUES ('lus-keeper', 'prn-keeper', 'keeper', '$argon2id$v=19$test', 'admin', 1)`,
-	))
+	password := seedPasswordKeeper
 	corp := seeds(seedPerson("corp:keeper"), seedProvider(true))
 
 	return []signInWrite{
@@ -173,6 +170,17 @@ func seedPerson(subject string) func(*testing.T, LastingAdministratorHarness) {
 	}
 }
 
+// seedPasswordKeeper makes the first site administrator: a local user with a
+// password and no passkey.
+func seedPasswordKeeper(t *testing.T, h LastingAdministratorHarness) {
+	t.Helper()
+
+	seeds(seedPerson("local:keeper"), seedExec(
+		`INSERT INTO local_users (id, principal_id, user_name, password_hash, created_by, created_at_ms)
+		VALUES ('lus-keeper', 'prn-keeper', 'keeper', '$argon2id$v=19$test', 'admin', 1)`,
+	))(t, h)
+}
+
 // seedKeeperPasskey gives the first administrator a passkey.
 func seedKeeperPasskey(t *testing.T, h LastingAdministratorHarness) {
 	t.Helper()
@@ -241,7 +249,7 @@ func turnPasswordOff(t *testing.T, h LastingAdministratorHarness, by writer) err
 func wantNoCorp(t *testing.T, h LastingAdministratorHarness) {
 	t.Helper()
 
-	if _, err := h.Providers.GetProviderConfig(t.Context(), "corp"); !errors.Is(err, session.ErrProviderNotFound) {
+	if _, err := h.Providers.GetProviderConfig(t.Context(), corp); !errors.Is(err, session.ErrProviderNotFound) {
 		t.Fatalf("provider after the refusal = %v, want session.ErrProviderNotFound", err)
 	}
 }
@@ -251,7 +259,7 @@ func wantCorp(want session.ProviderConfig) func(*testing.T, LastingAdministrator
 	return func(t *testing.T, h LastingAdministratorHarness) {
 		t.Helper()
 
-		p, err := h.Providers.GetProviderConfig(t.Context(), "corp")
+		p, err := h.Providers.GetProviderConfig(t.Context(), corp)
 		if err != nil || p.Version != want.Version || p.Enabled != want.Enabled {
 			t.Fatalf("provider after the refusal = %+v, %v, want %+v", p, err, want)
 		}

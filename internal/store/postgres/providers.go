@@ -264,54 +264,74 @@ func (s *Store) UpdateProviderConfig(
 		return err
 	}
 
+	update := providerUpdate{guard: guard, reach: reach, entry: e, row: row, provider: p}
+
 	return s.inGuardedServerAuditTx(ctx, func(tx serverAuditTx) error {
-		if err := validServerEntry(e); err != nil {
-			return err
-		}
-
-		if err := checkProviderReach(ctx, tx.q, &p, reach); err != nil {
-			return err
-		}
-
-		n, err := tx.q.UpdateSignInProvider(ctx, db.UpdateSignInProviderParams{
-			Issuer:               row.Issuer,
-			DisplayName:          row.DisplayName,
-			ClientID:             row.ClientID,
-			ClientSecret:         row.ClientSecret,
-			Scopes:               row.Scopes,
-			AutoCreate:           row.AutoCreate,
-			Enabled:              row.Enabled,
-			UpdatedAtMs:          row.UpdatedAtMs,
-			Version:              row.Version,
-			ProviderID:           row.ProviderID,
-			AuthorizationUrl:     row.OAuth.AuthorizationURL,
-			TokenUrl:             row.OAuth.TokenURL,
-			UserinfoUrl:          row.OAuth.UserinfoURL,
-			NameClaim:            row.OAuth.NameClaim,
-			UsernameClaim:        row.OAuth.UsernameClaim,
-			EmailClaim:           row.OAuth.EmailClaim,
-			CasServerUrl:         row.CASServerURL,
-			CasSubjectAttribute:  row.CASSubjectAttribute,
-			HeaderPreset:         row.HeaderPreset,
-			HeaderName:           row.HeaderName,
-			HeaderIssuer:         row.HeaderIssuer,
-			HeaderAudience:       row.HeaderAudience,
-			HeaderKeyUrl:         row.HeaderKeyURL,
-			HeaderSignerArn:      row.HeaderSignerARN,
-			HeaderClientID:       row.HeaderClientID,
-			HeaderTrustedProxies: row.HeaderTrustedProxies,
-			DirectorySettings:    row.DirectorySettings,
-		})
-		if err != nil {
-			return fmt.Errorf("update sign-in provider: %w", err)
-		}
-
-		if n == 0 {
-			return missingOrChanged(ctx, tx.q, p.ID)
-		}
-
-		return finishProviderUpdate(ctx, tx, &p, guard, e)
+		return keepSoundProvider(ctx, s.facts(), func(*db.Queries) error {
+			return update.run(ctx, tx)
+		}, nil)(tx.q)
 	})
+}
+
+// providerUpdate is one change of a stored provider: the provider with its
+// columns row, the rule of the settings, the audit entry and the check of the
+// caller.
+type providerUpdate struct {
+	guard    setting.Guard
+	reach    providerCheck
+	entry    audit.Entry
+	row      codec.ProviderConfigRow
+	provider session.ProviderConfig
+}
+
+// run checks the caller and writes the provider in the transaction of tx.
+func (u *providerUpdate) run(ctx context.Context, tx serverAuditTx) error {
+	if err := validServerEntry(u.entry); err != nil {
+		return err
+	}
+
+	if err := checkProviderReach(ctx, tx.q, &u.provider, u.reach); err != nil {
+		return err
+	}
+
+	n, err := tx.q.UpdateSignInProvider(ctx, db.UpdateSignInProviderParams{
+		Issuer:               u.row.Issuer,
+		DisplayName:          u.row.DisplayName,
+		ClientID:             u.row.ClientID,
+		ClientSecret:         u.row.ClientSecret,
+		Scopes:               u.row.Scopes,
+		AutoCreate:           u.row.AutoCreate,
+		Enabled:              u.row.Enabled,
+		UpdatedAtMs:          u.row.UpdatedAtMs,
+		Version:              u.row.Version,
+		ProviderID:           u.row.ProviderID,
+		AuthorizationUrl:     u.row.OAuth.AuthorizationURL,
+		TokenUrl:             u.row.OAuth.TokenURL,
+		UserinfoUrl:          u.row.OAuth.UserinfoURL,
+		NameClaim:            u.row.OAuth.NameClaim,
+		UsernameClaim:        u.row.OAuth.UsernameClaim,
+		EmailClaim:           u.row.OAuth.EmailClaim,
+		CasServerUrl:         u.row.CASServerURL,
+		CasSubjectAttribute:  u.row.CASSubjectAttribute,
+		HeaderPreset:         u.row.HeaderPreset,
+		HeaderName:           u.row.HeaderName,
+		HeaderIssuer:         u.row.HeaderIssuer,
+		HeaderAudience:       u.row.HeaderAudience,
+		HeaderKeyUrl:         u.row.HeaderKeyURL,
+		HeaderSignerArn:      u.row.HeaderSignerARN,
+		HeaderClientID:       u.row.HeaderClientID,
+		HeaderTrustedProxies: u.row.HeaderTrustedProxies,
+		DirectorySettings:    u.row.DirectorySettings,
+	})
+	if err != nil {
+		return fmt.Errorf("update sign-in provider: %w", err)
+	}
+
+	if n == 0 {
+		return missingOrChanged(ctx, tx.q, u.provider.ID)
+	}
+
+	return finishProviderUpdate(ctx, tx, &u.provider, u.guard, u.entry)
 }
 
 // providerCheck decides whether the caller of a create or a change of a sign-in
@@ -418,8 +438,9 @@ func endDisabledProvider(ctx context.Context, tx serverAuditTx, id string, guard
 // client: it sets one flag.
 //
 // A temporary administrator can disable the provider of the last site
-// administrator that can sign in: the provider can be broken or in wrong
-// hands, and no other person can then repair the installation.
+// administrator that can sign in, and the last sound provider beside a damaged
+// one: the provider can be broken or in wrong hands, and no other person can
+// then repair the installation.
 func (s *Store) DisableProviderConfig(
 	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
 ) (bool, error) {
@@ -429,7 +450,8 @@ func (s *Store) DisableProviderConfig(
 
 	noneLeft := false
 
-	err := s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministratorExcept(ctx, s.facts(), func(q *db.Queries) error {
+	facts := s.facts()
+	disable := func(q *db.Queries) error {
 		n, err := q.DisableSignInProvider(ctx, db.DisableSignInProviderParams{
 			UpdatedAtMs: codec.Millis(p.UpdatedAt), Version: version, ProviderID: id,
 		})
@@ -460,15 +482,22 @@ func (s *Store) DisableProviderConfig(
 		}
 
 		return alertProviderChange(ctx, q, dirrebind.Change{Mode: mode, Kind: dirrebind.ChangeDisabled, ID: id}, e)
-	}, func(q *db.Queries) error {
-		if err := checkTempAdminCaller(ctx, q, e); err != nil {
+	}
+	keepSound := keepSoundProvider(ctx, facts, disable, func(q *db.Queries) error {
+		return checkTempAdminCaller(ctx, q, e, signinpath.ErrOnlyDamagedLeft)
+	})
+
+	allowed := func(q *db.Queries) error {
+		if err := checkTempAdminCaller(ctx, q, e, access.ErrLastSiteAdministrator); err != nil {
 			return err
 		}
 
 		e.Reason, noneLeft = session.ReasonNoAdministratorLeft, true
 
 		return nil
-	}))
+	}
+
+	err := s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministratorExcept(ctx, facts, keepSound, allowed))
 	if err != nil {
 		return false, err
 	}
@@ -478,9 +507,8 @@ func (s *Store) DisableProviderConfig(
 
 // checkTempAdminCaller returns nil when the caller of e is a temporary
 // administrator that did not end, with the role and its own live access token.
-// It returns
-// access.ErrLastSiteAdministrator for each other caller.
-func checkTempAdminCaller(ctx context.Context, q *db.Queries, e audit.Entry) error {
+// It returns refusal for each other caller.
+func checkTempAdminCaller(ctx context.Context, q *db.Queries, e audit.Entry, refusal error) error {
 	n, err := q.CountTempAdminCallers(ctx, db.CountTempAdminCallersParams{
 		Subject: e.Subject, TokenID: e.TokenID, AtMs: codec.Millis(e.At), Role: access.RoleSiteAdministrator,
 	})
@@ -489,7 +517,7 @@ func checkTempAdminCaller(ctx context.Context, q *db.Queries, e audit.Entry) err
 	}
 
 	if n != 1 {
-		return access.ErrLastSiteAdministrator
+		return refusal
 	}
 
 	return nil
@@ -512,7 +540,7 @@ func (s *Store) DeleteProviderConfig(
 ) error {
 	rev := revocation{kind: maintenance.RevokedProvider, target: id, endReason: string(session.ReasonEnded)}
 
-	return s.inRevokingTxOf(ctx, &e, rev, func(q *db.Queries) error {
+	return s.inRevokingTxOf(ctx, &e, rev, keepSoundProvider(ctx, s.facts(), func(q *db.Queries) error {
 		principals, err := q.CountPrincipalsWithSubjectPrefix(ctx, session.SubjectPrefix(id))
 		if err != nil {
 			return fmt.Errorf("count principals of sign-in provider: %w", err)
@@ -538,7 +566,7 @@ func (s *Store) DeleteProviderConfig(
 		}
 
 		return alertProviderChange(ctx, q, dirrebind.Change{Mode: mode, Kind: dirrebind.ChangeDeleted, ID: id}, e)
-	})
+	}, nil))
 }
 
 // existingProvider returns the reason why the provider id was not inserted:
