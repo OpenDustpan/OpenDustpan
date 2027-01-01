@@ -379,6 +379,7 @@ func permanentRestoreError(err error) bool {
 	for _, sentinel := range []error{
 		ErrCorrupt, ErrSchemaMismatch, ErrSchemaBeforeBaseline, ErrNotFound, ErrInvalidID, ErrFailed,
 		ErrCleanupDeferralLimit, ErrSwapRollbackLimit, ErrLiveDatabaseWide, ErrLiveDatabaseLinked,
+		ErrMaintenanceEnded,
 		ErrDevBackupRefused, ErrDevStripIncomplete, ErrRestoreAccessMismatch, ErrManifestKindInvalid,
 		ErrInvalidRestoreID, ErrKeyUnchecked, ErrPreBackupForeign, ErrPreBackupNotRun, maintenance.ErrActiveWork,
 		principal.ErrNoWorkingBreakGlass, principal.ErrBreakGlassPassword, secret.ErrKeyNotConfigured,
@@ -1436,15 +1437,15 @@ func (s *RestoreService) stepEnter(ctx context.Context, sc durable.StepContext, 
 	return nil, nil
 }
 
-// enterOrRecheck enters maintenance mode, or, after a takeover that finds the
-// flag of this restore set and the state maintenance, lists the active work
-// again: work that raced the enter of the earlier holder can still run. A
-// flag that is set while the state is normal means that an operator left
-// maintenance mode after that enter, so the restore enters it again.
+// enterOrRecheck enters maintenance mode, or, after a takeover that finds that
+// this restore holds the mode, lists the active work again: work that raced
+// the enter of the earlier holder can still run. A restore that entered and
+// does not hold the mode lost it to an operator who left maintenance mode, so
+// it enters again, or finds the mode of somebody else on.
 func (s *RestoreService) enterOrRecheck(
 	ctx context.Context, id RestoreID, opts maintenance.EnterOptions,
 ) (maintenance.EnterResult, error) {
-	entered, err := s.live.RestoreMaintenanceEntered(ctx, id)
+	holds, err := s.live.HoldsRestoreMaintenance(ctx, id)
 	if err != nil {
 		return maintenance.EnterResult{
 			Entered:  false,
@@ -1457,24 +1458,7 @@ func (s *RestoreService) enterOrRecheck(
 		)
 	}
 
-	if !entered {
-		return s.maintenance.EnterWith(ctx, opts)
-	}
-
-	state, err := s.maintenance.Get(ctx)
-	if err != nil {
-		return maintenance.EnterResult{
-			Entered:  false,
-			Canceled: nil,
-			Left:     nil,
-		}, fmt.Errorf(
-			"read the installation state for restore %s: %w",
-			id,
-			err,
-		)
-	}
-
-	if state != maintenance.StateMaintenance {
+	if !holds {
 		return s.maintenance.EnterWith(ctx, opts)
 	}
 
@@ -1898,6 +1882,12 @@ func (s *RestoreService) stepSwap(ctx context.Context, sc durable.StepContext, i
 			return nil, durable.Permanent(wrapped)
 		}
 
+		// Maintenance mode ended after the backup of this restore began, so
+		// no retry can make that backup hold the writes from that time.
+		if errors.Is(err, maintenance.ErrStateChanged) {
+			return nil, durable.Permanent(fmt.Errorf("%w: %w", ErrMaintenanceEnded, wrapped))
+		}
+
 		return nil, wrapped
 	}
 
@@ -2199,8 +2189,8 @@ func auditFailedOf(op durable.Operation) bool {
 	return r.AuditFailed
 }
 
-// stepLeave leaves the maintenance mode that this restore entered, and
-// confirms the state. The hold of the server keeps maintenance mode.
+// stepLeave leaves the maintenance mode that this restore holds, and confirms
+// the state. The hold of the server keeps maintenance mode.
 func (s *RestoreService) stepLeave(ctx context.Context, sc durable.StepContext, in restoreInput) ([]byte, error) {
 	if in.CheckOnly {
 		return nil, nil
@@ -2228,26 +2218,51 @@ func (s *RestoreService) stepLeave(ctx context.Context, sc durable.StepContext, 
 	return nil, nil
 }
 
-// leave leaves maintenance mode when this restore entered it, and returns
-// the state that the leave step confirms.
+// stateAfterLeave returns the installation state after the leave of restore id.
+// The store keeps the mode when another caller entered it too, so the leave
+// step confirms the state that is on.
+func (s *RestoreService) stateAfterLeave(ctx context.Context, id RestoreID) (maintenance.State, error) {
+	state, err := s.maintenance.Get(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read the installation state for restore %s: %w", id, err)
+	}
+
+	if state == maintenance.StateMaintenance {
+		s.logger.InfoContext(ctx, "The restore does not end maintenance mode, because another caller entered it too. "+
+			"An administrator must leave maintenance mode", slog.String("restore_id", id.String()))
+	}
+
+	return state, nil
+}
+
+// leave leaves maintenance mode when this restore entered it and still holds
+// it, and returns the state that the leave step confirms.
 func (s *RestoreService) leave(
 	ctx context.Context, fence durable.StepFence, id RestoreID, enter RestoreMaintenanceResult,
 ) (maintenance.State, error) {
-	if !enter.Entered {
+	holds, err := s.live.HoldsRestoreMaintenance(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("read the maintenance flag of restore %s: %w", id, err)
+	}
+
+	// Defense in depth: the store refuses a leave of a restore that does not
+	// hold the mode in its transaction too; this check stays so that the step
+	// ends with the state that is on. It does not rely on the store.
+	if !enter.Entered || !holds {
 		// The maintenance mode of an operator stays.
-		state, err := s.maintenance.Get(ctx)
-		if err != nil {
-			return "", fmt.Errorf("read the installation state for restore %s: %w", id, err)
+		state, getErr := s.maintenance.Get(ctx)
+		if getErr != nil {
+			return "", fmt.Errorf("read the installation state for restore %s: %w", id, getErr)
 		}
 
 		return state, nil
 	}
 
-	err := s.maintenance.LeaveWith(ctx, s.writer(fence, id))
+	err = s.maintenance.LeaveWith(ctx, s.writer(fence, id))
 
 	switch {
 	case err == nil:
-		return maintenance.StateNormal, nil
+		return s.stateAfterLeave(ctx, id)
 	case errors.Is(err, maintenance.ErrHeld):
 		return maintenance.StateMaintenance, nil
 	default:

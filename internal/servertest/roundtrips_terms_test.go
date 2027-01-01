@@ -219,6 +219,8 @@ func restoreTerms2() []tripTerm {
 		// running updates of the namespace with one statement. The count does not grow with the
 		// units.
 		{"maintenanceScanSaved", -6},
+		// Enter and leave each store the stay, and leave reads it.
+		{"maintenanceStay", 3},
 		// The change in the fixed part for the two emptied tables of the second factors,
 		// mfa_pending_sign_ins and mfa_recovery_codes. The restore only reads each of them for
 		// its column check, 1 round trip, and perOther gives 2, so the fixed part takes 1 off for
@@ -395,6 +397,8 @@ func restoreTerms3() []tripTerm {
 		{"swapFirstPass", swapFirstPassTrips},
 		{"swapHousekeeping", swapHousekeepingTrips},
 		{"swapLockSavepoint", -swapLockSavepointTrips},
+		// Each swap attempt reads the stay under the installation lock.
+		{"swapStayRead", 1},
 		{"swapTryCount", swapTryCountTrips},
 		// The number of round trips of the read of the restore access setting row in the swap
 		// transaction: one SELECT after the swap and before the step record, so the record holds
@@ -476,6 +480,8 @@ func swapRetryTerms() []tripTerm {
 		{"swapFirstPass", swapFirstPassTrips},
 		{"swapHousekeeping", swapHousekeepingTrips},
 		{"swapLockSavepoint", -swapLockSavepointTrips},
+		// Each swap attempt reads the stay under the installation lock.
+		{"swapStayRead", 1},
 		{"swapTryCount", swapTryCountTrips},
 		{"totpStripClass", totpStripClassTrips},
 	}

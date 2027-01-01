@@ -912,6 +912,7 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 var storedRestoreSentinels = []error{
 	ErrCleanupDeferralLimit,
 	ErrSwapRollbackLimit,
+	ErrMaintenanceEnded,
 	ErrPreBackupForeign,
 	errNoRecordIDs,
 	ErrPreBackupNotRun,
