@@ -29,9 +29,82 @@ func uploadLimits() protocol.FileSetLimits {
 	return protocol.FileSetLimits{Manifest: 1 << 20, Tar: 1 << 20, Content: 1 << 20, File: 1 << 20, Entries: 100}
 }
 
-// upload returns the manifest and the tar file of a file set with entries. A name that
+// filesServer is a server whose job has a file set.
+type filesServer struct {
+	*fakeServer
+
+	manifest, tar []byte
+	// answers are the first answers of the route of the tar file: a *session.Response, or
+	// an error for a connection that breaks.
+	answers []any
+	// during runs while the tar file is on its way.
+	during func(ctx context.Context) error
+
+	mu    sync.Mutex
+	calls []string
+}
+
+// newFilesServer returns a server whose job has a file set and one step that shows it.
+func newFilesServer(tb testing.TB) *filesServer {
+	tb.Helper()
+
+	f := newFake(step("show", "sh", "-c", "cat main.tf net/live.tf && ./net/run && echo made > new"))
+	s := &filesServer{
+		fakeServer: f, manifest: nil, tar: nil, answers: nil, during: nil, mu: sync.Mutex{}, calls: nil,
+	}
+	s.upload(tb, map[string]string{
+		"main.tf": "the uploaded code\n", "net/live.tf": "->../main.tf", "net/run*": "#!/bin/sh\necho it runs\n",
+	})
+
+	return s
+}
+
+// Download implements session.Downloader.
+func (s *filesServer) Download(
+	ctx context.Context, req *session.Request, w io.Writer, limit int64,
+) (*session.Download, error) {
+	s.mu.Lock()
+	s.calls = append(s.calls, req.Path)
+	s.mu.Unlock()
+
+	var body []byte
+
+	switch req.Path {
+	case protocol.PathSessionFilesTar:
+		body = s.tar
+
+		if len(s.answers) != 0 {
+			return s.failDownload(w)
+		}
+
+		if s.during != nil {
+			if err := s.during(ctx); err != nil {
+				return nil, err
+			}
+		}
+	case protocol.PathSessionFilesManifest:
+		body = s.manifest
+	default:
+		return &session.Download{Response: *refusal(400, protocol.ErrorInvalid), Header: noHeader, Written: 0}, nil
+	}
+
+	if req.Method != http.MethodGet || req.Header[protocol.HeaderProof] == "" {
+		return &session.Download{Response: *refusal(400, protocol.ErrorInvalid), Header: noHeader, Written: 0}, nil
+	}
+
+	written, err := io.Copy(w, io.LimitReader(bytes.NewReader(body), limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("write: %w", err)
+	}
+
+	return &session.Download{
+		Response: session.Response{Status: 200, Body: nil, RetryAfter: 0}, Header: noHeader, Written: written,
+	}, nil
+}
+
+// upload sets the manifest and the tar file of a file set with entries. A name that
 // ends with * is a program, and a content that starts with -> is a link.
-func upload(tb testing.TB, entries map[string]string) ([]byte, []byte) {
+func (s *filesServer) upload(tb testing.TB, entries map[string]string) {
 	tb.Helper()
 
 	var archive, out bytes.Buffer
@@ -82,77 +155,7 @@ func upload(tb testing.TB, entries map[string]string) ([]byte, []byte) {
 		tb.Fatalf("close the spool: %v", err)
 	}
 
-	return set.Manifest(), out.Bytes()
-}
-
-// filesServer is a server whose job has a file set.
-type filesServer struct {
-	*fakeServer
-
-	manifest, tar []byte
-	// answers are the first answers of the route of the tar file: a *session.Response, or
-	// an error for a connection that breaks.
-	answers []any
-	// during runs while the tar file is on its way.
-	during func(ctx context.Context) error
-
-	mu    sync.Mutex
-	calls []string
-}
-
-// newFilesServer returns a server whose job has a file set and one step that shows it.
-func newFilesServer(tb testing.TB) *filesServer {
-	tb.Helper()
-
-	f := newFake(step("show", "sh", "-c", "cat main.tf net/live.tf && ./net/run && echo made > new"))
-	s := &filesServer{
-		fakeServer: f, manifest: nil, tar: nil, answers: nil, during: nil, mu: sync.Mutex{}, calls: nil,
-	}
-	s.give(upload(tb, map[string]string{
-		"main.tf": "the uploaded code\n", "net/live.tf": "->../main.tf", "net/run*": "#!/bin/sh\necho it runs\n",
-	}))
-
-	return s
-}
-
-// Download implements session.Downloader.
-func (s *filesServer) Download(
-	ctx context.Context, req *session.Request, w io.Writer, limit int64,
-) (*session.Download, error) {
-	s.mu.Lock()
-	s.calls = append(s.calls, req.Path)
-	s.mu.Unlock()
-
-	body := s.manifest
-
-	if req.Path == protocol.PathSessionFilesTar {
-		body = s.tar
-
-		if len(s.answers) != 0 {
-			return s.failDownload(w)
-		}
-
-		if s.during != nil {
-			if err := s.during(ctx); err != nil {
-				return nil, err
-			}
-		}
-	} else if req.Path != protocol.PathSessionFilesManifest {
-		return &session.Download{Response: *refusal(400, protocol.ErrorInvalid), Header: noHeader, Written: 0}, nil
-	}
-
-	if req.Method != http.MethodGet || req.Header[protocol.HeaderProof] == "" {
-		return &session.Download{Response: *refusal(400, protocol.ErrorInvalid), Header: noHeader, Written: 0}, nil
-	}
-
-	written, err := io.Copy(w, io.LimitReader(bytes.NewReader(body), limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("write: %w", err)
-	}
-
-	return &session.Download{
-		Response: session.Response{Status: 200, Body: nil, RetryAfter: 0}, Header: noHeader, Written: written,
-	}, nil
+	s.give(set.Manifest(), out.Bytes())
 }
 
 // give makes manifest and content the file set of the job.
@@ -323,7 +326,7 @@ func fileSetRefusals(tb testing.TB) []fileSetRefusal {
 		{"more files than the limit", func(s *filesServer) { s.assignment.FileSet.Limits.Entries = 1 }, "too-large"},
 		{"a file above its limit", func(s *filesServer) { s.assignment.FileSet.Limits.File = 1 }, "too-large"},
 		{"content above its limit", func(s *filesServer) { s.assignment.FileSet.Limits.Content = 1 }, "too-large"},
-		{"no files", func(s *filesServer) { s.give(upload(tb, nil)) }, "the directory has no files"},
+		{"no files", func(s *filesServer) { s.upload(tb, nil) }, "the directory has no files"},
 		{"a file at an output", func(s *filesServer) {
 			s.assignment.Steps = []protocol.Step{planStep("plan", "exit 0", output(planKind, "main.tf"))}
 		}, outputFile},
