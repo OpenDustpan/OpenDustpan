@@ -202,6 +202,13 @@ type RestoredJobs struct {
 	LockedWorkspaces int64 `json:"lockedWorkspaces"`
 }
 
+// EndedNotifications counts the notifications that waited at the time of the
+// backup and that a restore ended.
+type EndedNotifications struct {
+	WaitingDeliveries     int64 `json:"waitingDeliveries"`
+	UnroutedNotifications int64 `json:"unroutedNotifications"`
+}
+
 // RestoredRunners counts what a restore did with the runners and the join
 // tokens of the backup.
 type RestoredRunners struct {
@@ -211,6 +218,22 @@ type RestoredRunners struct {
 	EndedJoinTokens int64 `json:"endedJoinTokens"`
 	ActiveRunners   int64 `json:"activeRunners"`
 	OpenJoinTokens  int64 `json:"openJoinTokens"`
+}
+
+// RestoredShreds counts what a restore purged and redacted again.
+type RestoredShreds struct {
+	PurgedUnits    int64 `json:"purgedUnits"`
+	RedactedItems  int64 `json:"redactedItems"`
+	StoppedRecords int64 `json:"stoppedRecords"`
+}
+
+// RestoredIssuerKeys counts what a restore did with the signing keys of the
+// OIDC issuer of the namespaces.
+type RestoredIssuerKeys struct {
+	EndedKeys        int64 `json:"endedKeys"`
+	KeptKeys         int64 `json:"keptKeys"`
+	NewKeyNamespaces int64 `json:"newKeyNamespaces"`
+	ActiveKeys       int64 `json:"activeKeys"`
 }
 
 // RestoreManifest holds the manifest fields the command prints: the SQL
@@ -235,12 +258,16 @@ type RestoreStatusResponse struct {
 	// LeftOutJobs names the ended jobs whose body the restored backup left out.
 	LeftOutJobs   *backup.LeftOutJobs `json:"leftOutJobs"`
 	Runners       *RestoredRunners    `json:"runners"`
+	Shreds        *RestoredShreds     `json:"shreds"`
+	IssuerKeys    *RestoredIssuerKeys `json:"issuerKeys"`
 	HeldUnits     []string            `json:"heldUnits"`
 	MoreHeldUnits bool                `json:"moreHeldUnits"`
 	// PreBackupFound is what the backup before the restore found at the live
 	// files, and NotHeld is what the restored backup holds no copy of.
-	PreBackupFound *LiveFindings `json:"preBackupFound"`
-	NotHeld        *LiveFindings `json:"notHeld"`
+	PreBackupFound *LiveFindings       `json:"preBackupFound"`
+	NotHeld        *LiveFindings       `json:"notHeld"`
+	Notifications  *EndedNotifications `json:"notifications"`
+	Retractions    *RetractionChanges  `json:"retractions"`
 }
 
 // devBackupKind is the value of installationKind in the manifest of a backup
@@ -311,7 +338,7 @@ func RestoreCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 		return err
 	}
 
-	if err := writeRestoreReport(stdout, doc, f.checkOnly); err != nil {
+	if err := writeRestoreReport(stdout, doc, restoreReportOptions{checkOnly: f.checkOnly}); err != nil {
 		return err
 	}
 
@@ -767,14 +794,35 @@ func restoreActiveWorkHelp(doc RestoreStatusResponse, f restoreFlags, server, id
 	}
 }
 
+// restoreReportOptions selects the lines of a restore report.
+type restoreReportOptions struct {
+	checkOnly bool
+}
+
+// writeEndedNotifications prints what the restore ended that waited in the backup.
+func writeEndedNotifications(stdout io.Writer, n *EndedNotifications) error {
+	if n == nil {
+		return nil
+	}
+
+	text := fmt.Sprintf(
+		"not sent again: %d deliveries and %d notifications with no delivery that waited in the backup\n",
+		n.WaitingDeliveries, n.UnroutedNotifications,
+	)
+
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+
+	return nil
+}
+
 // writeRestoreReport prints the ID, the state, the backup taken before it
 // and, when the manifest is present, the SQL size. A check-only restore that
 // succeeded (a failed one ends with its error line, not with this line)
 // prints that it changed nothing, so the operator knows the live data is
 // untouched.
-//
-//nolint:revive // The check-only flag only selects the last line; the report stays one function.
-func writeRestoreReport(stdout io.Writer, doc RestoreStatusResponse, checkOnly bool) error {
+func writeRestoreReport(stdout io.Writer, doc RestoreStatusResponse, opts restoreReportOptions) error {
 	size := ""
 	if doc.Manifest != nil {
 		size = fmt.Sprintf(" (SQL %d bytes)", doc.Manifest.SQLSize)
@@ -790,17 +838,97 @@ func writeRestoreReport(stdout io.Writer, doc RestoreStatusResponse, checkOnly b
 		}
 	}
 
-	if checkOnly && doc.State == stateSucceeded {
+	if opts.checkOnly && doc.State == stateSucceeded {
 		if _, err := fmt.Fprintln(stdout, "check only: no data changed"); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
 	}
 
-	if err := writeHeldUnits(stdout, doc); err != nil {
+	return writeRestoreChanges(stdout, &doc)
+}
+
+// writeRestoreChanges prints what changed in the swap.
+func writeRestoreChanges(stdout io.Writer, doc *RestoreStatusResponse) error {
+	if err := writeRestoredShreds(stdout, doc.Shreds); err != nil {
+		return err
+	}
+
+	if err := writeRestoredIssuerKeys(stdout, doc.IssuerKeys); err != nil {
+		return err
+	}
+
+	if err := writeEndedNotifications(stdout, doc.Notifications); err != nil {
+		return err
+	}
+
+	if err := writeRetractions(stdout, doc.Retractions); err != nil {
+		return err
+	}
+
+	if err := writeHeldUnits(stdout, *doc); err != nil {
 		return err
 	}
 
 	return writeRestoredRunners(stdout, doc.Runners)
+}
+
+// writeRestoredShreds prints what the restore purged and redacted again, and
+// the records of the backup that it stopped. It prints nothing for a restore
+// that did none of these.
+func writeRestoredShreds(stdout io.Writer, shreds *RestoredShreds) error {
+	if shreds == nil {
+		return nil
+	}
+
+	text := ""
+
+	if shreds.PurgedUnits > 0 || shreds.RedactedItems > 0 {
+		text = fmt.Sprintf("removed again after the restore: %d stacks and workspaces (purged), "+
+			"%d file sets, plans and log versions (redacted)\n", shreds.PurgedUnits, shreds.RedactedItems)
+	}
+
+	if shreds.StoppedRecords > 0 {
+		text += fmt.Sprintf("records of a purge or a redaction that have no effect: %d\n"+
+			"The server removes nothing for them. Look for restore:stop-shred in the audit log.\n", shreds.StoppedRecords)
+	}
+
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+
+	return nil
+}
+
+// writeRestoredIssuerKeys prints what the restore did with the signing keys of
+// the OIDC issuer, and the next step. It prints nothing for a restore that did
+// nothing with them.
+func writeRestoredIssuerKeys(stdout io.Writer, keys *RestoredIssuerKeys) error {
+	if keys == nil {
+		return nil
+	}
+
+	text := ""
+
+	if keys.EndedKeys > 0 || keys.KeptKeys > 0 {
+		text = fmt.Sprintf("signing keys of the OIDC issuer: %d of the backup ended, %d from before the restore stay\n",
+			keys.EndedKeys, keys.KeptKeys)
+	}
+
+	if keys.NewKeyNamespaces > 0 {
+		text += fmt.Sprintf("namespaces with no signing key: %d\n"+
+			"Each gets new keys. Each cloud that trusts one of them must read the new key set.\n", keys.NewKeyNamespaces)
+	}
+
+	if keys.ActiveKeys > 0 {
+		text += fmt.Sprintf("signing keys that sign again from the backup: %d\n"+
+			"Make an emergency rotation in each namespace where a key ended after the backup.\n", keys.ActiveKeys)
+	}
+
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+
+	return nil
 }
 
 // writeHeldUnits prints only stable IDs, never arbitrary text from a server.

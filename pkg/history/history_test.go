@@ -71,6 +71,11 @@ func TestRedactionValidate(t *testing.T) {
 		want error
 		name string
 	}{
+		{
+			name: "a blank actor",
+			edit: func(record *history.Redaction) { record.By.Subject = " \t " },
+			want: history.ErrInvalidRedaction,
+		},
 		{name: "a valid request", edit: func(*history.Redaction) {}, want: nil},
 		{
 			name: "a restore needs no reason",

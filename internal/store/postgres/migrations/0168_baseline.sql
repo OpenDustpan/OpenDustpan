@@ -1642,7 +1642,7 @@ CREATE TABLE profile_retractions (
     namespace_id text NOT NULL,
     profile_id text NOT NULL,
     number bigint NOT NULL,
-    replacement bigint NOT NULL,
+    replacement bigint,
     reason text NOT NULL,
     retracted_by text NOT NULL,
     retracted_at_ms bigint NOT NULL,
@@ -2295,6 +2295,51 @@ CREATE TABLE temp_admins (
     reason text NOT NULL,
     ended_at_ms bigint,
     review_opened_at_ms bigint
+);
+
+CREATE TABLE tombstone_targets (
+    tombstone_id text NOT NULL,
+    ordinal bigint NOT NULL,
+    kind text NOT NULL,
+    ref text NOT NULL,
+    state text NOT NULL,
+    done_at_ms bigint DEFAULT 0 NOT NULL,
+    attempts bigint DEFAULT 0 NOT NULL,
+    last_try_at_ms bigint DEFAULT 0 NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    CONSTRAINT tombstone_targets_pkey PRIMARY KEY (tombstone_id, ordinal),
+    CONSTRAINT tombstone_targets_ref_key UNIQUE (tombstone_id, ref),
+    CONSTRAINT tombstone_targets_ordinal_check CHECK ((ordinal >= 0)),
+    CONSTRAINT tombstone_targets_kind_check CHECK ((kind = ANY (ARRAY['live'::text, 'backup'::text]))),
+    CONSTRAINT tombstone_targets_ref_check CHECK ((ref <> ''::text)),
+    CONSTRAINT tombstone_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'done'::text]))),
+    CONSTRAINT tombstone_targets_done_at_ms_check CHECK ((done_at_ms >= 0)),
+    CONSTRAINT tombstone_targets_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT tombstone_targets_last_try_at_ms_check CHECK ((last_try_at_ms >= 0)),
+    CONSTRAINT tombstone_targets_live_check CHECK (((kind = 'live'::text) = (ref = '@live'::text)))
+);
+
+CREATE TABLE tombstones (
+    id text NOT NULL PRIMARY KEY,
+    namespace_id text NOT NULL,
+    namespace_name text NOT NULL,
+    owner_kind text NOT NULL,
+    tool text NOT NULL,
+    unit_id text NOT NULL,
+    actor_subject text NOT NULL,
+    actor_token_id text NOT NULL,
+    actor_job_id text NOT NULL,
+    audit_hash text NOT NULL,
+    item_key_ids text DEFAULT '[]'::text NOT NULL,
+    prefixes text NOT NULL,
+    purged_at_ms bigint NOT NULL,
+    CONSTRAINT tombstones_id_check CHECK ((substr(id, 1, 4) = 'tmb-'::text AND length(id) BETWEEN 5 AND 100)),
+    CONSTRAINT tombstones_namespace_id_check CHECK ((namespace_id <> ''::text)),
+    CONSTRAINT tombstones_namespace_name_check CHECK ((namespace_name <> ''::text)),
+    CONSTRAINT tombstones_tool_check CHECK (((owner_kind <> 'unit'::text) OR (tool <> ''::text))),
+    CONSTRAINT tombstones_unit_id_check CHECK ((unit_id <> ''::text)),
+    CONSTRAINT tombstones_actor_subject_check CHECK ((actor_subject <> ''::text)),
+    CONSTRAINT tombstones_owner_key UNIQUE (namespace_id, owner_kind, tool, unit_id)
 );
 
 CREATE TABLE triggers (
@@ -3204,6 +3249,9 @@ ALTER TABLE ONLY state_versions
 ALTER TABLE ONLY temp_admins
     ADD CONSTRAINT temp_admins_pkey PRIMARY KEY (principal_id);
 
+ALTER TABLE ONLY tombstone_targets
+    ADD CONSTRAINT tombstone_targets_tombstone_id_fkey FOREIGN KEY (tombstone_id) REFERENCES tombstones(id);
+
 ALTER TABLE ONLY triggers
     ADD CONSTRAINT triggers_pkey PRIMARY KEY (namespace_id, id);
 
@@ -3811,9 +3859,6 @@ ALTER TABLE ONLY quota_reservations
 
 ALTER TABLE ONLY redaction_targets
     ADD CONSTRAINT redaction_targets_redaction_id_fkey FOREIGN KEY (redaction_id) REFERENCES redactions(id);
-
-ALTER TABLE ONLY redactions
-    ADD CONSTRAINT redactions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY registry_blob_holds
     ADD CONSTRAINT registry_blob_holds_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);

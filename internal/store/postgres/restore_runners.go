@@ -8,12 +8,13 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/devstrip"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/runnercarry"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
 // carryDatabase runs the SQL text of runnercarry in the swap transaction.
-type carryDatabase struct{ tx pgx.Tx }
+type carryDatabase struct{ tx db.DBTX }
 
 // Run implements runnercarry.Database.
 func (d carryDatabase) Run(ctx context.Context, text string, args ...any) error {

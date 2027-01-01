@@ -93,7 +93,7 @@ func pgCopyOutboxTables() []pgCopyTable {
 				"contact",
 				sinkColPrincipal,
 				pgColState,
-				"attempts",
+				pgColAttempts,
 				pgColCreatedAtMs,
 				"redeliveries",
 				"next_at_ms",

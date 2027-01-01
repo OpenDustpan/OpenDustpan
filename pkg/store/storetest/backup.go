@@ -838,14 +838,31 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 func requireSeededDelivery(t *testing.T, s BackupStore, acme namespace.Name) {
 	t.Helper()
 
-	keeper, ok := s.(interface{ NotificationSinks() notify.SinkStore })
+	got, ok := seededDelivery(t, s, acme)
 	if !ok {
 		return
 	}
 
+	if got.Redeliveries != seedDeliveryRedeliveries {
+		t.Fatalf("redeliveries of the restored delivery = %d, want %d", got.Redeliveries, seedDeliveryRedeliveries)
+	}
+}
+
+// seededDelivery reads the seeded delivery of s. It reports false for a store
+// with no notification port.
+func seededDelivery(t *testing.T, s BackupStore, acme namespace.Name) (notify.Delivery, bool) {
+	t.Helper()
+
+	var none notify.Delivery
+
+	keeper, ok := s.(interface{ NotificationSinks() notify.SinkStore })
+	if !ok {
+		return none, false
+	}
+
 	deliveries, ok := keeper.NotificationSinks().(notify.Deliveries)
 	if !ok {
-		return
+		return none, false
 	}
 
 	ns := mustGetNamespace(t, s, acme)
@@ -862,10 +879,7 @@ func requireSeededDelivery(t *testing.T, s BackupStore, acme namespace.Name) {
 		t.Fatalf("history of %s holds no delivery %s: %+v", seedSubscriptionID, seedDeliveryID, got)
 	}
 
-	if got[i].Redeliveries != seedDeliveryRedeliveries {
-		t.Fatalf("redeliveries of the restored delivery = %d, want %d",
-			got[i].Redeliveries, seedDeliveryRedeliveries)
-	}
+	return got[i], true
 }
 
 // DriftSeeder is the capability of a backup store that can write a drift result

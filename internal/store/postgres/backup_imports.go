@@ -30,7 +30,7 @@ func pgCopyImportTables() []pgCopyTable {
 		},
 		{
 			table:   "imports_purged",
-			columns: []string{pgColNamespaceID, "id", "purged_at_ms"},
+			columns: []string{pgColNamespaceID, "id", pgColPurgedAtMs},
 			orderBy: []string{pgColNamespaceID, "id"},
 		},
 		{

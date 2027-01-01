@@ -722,7 +722,10 @@ revision that is not retracted:
 The newest revision is never retracted: roll back first, then retract. A read
 of the text of a retracted revision still works, and the answer holds
 `retracted` with the replacement, the reason, who retracted it and when. A
-read with `showSecrets` refuses it. `If-Match` is optional: with it, a
+read with `showSecrets` refuses it. After a restore, `retracted` can hold no
+`replacement`: the profile then has no other revision that is not retracted
+([Check the retracted profile revisions after a restore](../guides/backup-restore-upgrade.md#check-the-retracted-profile-revisions-after-a-restore)).
+`If-Match` is optional: with it, a
 retract on a stale read answers 412.
 
 | Answer | When |

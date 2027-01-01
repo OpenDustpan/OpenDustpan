@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -62,6 +63,10 @@ func dirtyReport() backup.DevStripReport {
 		HeldUnits:      nil,
 		MoreHeldUnits:  false,
 		Runners:        nil,
+		Shreds:         nil,
+		IssuerKeys:     nil,
+		Notifications:  nil,
+		Retractions:    nil,
 		ErrorCode:      "",
 	}
 }
@@ -557,6 +562,10 @@ func boundedRemovalReport() backup.DevStripReport {
 		HeldUnits:      nil,
 		MoreHeldUnits:  false,
 		Runners:        nil,
+		Shreds:         nil,
+		IssuerKeys:     nil,
+		Notifications:  nil,
+		Retractions:    nil,
 		ErrorCode:      "",
 	}
 
@@ -713,6 +722,54 @@ func TestRestoreAuditsExpiredUpdateLeases(t *testing.T) {
 	}
 }
 
+// TestRestoreReportsTheEndedNotifications checks that the notifications that
+// waited in the backup are in the report of the restore and in one audit entry,
+// and that a restore that ended none has neither.
+func TestRestoreReportsTheEndedNotifications(t *testing.T) {
+	t.Parallel()
+
+	for _, waited := range []backup.EndedNotifications{
+		{WaitingDeliveries: 2, UnroutedNotifications: 0},
+		{WaitingDeliveries: 0, UnroutedNotifications: 3},
+		{WaitingDeliveries: 0, UnroutedNotifications: 0},
+	} {
+		text := fmt.Sprintf("deliveries %d, notifications with no delivery %d",
+			waited.WaitingDeliveries, waited.UnroutedNotifications)
+
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+
+			setup := newRestoreServiceSetupWith(t, func(*backup.RestoreConfig) {})
+			setup.live.dev.waited = waited
+
+			id, err := startRestoreOf(t, setup, plainRestore())
+			if err != nil {
+				t.Fatalf("start: %v", err)
+			}
+
+			row := waitRestoreEnd(t, setup.regs, id)
+			if row.State != backup.RestoreSucceeded {
+				t.Fatalf("state = %q (%s), want succeeded", row.State, row.Error)
+			}
+
+			var got backup.EndedNotifications
+			if row.DevReport != nil && row.DevReport.Notifications != nil {
+				got = *row.DevReport.Notifications
+			}
+
+			if got != waited {
+				t.Errorf("report = %+v, want %+v", got, waited)
+			}
+
+			setup.live.mu.Lock()
+			appends := slices.Clone(setup.live.dev.appends)
+			setup.live.mu.Unlock()
+
+			checkEndedNotificationEntries(t, appends, text, endedNotificationEntries(waited))
+		})
+	}
+}
+
 // TestRestoreAuditsHeldUnits checks that each unit with an open change hold gets
 // one audit entry of the restore, and that one entry stands for the units above
 // the limit.
@@ -725,6 +782,89 @@ func TestRestoreAuditsHeldUnits(t *testing.T) {
 
 			checkHeldUnitAudit(t, keep)
 		})
+	}
+}
+
+// TestRestoreReportsTheRetractions checks that the profile revisions that
+// somebody retracted after the backup are in the report of the restore, also
+// when the only one is not retracted, and that a restore with none has no
+// report of them.
+func TestRestoreReportsTheRetractions(t *testing.T) {
+	t.Parallel()
+
+	open := retractedRevision()
+	open.Retracted = false
+
+	for name, changes := range map[string]backup.RetractionChanges{
+		"none": noRetractions(),
+		"kept": {
+			Kept: 1, ChangedReplacements: 1, RefusedTags: 1, OtherDocuments: 0,
+			Revisions: []backup.RetractionChange{retractedRevision()},
+		},
+		"another document": {
+			Kept: 0, ChangedReplacements: 0, RefusedTags: 0, OtherDocuments: 1,
+			Revisions: []backup.RetractionChange{open},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			setup := newRestoreServiceSetupWith(t, func(*backup.RestoreConfig) {})
+			setup.live.dev.retracted = changes
+
+			id, err := startRestoreOf(t, setup, plainRestore())
+			if err != nil {
+				t.Fatalf("start: %v", err)
+			}
+
+			row := waitRestoreEnd(t, setup.regs, id)
+			if row.State != backup.RestoreSucceeded {
+				t.Fatalf("state = %q (%s), want succeeded", row.State, row.Error)
+			}
+
+			got := noRetractions()
+			if row.DevReport != nil && row.DevReport.Retractions != nil {
+				got = *row.DevReport.Retractions
+			}
+
+			if !reflect.DeepEqual(got, changes) {
+				t.Errorf("report = %+v, want %+v", got, changes)
+			}
+		})
+	}
+}
+
+// endedNotificationEntries returns the count of the audit entries that a restore
+// writes for waited: one, or none when nothing waited.
+func endedNotificationEntries(waited backup.EndedNotifications) int {
+	if waited.Empty() {
+		return 0
+	}
+
+	return 1
+}
+
+// checkEndedNotificationEntries checks that appends holds want entries of the
+// ended notifications, each with text.
+func checkEndedNotificationEntries(t *testing.T, appends []audit.Entry, text string, want int) {
+	t.Helper()
+
+	var got []string
+
+	for i := range appends {
+		if strings.Contains(appends[i].Object, "ended the notifications that waited") {
+			got = append(got, appends[i].Object)
+		}
+	}
+
+	if len(got) != want {
+		t.Fatalf("audit entries of the ended notifications = %q, want %d", got, want)
+	}
+
+	for _, object := range got {
+		if !strings.Contains(object, text) {
+			t.Errorf("audit entry of the ended notifications = %q, want the text %q", object, text)
+		}
 	}
 }
 

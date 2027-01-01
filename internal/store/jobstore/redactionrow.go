@@ -107,6 +107,78 @@ func checkTargetName(name string) error {
 	return nil
 }
 
+// MaxShredErrorLength is the longest error text of a shred target of a
+// tombstone, in bytes.
+const MaxShredErrorLength = 4096
+
+// CheckShredFailure checks a failed try before a store notes it. The rules of
+// a failure are historyshredsvc.Failure.Validate: the reason, the time and the
+// fields of a try that started. This check stays in jobstore, beside the other
+// boundary checks of a record, so that every adapter applies the same rules.
+func CheckShredFailure(f historyshredsvc.Failure) error {
+	return f.Validate()
+}
+
+// CheckTargetRow checks a stored shred target of a redaction that comes from a
+// backup, which is untrusted.
+//
+// Defense in depth: the database checks the kind and the state too. This check
+// stays because a file can come with a schema of its own.
+func CheckTargetRow(row RedactionTargetRow, kind string) error {
+	if _, err := FromRedactionTargetRow(row); err != nil {
+		return err
+	}
+
+	if row.Ref != history.LiveTarget {
+		if err := checkTargetName(row.Ref); err != nil {
+			return err
+		}
+	}
+
+	switch {
+	case kind != TargetKind(row.Ref):
+		return fmt.Errorf("%w: the kind %q does not fit the target", history.ErrInvalidRedaction, kind)
+	case min(row.Ordinal, row.DoneAtMs, row.Attempts, row.LastTryAtMs, row.NextTryAtMs, row.Failures,
+		row.ErasedCount) < 0:
+		return fmt.Errorf("%w: a shred target has a negative number", history.ErrInvalidRedaction)
+	}
+
+	return nil
+}
+
+// CheckTombstoneTargetRow checks a stored shred target of a tombstone that
+// comes from a backup, which is untrusted. The schema does not limit the
+// length of the reason in last_error, so the restore checks its size.
+//
+// Defense in depth: the database checks the kind and the state too. This check
+// stays because a file can come with a schema of its own.
+func CheckTombstoneTargetRow(row TombstoneTargetRow, kind string) error {
+	if _, err := FromTombstoneTargetRow(row); err != nil {
+		return err
+	}
+
+	if row.Ref != history.LiveTarget {
+		if err := checkTargetName(row.Ref); err != nil {
+			return err
+		}
+	}
+
+	switch {
+	case kind != TargetKind(row.Ref):
+		return fmt.Errorf("%w: the kind %q does not fit the target", history.ErrInvalidRedaction, kind)
+	case len(row.LastError) > MaxShredErrorLength:
+		return fmt.Errorf(
+			"%w: the error text is longer than %d bytes",
+			history.ErrInvalidRedaction,
+			MaxShredErrorLength,
+		)
+	case min(row.Ordinal, row.DoneAtMs, row.Attempts, row.LastTryAtMs) < 0:
+		return fmt.Errorf("%w: a shred target has a negative number", history.ErrInvalidRedaction)
+	}
+
+	return nil
+}
+
 // CheckRedactionPage checks the size of a page.
 func CheckRedactionPage(limit int) error {
 	if limit < 1 || limit > MaxRedactionPage {
@@ -241,16 +313,24 @@ func FromRedactionRow(row RedactionRow, targets []history.ShredTarget) (history.
 	}, nil
 }
 
+// checkShredState checks the state of a stored shred target.
+func checkShredState(state string) error {
+	if s := history.ShredState(state); s != history.ShredPending && s != history.ShredDone {
+		return fmt.Errorf("%w: decode shred target: unknown state %q", history.ErrInvalidRedaction, state)
+	}
+
+	return nil
+}
+
 // FromRedactionTargetRow converts a row to a shred target. It refuses a state
 // and a reason that this version does not know, a number that no store writes,
 // and fields that contradict the state.
 func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error) {
-	state := history.ShredState(row.State)
-	if state != history.ShredPending && state != history.ShredDone {
-		return history.ShredTarget{}, fmt.Errorf("%w: decode shred target: unknown state %q",
-			history.ErrInvalidRedaction, row.State)
+	if err := checkShredState(row.State); err != nil {
+		return history.ShredTarget{}, err
 	}
 
+	state := history.ShredState(row.State)
 	reason := historyshredsvc.Reason(row.Reason)
 	if reason != "" && !reason.Valid() {
 		return history.ShredTarget{}, fmt.Errorf("%w: decode shred target: unknown reason",

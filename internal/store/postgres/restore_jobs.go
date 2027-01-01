@@ -20,9 +20,8 @@ import (
 // restoreJobTx runs the end of the restored jobs over the queries of the swap
 // transaction of a restore.
 type restoreJobTx struct {
-	stateCloseTx
+	jobTx
 
-	tx   pgx.Tx
 	open auditlock.Open
 }
 
@@ -132,7 +131,11 @@ func endRestoredJobs(
 	}
 
 	ended, err := jobstore.EndRestored(
-		ctx, restoreJobTx{q: q, locked: auditlock.Tx{}, tx: tx, open: open}, restore.String(),
+		ctx,
+		&restoreJobTx{
+			q: q, locked: auditlock.Tx{}, tx: tx, attempt: nil, starts: nil, logger: nil, open: open,
+		},
+		restore.String(),
 	)
 	if err != nil {
 		return backup.JobChanges{}, fmt.Errorf("end the restored jobs: %w", err)
