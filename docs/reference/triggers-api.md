@@ -112,7 +112,7 @@ last unit of a loop are the same unit.
 | 400 | `trigger.invalid` | A value fails validation: the kind, the frequency, the source, the paths, the reason or the location |
 | 400 | `request.idempotency-key-unsupported` | A route other than the fire route got an `Idempotency-Key` header |
 | 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header of a fire is not one valid key, or it starts with `drift-` |
-| 403 | `trigger.saver-denied` | The person who saves or fires has no principal record that holds the actions of a start, or the last saver lost access. A new principal that has the subject of the last saver does not count as the last saver |
+| 403 | `trigger.saver-denied` | The person who saves or fires has no principal record that holds the actions of a start, or the last saver lost access. Also when a service classification rule made the author or the last saver a service principal. A new principal that has the subject of the last saver does not count as the last saver |
 | 401 | `auth.unauthenticated` | The request has no valid credential |
 | 401 | `session.ended-by-time` | The console session of the caller ended by its idle limit or its maximum length |
 | 429 | `auth.rate-limited` | Too many sign-ins from the address of the request failed |
@@ -122,7 +122,7 @@ last unit of a loop are the same unit.
 | 421 | `namespace.not-home` | The namespace has another primary installation |
 | 503 | `maintenance.in-maintenance` | The installation is in maintenance mode |
 | 409 | `lock.locked` | A manual lock refuses the request. `errorArgs` names the `holder`, the time `since`, the locked object (`lockedKind`: `namespace`, `collection`, `stack` or `workspace`, and `locked`) and the refused unit (`refusedKind`: `stack` or `workspace`, and `refused`). Each name has the form `namespace` or `namespace/name`, up to 401 characters for a unit. It never holds the reason of the lock |
-| 500 | `server.internal` | The server failed with an error that it does not classify |
+| 500 | `server.internal` | The server failed with an error that it does not classify, or it cannot read whether a rule classified the author or the last saver. It saves and starts nothing |
 | 409 | `trigger.cycle` | The `follows` trigger closes a loop of units |
 | 409 | `trigger.disabled` | A fire of a trigger that is off |
 | 409 | `trigger.fire-conflict` | A second fire with the same key, or without a key in the same minute, with another reason or location |

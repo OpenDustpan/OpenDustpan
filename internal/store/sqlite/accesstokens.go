@@ -45,8 +45,9 @@ func (s *Store) CreateToken(
 	})
 }
 
-// insertToken inserts t in the transaction of q. It tells a missing
-// principal from a taken ID or digest.
+// insertToken inserts t in the transaction of q. The statement also checks the
+// kind of the principal, so a token request that started before a
+// classification gives no token after it.
 func insertToken(ctx context.Context, q *db.Queries, t accesstoken.Token, d accesstoken.Digest) error {
 	// Defense in depth: the token service issues only known kinds. This check
 	// stays so that no other caller of the store, and no row of another
@@ -75,16 +76,44 @@ func insertToken(ctx context.Context, q *db.Queries, t accesstoken.Token, d acce
 		return nil
 	}
 
-	live, err := q.CountLivePrincipal(ctx, t.PrincipalID)
-	if err != nil {
-		return fmt.Errorf("select principal: %w", err)
-	}
+	return refusedInsert(ctx, q, t)
+}
 
-	if live == 0 {
+// refusedInsert returns why the statement that inserts t wrote no row.
+func refusedInsert(ctx context.Context, q *db.Queries, t accesstoken.Token) error {
+	owner, err := q.GetTokenOwner(ctx, t.PrincipalID)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return accesstoken.ErrPrincipalNotFound
+	case err != nil:
+		return fmt.Errorf("select principal: %w", err)
+	case owner.External != 0:
+		return accesstoken.ErrExternalOwner
+	case (principal.Kind(owner.Kind) == principal.KindPerson) != (t.Kind == accesstoken.KindPersonal):
+		return fmt.Errorf(
+			"%w: a principal of the kind %q gets no %s token", accesstoken.ErrWrongKind, owner.Kind, t.Kind,
+		)
+	default:
+		return accesstoken.ErrAlreadyExists
+	}
+}
+
+// OwnerIsExternal implements accesstoken.Store.
+func (s *Store) OwnerIsExternal(ctx context.Context, principalID string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	owner, err := s.queries.GetTokenOwner(ctx, principalID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, accesstoken.ErrPrincipalNotFound
 	}
 
-	return accesstoken.ErrAlreadyExists
+	if err != nil {
+		return false, fmt.Errorf("select principal: %w", err)
+	}
+
+	return owner.External != 0, nil
 }
 
 // GetToken implements accesstoken.Store.
@@ -145,7 +174,7 @@ func (s *Store) GetTokenByDigest(ctx context.Context, d accesstoken.Digest) (acc
 		Owner: codec.FromAccessTokenOwnerRow(codec.AccessTokenOwnerRow{
 			ID: row.PrincipalID, Subject: row.Subject, DisplayName: row.DisplayName, Kind: row.PrincipalKind,
 			DisabledAtMs: row.PrincipalDisabledAtMs.Int64, ActiveAtMs: row.PrincipalActiveAtMs,
-			BreakGlass: row.PrincipalBreakGlass,
+			BreakGlass: row.PrincipalBreakGlass, External: row.PrincipalExternal != 0,
 		}),
 		Digest: stored,
 		Policy: policyOf(db.GetAccessTokenPolicyRow{

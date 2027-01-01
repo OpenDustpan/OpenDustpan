@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/claimplan"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/internal/runnersvc"
+	"opendustpan.org/opendustpan/internal/serviceclass"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -338,6 +339,25 @@ func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate, denials 
 	return nil
 }
 
+// wireStarterClasses gives the claimer the reader of the classification of the
+// starter of a job. A server whose store cannot read it is an error, not a
+// skip: the claimer would refuse each job that has a starter.
+func wireStarterClasses(cfg *settings, claimer job.Claimer) error {
+	classes, ok := cfg.namespaceStore.(serviceclass.ClassReader)
+	if !ok {
+		return errStoreNoStarterClasses
+	}
+
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok {
+		return errClaimerNoStarterClasses
+	}
+
+	job.WithStarterClasses(classes)(dc)
+
+	return nil
+}
+
 // wireOtherRunners gives the claimer the runners of the server, so that a phase
 // that a runner refused goes first to another runner. A server with no runner
 // stores has no runner that refuses a phase.
@@ -378,7 +398,7 @@ func wireRemainingResources(cfg *settings, svc services, claimer job.Claimer) er
 // returns it as the blocker of the job of a refused claim too. A server with
 // no claimer function returns nil for both. A server that keeps claims refuses
 // a claimer that cannot block, and every server refuses a claimer that cannot
-// take the apply gate.
+// take the apply gate or the reader of the classification of a starter.
 func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry) (jobClaiming, error) {
 	none := jobClaiming{claimer: nil, blocker: nil}
 
@@ -406,6 +426,10 @@ func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry)
 	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, cfg.durableStore, claims, cfg.now)
 	if gateErr := wireClaimerGate(claimer, applyGate, denials); gateErr != nil {
 		return none, fmt.Errorf("runner api: %w", gateErr)
+	}
+
+	if err := wireStarterClasses(cfg, claimer); err != nil {
+		return none, fmt.Errorf("runner api: %w", err)
 	}
 
 	if err := wireOtherRunners(cfg, claimer); err != nil {
@@ -584,6 +608,19 @@ var errClaimerCannotBlock = errors.New("the job claimer cannot block the job of 
 // that cannot take the apply gate of the job layer.
 var errClaimerNoApplyGate = errors.New(
 	"the job claimer cannot take the apply gate, so it cannot check the claim of an apply",
+)
+
+// errStoreNoStarterClasses is the error of a server that runs jobs with a
+// namespace store that cannot read the classification of a starter.
+var errStoreNoStarterClasses = errors.New(
+	"the namespace store cannot read the classification of the starter of a job: " +
+		"add the method IsClassified to the namespace store",
+)
+
+// errClaimerNoStarterClasses is the error of a server that runs jobs with a
+// claimer that cannot take the reader of the classifications.
+var errClaimerNoStarterClasses = errors.New(
+	"the job claimer cannot check the classification of the starter of a job: use the claimer of job.NewClaimer",
 )
 
 // errNoRemainingResources is the error of a server that runs jobs and cannot count the

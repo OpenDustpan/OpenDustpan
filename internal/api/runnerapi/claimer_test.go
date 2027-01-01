@@ -745,3 +745,42 @@ func checkPollSkipCounter(t *testing.T, open func(t *testing.T) stores) {
 		}
 	}
 }
+
+// TestPollRefusesAClassifiedStarter proves, through the runner protocol, that a
+// step of a phase that runs still gets its token after the starter of the job
+// got a classification, and that the next job of that starter does not run: the
+// poll finds no work, and the job fails with a reason that names the
+// classification.
+func TestPollRefusesAClassifiedStarter(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newTokenEnvOn(t, b.open, 0, 0)
+			e.launch()
+
+			// The job waits for the runner during the classification.
+			waiting := dispatchCredentialsJob(t, e.env, credentialsJob{
+				pool: e.pool, unit: unitOf(t, e.store, e.fence, "storage"), timeout: 0, starterID: e.starter.ID,
+			})
+			e.store.classify(e.starter.ID)
+
+			if status, body := e.ask("plan"); status != http.StatusOK {
+				t.Fatalf("credentials of a step that runs = %d %s, want 200", status, body)
+			}
+
+			if work := e.runner.poll(0); work != nil {
+				t.Fatalf("poll = %+v, want 204", work)
+			}
+
+			got, err := e.store.jobs.Get(t.Context(), waiting.ID)
+			if err != nil || got.State != job.StateFailed || got.Phases[0].Claims != 0 ||
+				!strings.Contains(got.Reason, "has a classification") {
+				t.Fatalf("job = %s, %d claims, reason %q, %v; want failed by the classification",
+					got.State, got.Phases[0].Claims, got.Reason, err)
+			}
+		})
+	}
+}

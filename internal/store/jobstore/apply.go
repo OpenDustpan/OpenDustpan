@@ -130,6 +130,10 @@ type applied struct {
 func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 	cur, next, c := a.cur, a.next, a.req.change
 
+	if err := checkStarter(ctx, tx, cur, c); err != nil {
+		return err
+	}
+
 	return moveEffects(ctx, tx, move{cur: cur, next: next, event: c.Event, end: c.End, at: now}, func() error {
 		if err := closeLate(ctx, tx, next, c.Event, now); err != nil {
 			return err
@@ -359,6 +363,31 @@ func bindClaim(ctx context.Context, tx Tx, cur *job.Job, c *job.Change) error {
 
 	if err != nil {
 		return fmt.Errorf("check claim of operation %s: %w", c.Claim.Operation, err)
+	}
+
+	return nil
+}
+
+// checkStarter returns job.ErrStarterClassified for the first claim of a
+// dispatched phase whose starter has a classification. A takeover of a running
+// phase does not meet the check, and a job with no starter record has nothing to
+// check.
+//
+// Defense in depth: the claimer reads the classification before it applies the
+// claim. This check stays so that a classification that commits between that read
+// and this transaction starts no phase. It does not rely on the claimer.
+func checkStarter(ctx context.Context, tx Tx, cur *job.Job, c *job.Change) error {
+	if c.Event != job.EventClaim || cur.State != job.StateDispatched || cur.StartedByID == "" {
+		return nil
+	}
+
+	classified, err := tx.Classified(ctx, cur.StartedByID)
+	if err != nil {
+		return fmt.Errorf("check the starter of job %s: %w", cur.ID, err)
+	}
+
+	if classified {
+		return fmt.Errorf("claim of job %s: %w", cur.ID, job.ErrStarterClassified)
 	}
 
 	return nil

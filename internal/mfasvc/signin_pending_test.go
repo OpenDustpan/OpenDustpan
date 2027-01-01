@@ -141,8 +141,14 @@ func (g *gateFixture) enroll(t *testing.T) {
 		t.Fatalf("enroll: %v", err)
 	}
 
-	if err := g.store.ConfirmTOTP(t.Context(), ref, at, e, refused); err != nil {
-		t.Fatalf("confirm: %v", err)
+	_, confirmErr := g.store.ConfirmTOTP(
+		t.Context(),
+		stepup.TOTPConfirm{TOTPRef: ref, Step: 1, At: at, Generation: 0},
+		e,
+		refused,
+	)
+	if confirmErr != nil {
+		t.Fatalf("confirm: %v", confirmErr)
 	}
 
 	ds := make([]mfa.Digest, 0, mfa.RecoveryCodeCount)

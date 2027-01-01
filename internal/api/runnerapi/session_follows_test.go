@@ -390,6 +390,7 @@ func newFollowsSession(t *testing.T, b backend) *followsSession {
 			s.operations,
 			s.namespaces,
 			jobtest.NoGates{},
+			readsStarters(s),
 			job.WithRevisionCheck(testRevisions{}),
 		)
 		o.mutate = func(cfg *runnerapi.Config) {

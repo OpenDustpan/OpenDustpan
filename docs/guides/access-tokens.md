@@ -150,6 +150,21 @@ The principal token create uses the same fresh sign-in. The body is:
 
 Both routes answer `201` with the secret.
 
+### No token for an external service principal
+
+An external service principal is the account of an identity provider that a
+service classification rule made a service principal. It gets no access token:
+the server cannot check that the account is still active in its source. A create
+and a rotation answer `409` with the code `principal.external-token`, and the
+audit log has a denied entry. If a machine needs a token, make a service principal
+with [`POST /api/server/principals`](principals-and-groups.md#create-a-principal)
+and make the token for that one.
+
+When a rule classifies a person, the server revokes the personal tokens of the
+person. A token that belongs to an external service principal for another reason,
+for example after a changed backup, does not sign in. The
+[audit log](audit-log.md) has the reason `external service principal`.
+
 ### The reach of a service principal
 
 A caller that holds `principal:manage-tokens` on the installation makes or
@@ -436,6 +451,7 @@ See [The setting freshAuthEnabled](approval-rules.md#the-setting-freshauthenable
 | `token.outside-reach` | `403` | The reach of the service principal is not inside the reach of the caller. |
 | `token.not-found` | `404` | The token is unknown, or it belongs to another person. |
 | `token.ended` | `409` | The token is revoked, replaced or not active. |
+| `principal.external-token` | `409` | The principal is an external service principal, which gets no access token. Make a service principal with the API. |
 | `token.already-exists` | `409` | The name or the secret is already used. |
 | `token.unknown-kind` | `409` | The stored token has a kind that this version does not know. A read, a revoke or a rotation fails and the token stays as it is. The token never signs in. On the routes for your own tokens, only the owner of the token gets this answer. Any other person gets `token.not-found`. |
 | `token.wrong-kind` | `400` | The route is for the other kind of token. |

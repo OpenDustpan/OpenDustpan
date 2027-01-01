@@ -136,7 +136,13 @@ func (e *passkeySignInEnv) register(t *testing.T, id string) *webauthntest.Crede
 	}
 	// The helper stands for the person who completed a fresh step, so Fresh is true.
 	actor := mfasvc.Actor{
-		Entry: entry, PrincipalID: id, SessionID: "ses-" + id, Caller: nil, SignedInAt: time.Time{}, Fresh: true,
+		Entry:       entry,
+		PrincipalID: id,
+		SessionID:   "ses-" + id,
+		Caller:      nil,
+		SignedInAt:  time.Time{},
+		Fresh:       true,
+		Generation:  1,
 	}
 	person := mfa.Person{ID: id, Name: id, DisplayName: id}
 
@@ -160,8 +166,11 @@ func (e *passkeySignInEnv) register(t *testing.T, id string) *webauthntest.Crede
 		t.Fatalf("register: %v", err)
 	}
 
-	if _, err := e.svc.FinishRegistration(t.Context(), actor, person, "key", response); err != nil {
-		t.Fatalf("finish the registration of %s: %v", id, err)
+	_, _, finishErr := e.svc.FinishRegistration(t.Context(), actor, person, mfasvc.NewPasskey{
+		Name: "key", EnrollmentCode: "", Response: response,
+	})
+	if finishErr != nil {
+		t.Fatalf("finish the registration of %s: %v", id, finishErr)
 	}
 
 	return cred

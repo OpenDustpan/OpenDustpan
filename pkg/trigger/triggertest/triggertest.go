@@ -58,6 +58,9 @@ type Harness struct {
 	// SetLimit stores value as the installation setting key, with no check, as
 	// an administrator or a restore would. The limit cases need it.
 	SetLimit func(t *testing.T, key, value string)
+	// Classify gives the principal with the ID a classification, as a rule would.
+	// It must be set.
+	Classify func(t *testing.T, principalID string)
 	// Now gives the current time of the clock that the store reads (for a SQL
 	// store, the database clock). The claim cases build their expected slots
 	// from it. It must be set.
@@ -88,6 +91,10 @@ func Run(t *testing.T, newHarness Factory) {
 
 			if h.Now == nil {
 				t.Fatal("the harness does not set Now")
+			}
+
+			if h.Classify == nil {
+				t.Fatal("the harness does not set Classify")
 			}
 
 			tc.test(t, h, rec)

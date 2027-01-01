@@ -221,11 +221,11 @@ func restoreTerms2() []tripTerm {
 		{"maintenanceScanSaved", -6},
 		// Enter and leave each store the stay, and leave reads it.
 		{"maintenanceStay", 3},
-		// The change in the fixed part for the two emptied tables of the second factors,
-		// mfa_pending_sign_ins and mfa_recovery_codes. The restore only reads each of them for
-		// its column check, 1 round trip, and perOther gives 2, so the fixed part takes 1 off for
-		// each.
-		{"mfaEmptiedTable", -2},
+		// The change in the fixed part for the three emptied tables of the second factors,
+		// mfa_enrollment_codes, mfa_pending_sign_ins and mfa_recovery_codes. The restore only
+		// reads each of them for its column check, 1 round trip, and perOther gives 2, so the
+		// fixed part takes 1 off for each.
+		{"mfaEmptiedTable", -3},
 		{"mfaFactorStep", mfaFactorStepTrips},
 		// This term removes the extra round trip that perOther counts for plan_upload_attempts. Restore
 		// leaves the table empty and checks its columns once before the swap, even when the swap

@@ -744,9 +744,11 @@ var Settings = []*Setting{
 		"(none). The server escapes the user name before it puts it in place of `{user}`.",
 	).WithFile("ldap.userFilter"),
 	stringSetting(
-		"ldap-user-name-attribute", "DUSTPAN_LDAP_USER_NAME_ATTRIBUTE", "",
+		"ldap-user-name-attribute",
+		"DUSTPAN_LDAP_USER_NAME_ATTRIBUTE",
+		"",
 		"attribute that gives the user name of a person, for example uid (DUSTPAN_LDAP_USER_NAME_ATTRIBUTE)",
-		"(none: the user name that the person typed)",
+		"(none: no user name). The server never takes the name that the person typed as the user name of the directory.",
 	).WithFile("ldap.userNameAttribute"),
 	stringSetting(
 		"ldap-email-attribute", "DUSTPAN_LDAP_EMAIL_ATTRIBUTE", "",

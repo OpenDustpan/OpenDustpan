@@ -456,7 +456,23 @@ func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj i
 	}
 }
 
-// recordSaveRefusal records a binding, pool or limit refusal. Only a limit
+// savedAuthorReason returns the reason of the entry of a save that the
+// classification of the author refuses, and empty for another error. A
+// classification that cannot be read is a fault: the caller gets the answer of a
+// fault, and the entry says that the server saved nothing.
+func savedAuthorReason(err error) string {
+	switch {
+	case errors.Is(err, trigger.ErrSaverClassified):
+		return errcode.TriggerSaverDenied
+	case errors.Is(err, trigger.ErrSaverUnread):
+		return "the classification of the author cannot be read"
+	default:
+		return ""
+	}
+}
+
+// recordSaveRefusal records the refusal of an author who has a classification or
+// whose classification cannot be read, and a binding, pool or limit refusal. Only a limit
 // refusal includes the effective value. A binding refusal never names
 // the selected principal.
 func (h *Handler) recordSaveRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
@@ -473,6 +489,13 @@ func (h *Handler) recordSaveRefusal(r *http.Request, p identity.Principal, obj i
 				Window:       0,
 			},
 		)
+		return
+	}
+	if reason := savedAuthorReason(err); reason != "" {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: trigger.SettingsAction, Object: obj, Reason: reason,
+			ReasonWithin: nil, Window: 0,
+		})
 		return
 	}
 	if errors.Is(err, runner.ErrPoolRequired) && !errors.Is(err, identity.ErrDenied) {

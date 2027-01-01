@@ -21,6 +21,14 @@ var (
 	// principal does not exist, was deleted, or is disabled. A SaverResolver
 	// returns it, and the checks turn it into a refusal.
 	ErrSaverGone = errors.New("the saver is missing, deleted or disabled")
+	// ErrSaverClassified reports a saver that a classification rule made a
+	// service principal. Its triggers start nothing with its rights, and it
+	// saves no trigger. It wraps ErrSaverDenied.
+	ErrSaverClassified = fmt.Errorf("a classification made the saver a service principal: %w", ErrSaverDenied)
+	// ErrSaverUnread reports a saver whose classification cannot be read. The save
+	// or the start is refused. It is a fault of the store and no missing
+	// permission, so it does not wrap ErrSaverDenied.
+	ErrSaverUnread = errors.New("the classification of the saver cannot be read")
 	// ErrUnitGone reports a unit that no longer exists, or never existed, in
 	// the namespace and the tool of the trigger. A Units port returns it.
 	ErrUnitGone = errors.New("unit not found")

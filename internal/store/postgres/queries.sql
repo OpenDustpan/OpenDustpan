@@ -2984,6 +2984,14 @@ DELETE FROM external_principals WHERE principal_id = @id;
 UPDATE sessions SET ended_at_ms = @at_ms::bigint, end_reason = @end_reason
 WHERE principal_id = @id AND ended_at_ms IS NULL;
 
+-- name: GetClassified :one
+-- Whether the principal has a classification. A row with one of its values
+-- counts, so a damaged row is never read as no classification.
+SELECT CAST(EXISTS (
+  SELECT 1 FROM external_principals x WHERE x.principal_id = sqlc.arg('principal_id')
+    AND (x.classification_rule_id <> '' OR x.classified_at_ms <> 0 OR x.classified_by <> '')
+) AS INTEGER) AS classified;
+
 -- name: GetExternalPrincipal :one
 -- Reads a principal of the installation with its external values.
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
@@ -4042,12 +4050,24 @@ SELECT id, namespace, name FROM workspaces WHERE id = ANY(@ids::text[]) AND dele
 -- Access tokens (ADR 53).
 
 -- name: CreateAccessToken :execrows
+-- Inserts a token for a live principal. A personal token needs a person, and
+-- each other kind needs a principal that is not a person. An external service
+-- principal gets no token.
 INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id, ip_allowlist)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('digest'),
   sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by'), sqlc.arg('maker_id'), sqlc.arg('ip_allowlist')
 FROM principals p
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL
+  AND (p.kind = 'person') = (sqlc.arg('kind') = 'personal')
+  AND (p.kind = 'person' OR NOT EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = p.id))
 ON CONFLICT DO NOTHING;
+
+-- name: GetTokenOwner :one
+-- Reads what decides the access tokens of a live principal: its kind, and
+-- whether it is the account of an external service principal.
+SELECT p.kind,
+  CAST(p.kind <> 'person' AND EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = p.id) AS INTEGER) AS external
+FROM principals p WHERE p.id = sqlc.arg('id') AND p.deleted_at_ms IS NULL;
 
 -- name: CountLivePrincipal :one
 SELECT COUNT(*) FROM principals WHERE id = $1 AND deleted_at_ms IS NULL;
@@ -4063,9 +4083,11 @@ FROM access_tokens WHERE id = $1;
 -- The token, its owner and the token policy of the installation in one read,
 -- so a policy change applies to the next lookup on every instance. The row of a
 -- deleted owner comes back too: the adapter refuses it and names the token.
+-- principal_external is 1 for an owner that is an external service principal.
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
   t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.deleted_at_ms AS principal_deleted_at_ms, p.break_glass AS principal_break_glass,
+  CAST(p.kind <> 'person' AND EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = p.id) AS INTEGER) AS principal_external,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
   ), 0), COALESCE((
@@ -4770,6 +4792,21 @@ WHERE id = sqlc.arg('id') AND ended_at_ms IS NULL AND last_seen_at_ms <= sqlc.ar
 -- name: EndSession :execrows
 UPDATE sessions SET ended_at_ms = sqlc.arg('at_ms')::bigint, end_reason = sqlc.arg('end_reason')
 WHERE id = sqlc.arg('id') AND ended_at_ms IS NULL;
+
+-- name: RenewSession :execrows
+-- Gives a live session a new secret and the generation of the change of a
+-- credential. The deadlines and the ID stay. An ended session, a generation
+-- that is not the stored one, a generation that is not newer than the one of
+-- the session, and a taken digest change nothing.
+UPDATE sessions SET digest = sqlc.arg('digest'), generation = sqlc.arg('generation')::bigint
+WHERE sessions.id = sqlc.arg('id') AND sessions.principal_id = sqlc.arg('principal_id')
+  AND sessions.ended_at_ms IS NULL AND sessions.generation < sqlc.arg('generation')::bigint
+  AND NOT EXISTS (SELECT 1 FROM sessions x WHERE x.digest = sqlc.arg('digest'))
+  AND EXISTS (
+    SELECT 1 FROM principals p LEFT JOIN principal_session_generations g ON g.principal_id = p.id
+    WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+      AND p.kind = 'person' AND COALESCE(g.generation, 1) = sqlc.arg('generation')::bigint
+  );
 
 -- name: CountSession :one
 SELECT COUNT(*) FROM sessions WHERE id = $1;
@@ -10731,9 +10768,9 @@ UPDATE mfa_totp_factors SET last_step = sqlc.arg('step'), failures = 0, locked_u
 WHERE id = sqlc.arg('id') AND pending = FALSE AND disabled = FALSE AND last_step < sqlc.arg('step');
 
 -- name: ActivateTOTPFactor :execrows
--- Makes the pending factor active. A row count of 0 is no pending factor with
+-- Makes the pending factor active, with the step of its first code. A row count of 0 is no pending factor with
 -- that ID for that person.
-UPDATE mfa_totp_factors SET pending = FALSE, pending_until_ms = 0
+UPDATE mfa_totp_factors SET pending = FALSE, pending_until_ms = 0, last_step = sqlc.arg('step')
 WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = TRUE;
 
 -- name: ConsumeTOTPAttempt :execrows
@@ -10745,6 +10782,12 @@ WHERE id = sqlc.arg('id') AND consumed_at_ms IS NULL;
 -- name: CountMFARecoveryCodes :one
 -- The recovery codes of a person that are not used.
 SELECT COUNT(*) FROM mfa_recovery_codes WHERE person_id = $1;
+
+-- name: CreateMFAEnrollmentCode :execrows
+-- A row count of 0 is an ID, a person or a digest that exists.
+INSERT INTO mfa_enrollment_codes (id, person_id, digest, created_by, reason, created_at_ms, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT DO NOTHING;
 
 -- name: CreateMFAPendingSignIn :execrows
 -- A row count of 0 is a digest or an ID that exists.
@@ -10759,6 +10802,12 @@ ON CONFLICT DO NOTHING;
 -- A row count of 0 is a digest that exists for the person.
 INSERT INTO mfa_recovery_codes (person_id, digest) VALUES ($1, $2)
 ON CONFLICT DO NOTHING;
+
+-- name: UseMFAEnrollmentCode :execrows
+-- A used code is deleted. A row count of 0 is a code that does not exist or
+-- that expired.
+DELETE FROM mfa_enrollment_codes
+WHERE person_id = sqlc.arg('person_id') AND digest = sqlc.arg('digest') AND expires_at_ms > sqlc.arg('at_ms');
 
 -- name: CreateTOTPAttempt :exec
 -- The reservation of a TOTP attempt, made by the count of the failure.
@@ -10780,6 +10829,11 @@ DELETE FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE;
 -- Prunes the rows that expired at or before the given time.
 DELETE FROM mfa_pending_sign_ins WHERE expires_at_ms <= $1;
 
+-- name: DeleteMFAEnrollmentCode :execrows
+-- A revoked, replaced or expired code. A row count of 0 is a code that does
+-- not exist.
+DELETE FROM mfa_enrollment_codes WHERE person_id = sqlc.arg('person_id') AND id = sqlc.arg('id');
+
 -- name: DeleteMFAPendingSignIn :execrows
 -- A row count of 0 is a digest that does not exist.
 DELETE FROM mfa_pending_sign_ins WHERE digest = $1;
@@ -10795,6 +10849,10 @@ DELETE FROM mfa_recovery_codes WHERE person_id = $1;
 -- name: DeletePendingTOTPFactor :execrows
 -- The pending factor of a person.
 DELETE FROM mfa_totp_factors WHERE person_id = $1 AND pending = TRUE;
+
+-- name: DeleteTOTPFactor :execrows
+-- The remove of one active factor. The reservations of the factor end with it.
+DELETE FROM mfa_totp_factors WHERE person_id = $1 AND id = $2 AND pending = FALSE;
 
 -- name: DisableTOTPFactor :execrows
 -- The disable after the upper limit of step-up failures.
@@ -10818,6 +10876,17 @@ RETURNING sign_in_failures;
 -- name: GetActiveTOTPFactor :one
 -- The active factor of a person.
 SELECT * FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE;
+
+-- name: GetMFAEnrollmentCode :one
+SELECT id, person_id, created_by, reason, created_at_ms, expires_at_ms
+FROM mfa_enrollment_codes WHERE person_id = $1;
+
+-- name: ListExpiredMFAEnrollmentCodes :many
+-- The codes that expired, the oldest first, for one batch of the prune.
+SELECT id, person_id, created_by, reason, created_at_ms, expires_at_ms
+FROM mfa_enrollment_codes WHERE expires_at_ms <= sqlc.arg('at_ms')
+ORDER BY expires_at_ms, id LIMIT sqlc.arg('batch')
+FOR UPDATE;
 
 -- name: GetMFAPendingSignIn :one
 -- The row of a digest, also after its expiry: the caller checks the expiry.

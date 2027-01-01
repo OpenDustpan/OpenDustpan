@@ -191,8 +191,8 @@ func distinctDigests(ds []mfa.Digest) bool {
 
 // AddPasskey is not called by any case of Run: the fake refuses instead of
 // guessing what the port would do.
-func (s *fakeStore) AddPasskey(_ context.Context, _ mfa.Passkey, _ audit.Entry) error {
-	return errNotUsed
+func (s *fakeStore) AddPasskey(_ context.Context, _ mfa.Passkey, _ uint64, _ audit.Entry) (uint64, error) {
+	return 0, errNotUsed
 }
 
 // Passkeys answers an empty list: no case of Run stores a passkey.
@@ -208,8 +208,8 @@ func (s *fakeStore) RecordUse(_ context.Context, _ mfa.PasskeyUse, _ audit.Entry
 	return mfa.ErrNotFound
 }
 
-func (s *fakeStore) RemovePasskey(_ context.Context, _, _ string, _ audit.Entry) error {
-	return mfa.ErrNotFound
+func (s *fakeStore) RemovePasskey(_ context.Context, _, _ string, _ uint64, _ audit.Entry) (uint64, error) {
+	return 0, mfa.ErrNotFound
 }
 
 func (s *fakeStore) RotatePasskey(_ context.Context, _, _ string, _ mfa.Passkey, _ audit.Entry) error {

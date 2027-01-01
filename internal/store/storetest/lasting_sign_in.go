@@ -88,12 +88,15 @@ func signInWrites() []signInWrite {
 
 				const id = "pky-" + keeperID
 
-				return h.Store.RemovePasskey(
+				_, err := h.Store.RemovePasskey(
 					t.Context(),
 					keeperID,
 					id,
+					0,
 					by.change("passkey:"+id),
 				)
+
+				return err
 			},
 		},
 		{
