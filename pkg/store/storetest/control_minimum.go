@@ -33,12 +33,9 @@ type ControlBackups interface {
 		ctx context.Context,
 		f durable.StepFence,
 		id backup.ID,
-		state backup.State,
-		errText string,
-		endedAt time.Time,
-		attempt string,
+		end backup.End,
 	) (backup.Record, error)
-	FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error)
+	FailEndedBackups(ctx context.Context, endedAt time.Time) ([]backup.ID, error)
 }
 
 // ControlDurable is every port of the durable operations that a control path
@@ -341,12 +338,7 @@ func backupPaths() []controlPath {
 			prepare: func(t *testing.T, s ControlStore) func(context.Context) error {
 				t.Helper()
 
-				rec, start := controlBackup(t)
-				if err := s.Backups.StartBackup(t.Context(), rec, start); err != nil {
-					t.Fatalf("start the backup before the minimum goes up: %v", err)
-				}
-
-				claim := claimControl(t, s, backup.OperationKind)
+				rec, claim := claimControlBackup(t, s)
 				attempt := backup.AttemptOf(claim.Token)
 				recordErr := s.Backups.RecordBackupAttempt(
 					t.Context(), claim.Step(backup.StepWrite), rec.ID, attempt, nil,
@@ -360,15 +352,18 @@ func backupPaths() []controlPath {
 						ctx,
 						claim.Step("finish"),
 						rec.ID,
-						backup.StateSucceeded,
-						"",
-						rec.StartedAt.Add(time.Minute),
-						attempt,
+						succeededEnd(rec.StartedAt.Add(time.Minute), attempt),
 					)
 
 					return err
 				}
 			},
+		},
+		{
+			name: "finish a failed backup", openReason: "", prepare: prepareBackupFailure,
+		},
+		{
+			name: "fail a backup after its operation ended", openReason: "", prepare: prepareBackupSweep,
 		},
 		{
 			name: "fail ended backups", openReason: "",
@@ -381,6 +376,45 @@ func backupPaths() []controlPath {
 			},
 		},
 	}
+}
+
+// prepareBackupFailure exercises the transaction that appends the audit
+// entry of a failed end. The successful end uses a different transaction.
+func prepareBackupFailure(t *testing.T, s ControlStore) func(context.Context) error {
+	t.Helper()
+	rec, claim := claimControlBackup(t, s)
+	return func(ctx context.Context) error {
+		_, err := s.Backups.FinishBackup(
+			ctx,
+			claim.Step(durable.StepFailed),
+			rec.ID,
+			failedEnd(rec.StartedAt.Add(time.Minute)),
+		)
+		return err
+	}
+}
+
+// prepareBackupSweep makes the sweep enter its write transaction.
+func prepareBackupSweep(t *testing.T, s ControlStore) func(context.Context) error {
+	t.Helper()
+	rec, claim := claimControlBackup(t, s)
+	failure := durable.Failure{Message: "control", Final: true, RetryAfter: 0}
+	if err := s.Durable.Fail(t.Context(), claim, failure); err != nil {
+		t.Fatalf("fail the backup operation: %v", err)
+	}
+	return func(ctx context.Context) error {
+		_, err := s.Backups.FailEndedBackups(ctx, rec.StartedAt.Add(time.Minute))
+		return err
+	}
+}
+
+func claimControlBackup(t *testing.T, s ControlStore) (backup.Record, durable.Claim) {
+	t.Helper()
+	rec, start := controlBackup(t)
+	if err := s.Backups.StartBackup(t.Context(), rec, start); err != nil {
+		t.Fatalf("start the backup before the minimum goes up: %v", err)
+	}
+	return rec, claimControl(t, s, backup.OperationKind)
 }
 
 // controlStoreCheck returns the row and the operation start of one store check.

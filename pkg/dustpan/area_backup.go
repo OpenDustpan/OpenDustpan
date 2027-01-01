@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -188,6 +189,24 @@ func newBackupService(in backupInputs) (*backup.Service, error) {
 	}
 
 	return service, nil
+}
+
+// registerBackupMetrics adds the metrics of the backups to registry and counts
+// the failures of backups. A server with no backup target has no such metrics,
+// because it makes no backup.
+func registerBackupMetrics(registry *metrics.Registry, backups *backup.Service, now func() time.Time) {
+	if backups == nil {
+		return
+	}
+
+	causes := make([]string, 0, len(backup.FailureCauses()))
+	for _, cause := range backup.FailureCauses() {
+		causes = append(causes, string(cause))
+	}
+
+	failures := metrics.RegisterBackups(registry, causes, backups.LastGood, now)
+
+	backups.OnFailure(func(_ backup.ID, end backup.End) { failures.Inc(string(end.Failure.Cause())) })
 }
 
 // backupOperations returns the durable operations of the namespace store,
@@ -494,10 +513,10 @@ type damageReader struct {
 func (r damageReader) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
 
-	switch {
-	case err == nil:
+	switch err {
+	case nil:
 		return n, nil
-	case errors.Is(err, io.EOF):
+	case io.EOF:
 		return n, io.EOF
 	}
 
