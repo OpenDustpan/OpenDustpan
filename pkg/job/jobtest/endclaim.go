@@ -478,7 +478,31 @@ func refusedEnds(cur *job.Job, a *job.Assignment) map[string]*refusedChange {
 	refusedDelay.End = endOf(a.Claim, job.EndRelease)
 	refusedDelay.End.Delay, refusedDelay.End.Refusal = time.Second, job.ReleaseImagePullFailed
 
+	held := func(end *job.OperationEnd, wait job.WaitReason) job.Change {
+		c := change(cur, job.EventHeld)
+		c.End, c.Wait = end, wait
+
+		return c
+	}
+
+	waits := endOf(a.Claim, job.EndRelease)
+	waits.Delay = time.Second
+
 	return map[string]*refusedChange{
+		"a hold with no end": {change: held(nil, job.WaitGatesUnread), want: job.ErrInvalid},
+		"a hold that completes": {
+			change: held(endOf(a.Claim, job.EndComplete), job.WaitGatesUnread),
+			want:   job.ErrInvalid,
+		},
+		"a hold that fails": {
+			change: held(endOf(a.Claim, job.EndFail), job.WaitGatesUnread),
+			want:   job.ErrInvalid,
+		},
+		"a hold with no delay": {
+			change: held(endOf(a.Claim, job.EndRelease), job.WaitGatesUnread),
+			want:   job.ErrInvalid,
+		},
+		"a hold with a different reason":   {change: held(waits, job.WaitUnitBusy), want: job.ErrInvalid},
 		"a stale version":                  {change: stale, want: job.ErrConflict},
 		"an event that cannot end a claim": {change: badEvent, want: job.ErrInvalid},
 		"an unknown kind of end":           {change: noKind, want: job.ErrInvalid},

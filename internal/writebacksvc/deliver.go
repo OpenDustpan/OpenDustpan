@@ -51,6 +51,9 @@ type run struct {
 	// earlier claim started a short time ago. The Git host can make
 	// that commit after the search, so the search does not clear unrecorded.
 	late bool
+	// reopened is true after the Git host refused the credential and the run opened
+	// the connection again. The next refusal is final.
+	reopened bool
 }
 
 // deliver makes the delivery and records it.
@@ -122,17 +125,7 @@ func (r *run) prepare(ctx context.Context) error {
 	spec := &r.job.Spec
 	ns := spec.Unit.Namespace()
 
-	err := r.retry(ctx, func(ctx context.Context) error {
-		host, openErr := r.s.cfg.OpenHost(ctx, r.s.entry(ns, spec, r.job.ID, ""), ns, spec.Location.Connection)
-		r.host = host
-
-		return openErr
-	})
-	if err != nil {
-		return err
-	}
-
-	err = checkPush(r.host, spec.Delivery)
+	err := r.open(ctx)
 	if err != nil {
 		return err
 	}
@@ -273,17 +266,22 @@ func (r *run) commit(ctx context.Context) (forge.Commit, error) {
 	}
 
 	for attempt := 1; ; attempt++ {
+		reopened := r.reopened
+
 		c, err := r.tryCommit(ctx)
 		if !errors.Is(err, errNoCommit) {
 			return c, err
 		}
 
-		if !tryAgain(err, attempt) {
-			return forge.Commit{}, err
+		// The search after the try can have opened the connection again already.
+		if !reopened && errors.Is(err, forge.ErrAuth) {
+			err = r.reopen(ctx)
+		} else {
+			err = r.nextTry(ctx, attempt, err)
 		}
 
-		if waitErr := r.pause(ctx, attempt, err); waitErr != nil {
-			return forge.Commit{}, waitErr
+		if err != nil {
+			return forge.Commit{}, err
 		}
 	}
 }
@@ -525,18 +523,70 @@ func tryAgain(err error, attempt int) bool {
 	return errors.Is(err, forge.ErrUnavailable) && !errors.Is(err, forge.ErrAppBudget) && attempt < maxAttempts
 }
 
-// retry calls fn until it gives an answer, at most maxAttempts times.
+// open opens the connection of the job and checks that it can make the delivery.
+func (r *run) open(ctx context.Context) error {
+	spec := &r.job.Spec
+	ns := spec.Unit.Namespace()
+
+	err := r.retry(ctx, func(ctx context.Context) error {
+		host, openErr := r.s.cfg.OpenHost(ctx, r.s.entry(ns, spec, r.job.ID, ""), ns, spec.Location.Connection)
+		if openErr == nil {
+			r.host = host
+		}
+
+		return openErr
+	})
+	if err != nil {
+		return err
+	}
+
+	return checkPush(r.host, spec.Delivery)
+}
+
+// reopen opens the connection again, one time for each run. The server keeps an
+// open connection and its tokens for some time, and the Git host can end a token
+// earlier. The connection itself can still be good then.
+func (r *run) reopen(ctx context.Context) error {
+	if r.reopened {
+		return nil
+	}
+
+	r.reopened = true
+
+	return r.open(ctx)
+}
+
+// retry calls fn until it gives an answer, at most maxAttempts times, and one more
+// time with a new connection when the Git host refuses the credential.
 func (r *run) retry(ctx context.Context, fn func(ctx context.Context) error) error {
 	for attempt := 1; ; attempt++ {
 		err := r.call(ctx, fn)
-		if !tryAgain(err, attempt) || ctx.Err() != nil {
+		if errors.Is(err, forge.ErrAuth) && r.host != nil && !r.reopened {
+			if openErr := r.reopen(ctx); openErr != nil {
+				return openErr
+			}
+
+			err = r.call(ctx, fn)
+		}
+
+		if err == nil || ctx.Err() != nil {
 			return err
 		}
 
-		if waitErr := r.pause(ctx, attempt, err); waitErr != nil {
-			return waitErr
+		if endErr := r.nextTry(ctx, attempt, err); endErr != nil {
+			return endErr
 		}
 	}
+}
+
+// nextTry waits before the try after attempt, which gave err. It returns err when
+// another try cannot help.
+func (r *run) nextTry(ctx context.Context, attempt int, err error) error {
+	if !tryAgain(err, attempt) {
+		return err
+	}
+
+	return r.pause(ctx, attempt, err)
 }
 
 // pause waits before the next try: the time that the Git host asks for, or a

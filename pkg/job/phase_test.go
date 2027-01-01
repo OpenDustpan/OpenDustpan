@@ -233,6 +233,48 @@ func TestAfterOperationEndedDuringAPush(t *testing.T) {
 	}
 }
 
+// TestJobNextOfACancel cancels jobs with and without the record of a change. Only a
+// dispatched job with such a record ends failed: a running one waits for its executor.
+func TestJobNextOfACancel(t *testing.T) {
+	t.Parallel()
+
+	runner := func(state job.State, plan ...job.StepRecord) job.Job {
+		j := jobIn(state, nil)
+		j.Spec = newSpec(identity.NamespaceObject("acme"), job.OperationApply, job.ExecutorRunner)
+		j.Spec.Steps = []job.Step{applyStep("init", false), applyStep("apply", true)}
+		j.Phases = []job.Phase{phaseOf(job.PhasePlan, 1, plan), phaseOf(job.PhaseApply, 0, nil)}
+		j.Current = 1
+
+		return j
+	}
+
+	for _, tc := range []struct {
+		name string
+		job  job.Job
+		want job.State
+	}{
+		{"a push that waits", lostPush(job.StateDispatched), job.StateFailed},
+		{"a push that runs", lostPush(job.StateRunning), job.StateCanceling},
+		{"an apply after its plan", runner(job.StateDispatched, ended("init", 1)), job.StateCanceled},
+		{"an apply with no record", runner(job.StateDispatched), job.StateCanceled},
+		{"a step that the job does not have", runner(job.StateDispatched, ended("other", 1)), job.StateFailed},
+	} {
+		if got, err := tc.job.Next(job.EventCancel); err != nil || got != tc.want {
+			t.Errorf("%s: state after the cancel = %s, %v; want %s", tc.name, got, err, tc.want)
+		}
+	}
+
+	expired := lostPush(job.StateDispatched)
+	if got, err := expired.Next(job.EventExpire); err != nil || got != job.StateExpired {
+		t.Errorf("state after the expiry = %s, %v; want %s", got, err, job.StateExpired)
+	}
+
+	done := lostPush(job.StateFailed)
+	if _, err := done.Next(job.EventCancel); !errors.Is(err, job.ErrFinished) {
+		t.Errorf("cancel of an ended job = %v, want ErrFinished", err)
+	}
+}
+
 // TestAfterOperationEndedAfterADelivery gives a canceling direct push that recorded its
 // delivery. The job waits for the state version, with no reason.
 func TestAfterOperationEndedAfterADelivery(t *testing.T) {
