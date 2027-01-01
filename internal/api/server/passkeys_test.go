@@ -169,6 +169,29 @@ func (c passkeyClient) do(method, target string, body []byte) *httptest.Response
 	return rec
 }
 
+// follow returns the client with the session that rec started, as a browser
+// that keeps the new cookie. It fails when rec started none.
+func (c passkeyClient) follow(rec *httptest.ResponseRecorder) passkeyClient {
+	c.t.Helper()
+
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == apiserver.SessionCookie && cookie.Value != "" {
+			secret, err := session.ParseSecret(cookie.Value)
+			if err != nil {
+				c.t.Fatalf("session cookie: %v", err)
+			}
+
+			c.cookie, c.csrf = cookie, session.CSRFValue(secret)
+
+			return c
+		}
+	}
+
+	c.t.Fatalf("status %d started no session", rec.Code)
+
+	return c
+}
+
 // asToken sends one request with the access token of subject.
 func (f accessFixture) asToken(t *testing.T, subject, method, target string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
@@ -243,8 +266,9 @@ func (c passkeyClient) register(challenge []byte) []byte {
 	return response
 }
 
-// enroll runs a whole register ceremony and returns the passkey.
-func (c passkeyClient) enroll(name string) passkeyDoc {
+// enroll runs a whole register ceremony and returns the passkey, and the client
+// with the session that the add started.
+func (c passkeyClient) enroll(name string) (passkeyDoc, passkeyClient) {
 	c.t.Helper()
 
 	response := c.register(c.begin())
@@ -255,7 +279,7 @@ func (c passkeyClient) enroll(name string) passkeyDoc {
 
 	decodeInto(c.t, rec.Body.String(), &key)
 
-	return key
+	return key, c.follow(rec)
 }
 
 // list returns the passkeys of the session.
@@ -349,7 +373,9 @@ func TestPasskeyEnrollListRemove(t *testing.T) {
 		t.Fatalf("list before = %+v, want none", got)
 	}
 
-	key := c.enroll("laptop")
+	other := f.freshPasskeyClient(t, "alice")
+
+	key, c := c.enroll("laptop")
 
 	expectNewPasskey(t, key, "laptop")
 	expectNoSecrets(t, c.do(http.MethodGet, ownKeysTarget, nil).Body.String())
@@ -358,9 +384,22 @@ func TestPasskeyEnrollListRemove(t *testing.T) {
 		t.Fatalf("list after the add = %+v, want %s", got, key.ID)
 	}
 
-	expectPasskeyStatus(t, c.do(http.MethodDelete, ownKeysTarget+"/"+key.ID, nil), http.StatusNoContent)
+	// The add ended the other sign-in, and the renewed session has no fresh step.
+	if rec := other.do(http.MethodGet, ownKeysTarget, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("the other sign-in after the add = %d, want 401", rec.Code)
+	}
 
-	if got := c.list(); len(got) != 0 {
+	wantFreshRefusal(t, "remove in the renewed session", c.do(http.MethodDelete, ownKeysTarget+"/"+key.ID, nil))
+
+	again := f.freshPasskeyClient(t, "alice")
+	removed := again.do(http.MethodDelete, ownKeysTarget+"/"+key.ID, nil)
+	expectPasskeyStatus(t, removed, http.StatusNoContent)
+
+	if rec := c.do(http.MethodGet, ownKeysTarget, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("the earlier sign-in after the remove = %d, want 401", rec.Code)
+	}
+
+	if got := again.follow(removed).list(); len(got) != 0 {
 		t.Fatalf("list after the removal = %+v, want none", got)
 	}
 
@@ -379,8 +418,9 @@ func TestPasskeyOtherPersonsPasskey(t *testing.T) {
 	f := newAccessFixture(t)
 	alice, bob := f.freshPasskeyClient(t, "alice"), f.freshPasskeyClient(t, "bob")
 
-	aliceKey := alice.enroll("alice-key")
-	bobKey := bob.enroll("bob-key")
+	aliceKey, alice := alice.enroll("alice-key")
+	bobKey, _ := bob.enroll("bob-key")
+	bob = f.freshPasskeyClient(t, "bob")
 
 	if got := bob.list(); len(got) != 1 || got[0].ID != bobKey.ID {
 		t.Fatalf("list of bob = %+v, want only %s", got, bobKey.ID)
@@ -413,7 +453,10 @@ func TestPasskeyReplayedFinish(t *testing.T) {
 	c := f.freshPasskeyClient(t, "alice")
 	body := finishBody(t, "laptop", c.register(c.begin()))
 
-	expectPasskeyStatus(t, c.do(http.MethodPost, finishTarget, body), http.StatusCreated)
+	added := c.do(http.MethodPost, finishTarget, body)
+	expectPasskeyStatus(t, added, http.StatusCreated)
+
+	c = f.freshPasskeyClient(t, "alice")
 
 	replay := expectPasskeyStatus(t, c.do(http.MethodPost, finishTarget, body), http.StatusBadRequest)
 	if replay.ErrorCode != errcode.MFACeremonyNotOpen {
@@ -534,20 +577,26 @@ type fakePasskeys struct {
 	actors  []mfasvc.Actor
 	people  []mfa.Person
 	removed []string
+	// first and firstErr are the answer of MayAddFirst.
+	firstErr error
+	first    bool
 }
 
 func (p *fakePasskeys) BeginRegistration(_ context.Context, a mfasvc.Actor, person mfa.Person) ([]byte, error) {
 	return []byte(`{"publicKey":{}}`), p.record(a, person)
 }
 
+// MayAddFirst answers no by default: each registration then needs a fresh step.
+func (p *fakePasskeys) MayAddFirst(context.Context, string) (bool, error) { return p.first, p.firstErr }
+
 func (p *fakePasskeys) FinishRegistration(
-	_ context.Context, a mfasvc.Actor, person mfa.Person, name string, _ []byte,
-) (mfa.Passkey, error) {
+	_ context.Context, a mfasvc.Actor, person mfa.Person, in mfasvc.NewPasskey,
+) (mfa.Passkey, uint64, error) {
 	var key mfa.Passkey
 
-	key.ID, key.PersonID, key.Name = "pky-fake", person.ID, name
+	key.ID, key.PersonID, key.Name = "pky-fake", person.ID, in.Name
 
-	return key, p.record(a, person)
+	return key, 0, p.record(a, person)
 }
 
 func (p *fakePasskeys) Passkeys(_ context.Context, a mfasvc.Actor) ([]mfa.Passkey, error) {
@@ -556,14 +605,14 @@ func (p *fakePasskeys) Passkeys(_ context.Context, a mfasvc.Actor) ([]mfa.Passke
 	return nil, p.record(a, nobody)
 }
 
-func (p *fakePasskeys) RemovePasskey(_ context.Context, a mfasvc.Actor, id string) error {
+func (p *fakePasskeys) RemovePasskey(_ context.Context, a mfasvc.Actor, id string) (uint64, error) {
 	p.mu.Lock()
 	p.removed = append(p.removed, id)
 	p.mu.Unlock()
 
 	var nobody mfa.Person
 
-	return p.record(a, nobody)
+	return 0, p.record(a, nobody)
 }
 
 func (p *fakePasskeys) AddBreakGlassPerson(
@@ -615,7 +664,16 @@ func (p *fakePasskeys) record(a mfasvc.Actor, person mfa.Person) error {
 
 // newFakePasskeys returns a fake service that answers err.
 func newFakePasskeys(err error) *fakePasskeys {
-	return &fakePasskeys{mu: sync.Mutex{}, err: err, calls: 0, actors: nil, people: nil, removed: nil}
+	return &fakePasskeys{
+		mu:       sync.Mutex{},
+		err:      err,
+		calls:    0,
+		actors:   nil,
+		people:   nil,
+		removed:  nil,
+		first:    false,
+		firstErr: nil,
+	}
 }
 
 // newFakePasskeyFixture returns the fixture with the fake service.
@@ -762,6 +820,21 @@ func TestPasskeyErrorAnswers(t *testing.T) {
 		errCode string
 	}{
 		{"wrong person", mfa.ErrWrongPerson, "finish", http.StatusForbidden, errcode.MFACeremonyWrongPerson},
+		{"break-glass account", mfasvc.ErrBreakGlassFactor, "begin", http.StatusBadRequest, errcode.MFAFactorInvalid},
+		{
+			"ended sign-in at the add",
+			session.ErrGenerationChanged,
+			"finish",
+			http.StatusForbidden,
+			errcode.MFAFreshStepRequired,
+		},
+		{
+			"ended sign-in at the remove",
+			session.ErrGenerationChanged,
+			"remove",
+			http.StatusForbidden,
+			errcode.MFAFreshStepRequired,
+		},
 		{"verification", mfa.ErrVerification, "finish", http.StatusBadRequest, errcode.MFACeremonyFailed},
 		{"limit", mfa.ErrLimit, "begin", http.StatusConflict, errcode.MFAKeyLimit},
 		{"exists", mfa.ErrAlreadyExists, "finish", http.StatusConflict, errcode.MFAKeyExists},
@@ -909,6 +982,54 @@ func TestPasskeyRefusesASessionThatIsNoPerson(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestFirstPasskeyProofFailsClosed proves the check of the proof in the
+// adapter: a session with no fresh step passes only for a person that the
+// service names as one with no factor. The handler of the test has no sign-in,
+// so each other session gets the 500 of the fresh check that cannot run.
+func TestFirstPasskeyProofFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		kind     principal.Kind
+		first    bool
+		firstErr error
+		status   int
+		calls    int
+	}{
+		{"person with no factor", principal.KindPerson, true, nil, http.StatusOK, 1},
+		{"person with a factor", principal.KindPerson, false, nil, http.StatusInternalServerError, 0},
+		{"factors that cannot be read", principal.KindPerson, true, mfa.ErrUnavailable, http.StatusServiceUnavailable, 0},
+		{"service principal", principal.KindService, true, nil, http.StatusInternalServerError, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFakePasskeys(nil)
+			fake.first, fake.firstErr = tc.first, tc.firstErr
+			entries := &recordingAudit{mu: sync.Mutex{}, entries: nil}
+
+			rec := apiserver.ServePasskeyAsOwnerForTest(
+				t, apiserver.PasskeyOwnerForTest{Route: "proof", Kind: tc.kind, ID: "prn-someone"}, entries, fake,
+			)
+			if rec.Code != tc.status || fake.calls != tc.calls {
+				t.Fatalf(
+					"begin = %d with %d calls, want %d and %d: %s",
+					rec.Code,
+					fake.calls,
+					tc.status,
+					tc.calls,
+					rec.Body,
+				)
+			}
+
+			if tc.calls == 0 && len(entries.entries) != 1 {
+				t.Fatalf("entries = %+v, want one refusal", entries.entries)
+			}
+		})
 	}
 }
 

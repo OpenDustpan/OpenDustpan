@@ -14,9 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/mfa"
-	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -128,7 +126,7 @@ func NewGate(cfg GateConfig) (*Gate, error) {
 	for name, missing := range map[string]bool{
 		"policy": cfg.Policy == nil, "store": cfg.Store == nil, "TOTP store": cfg.TOTP == nil,
 		"TOTP codes": cfg.Codes == nil, "person states": cfg.States == nil, "sessions": cfg.Sessions == nil,
-		"sealer": cfg.Sealer == nil, "audit": cfg.Audit == nil, "locks": cfg.Locks == nil,
+		"sealer": cfg.Sealer == nil, depAudit: cfg.Audit == nil, depLocks: cfg.Locks == nil,
 	} {
 		if missing {
 			return nil, fmt.Errorf("%w: %s", ErrMissingDependency, name)
@@ -347,25 +345,7 @@ func (g *Gate) Finish(
 // A suspended passkey and a disabled TOTP factor count: a factor that stops
 // working must never make a password enough.
 func (g *Gate) HasFactor(ctx context.Context, personID string) (bool, error) {
-	keys, err := g.cfg.Store.Passkeys(ctx, personID)
-	if err != nil {
-		return false, fmt.Errorf("read the passkeys: %w", err)
-	}
-
-	if len(keys) > 0 {
-		return true, nil
-	}
-
-	_, err = g.cfg.TOTP.TOTP(ctx, personID)
-
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, stepup.ErrNotFound):
-		return false, nil
-	default:
-		return false, fmt.Errorf("read the TOTP factor: %w", err)
-	}
+	return hasFactor(ctx, g.cfg.Store, g.cfg.TOTP, personID)
 }
 
 // PendingBinding checks the seal, person, generation and factor lock before
@@ -458,10 +438,7 @@ func (g *Gate) checkLock(ctx context.Context, base audit.Entry, person string) e
 // count adds the attempt to the count of the person, before the check of the
 // factor. The attempt that reaches the limit passes and sets the lock.
 func (g *Gate) count(ctx context.Context, base audit.Entry, person string) error {
-	_, err := g.cfg.Locks.AddNameFailure(ctx, authgate.NameFailure{
-		Events: g.lockEvents(base, person), Scope: authgate.ScopeFactor, Name: person, Sub: "",
-		Rule: authgate.FactorRule(),
-	})
+	err := factorCounter{locks: g.cfg.Locks, now: g.cfg.Sessions.Now}.add(ctx, base, person)
 
 	switch {
 	case err == nil:
@@ -470,28 +447,6 @@ func (g *Gate) count(ctx context.Context, base audit.Entry, person string) error
 		return g.refuse(ctx, base, person, "the factors of the person are locked")
 	default:
 		return g.unavailable(ctx, base, person, "the attempt cannot be counted", err)
-	}
-}
-
-// lockEvents returns the records of a lock: the entries, and the alert to the
-// administrators and to the person. The person needs it, because each attempt
-// comes after a correct password. The server cannot deliver a notification to
-// one person yet, so the administrators get it.
-func (g *Gate) lockEvents(base audit.Entry, person string) *authgate.LockEvents {
-	const cause = "wrong second factors after a correct password"
-
-	return &authgate.LockEvents{
-		Locked: g.entry(base, person, authgate.ActionNameLocked, audit.OutcomeDenied, cause),
-		Ended:  g.entry(base, person, authgate.ActionNameLockEnded, audit.OutcomeSuccess, cause),
-		Alert: notify.Notification{
-			ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked, Scope: notify.ServerScope(),
-			Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "", Subject: history.ServerSubject,
-			Agent: "", Severity: notify.SeverityWarning, Summary: "", Links: nil, Attributes: nil,
-			Recipients: []notify.Recipient{
-				{Principal: person, Group: "", Admins: false}, {Principal: "", Group: "", Admins: true},
-			},
-			DedupeKey: "", At: g.cfg.Sessions.Now(), Sequence: 0,
-		},
 	}
 }
 
@@ -808,5 +763,13 @@ func bindingOf(o *openPending) Binding {
 }
 
 func passkeyActor(base audit.Entry) Actor {
-	return Actor{Entry: base, PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{}, Fresh: false}
+	return Actor{
+		Entry:       base,
+		PrincipalID: "",
+		SessionID:   "",
+		Caller:      nil,
+		SignedInAt:  time.Time{},
+		Fresh:       false,
+		Generation:  0,
+	}
 }

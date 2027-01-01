@@ -153,7 +153,8 @@ type Config struct {
 	// UserPlaceholder at least once. Required.
 	UserFilter string
 	// UserNameAttribute names the attribute that gives the user name of
-	// the Assertion. Empty uses the user name that the person typed.
+	// the Assertion. Empty gives an Assertion with no user name. The name
+	// that the person typed is never the user name.
 	UserNameAttribute string
 	// EmailAttribute names the attribute of the email, or is empty.
 	EmailAttribute string

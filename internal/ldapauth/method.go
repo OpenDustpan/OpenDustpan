@@ -266,7 +266,7 @@ func (m *Method) signIn(ctx context.Context, c session.Credentials, gate session
 		return none, err
 	}
 
-	return m.assertion(entry, c.UserName, subject, groups, authTime)
+	return m.assertion(entry, subject, groups, authTime)
 }
 
 // checkInput is the boundary check of the credentials and the gate.
@@ -493,16 +493,13 @@ func (m *Method) bindUser(ctx context.Context, conn *ldap.Conn, dn string, passw
 	}
 }
 
-// assertion builds the Assertion of the entry e and checks it.
+// assertion builds the Assertion of the entry e and checks it. Every value
+// comes from the directory. The username decides whether the account is a
+// service principal, so the text that the person typed is never the username.
 func (m *Method) assertion(
-	e *ldap.Entry, typed, subject string, groups []string, authTime time.Time,
+	e *ldap.Entry, subject string, groups []string, authTime time.Time,
 ) (session.Assertion, error) {
 	var none session.Assertion
-
-	userName := typed
-	if m.userNameAttr != "" {
-		userName = e.GetEqualFoldAttributeValue(m.userNameAttr)
-	}
 
 	var names []string
 	if v := m.attr(e, m.nameAttr); v != "" {
@@ -510,9 +507,9 @@ func (m *Method) assertion(
 	}
 
 	a := session.Assertion{
-		AuthTime: authTime, ProviderID: m.providerID, PrincipalID: "", Subject: subject, UserName: userName,
-		Email: m.attr(e, m.emailAttr), Method: session.MethodLDAP, Names: names, Groups: groups,
-		Factors: []session.Factor{session.FactorPassword}, EmailVerified: false,
+		AuthTime: authTime, ProviderID: m.providerID, PrincipalID: "", Subject: subject,
+		UserName: m.attr(e, m.userNameAttr), Email: m.attr(e, m.emailAttr), Method: session.MethodLDAP,
+		Names: names, Groups: groups, Factors: []session.Factor{session.FactorPassword}, EmailVerified: false,
 		GroupsPresent: m.groups.Source != GroupsOff, AuthTimeKnown: true,
 	}
 

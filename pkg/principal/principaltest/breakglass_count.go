@@ -647,7 +647,7 @@ func countPasskey(t *testing.T, s workingBreakGlassStore, personID, id string) {
 		BackupEligible: false,
 	}
 
-	if err := s.AddPasskey(t.Context(), p, entry()); err != nil {
+	if _, err := s.AddPasskey(t.Context(), p, 0, entry()); err != nil {
 		t.Fatalf("add passkey %q: %v", id, err)
 	}
 }

@@ -137,7 +137,7 @@ func (tokenAccountRule) AccountInactive(o session.Owner, p session.AccountPolicy
 
 	return policy.AccountInactiveAt(accesstoken.Owner{
 		ActiveAt: o.ActiveAt, DisabledAt: o.DisabledAt, ID: o.ID, Subject: o.Subject, DisplayName: o.DisplayName,
-		Kind: o.Kind, BreakGlass: o.BreakGlass,
+		Kind: o.Kind, BreakGlass: o.BreakGlass, External: false,
 	}, now)
 }
 

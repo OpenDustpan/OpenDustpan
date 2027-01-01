@@ -193,7 +193,7 @@ func newSignInServer(
 		OnDevRefused:             devRefusalAudit(cfg),
 		Sealer:                   nil, StateSealer: nil, OnExchangeLimit: exchangeLimitHook(cfg),
 		ChallengeSealer: nil,
-		Switch:          cfg.providerBinds,
+		Switch:          cfg.providerBinds, EnrollmentCodes: nil, TOTPEnrollment: nil,
 	}
 }
 
@@ -467,7 +467,7 @@ func (tokenInactivity) AccountInactive(o session.Owner, p session.AccountPolicy,
 
 	return policy.AccountInactiveAt(accesstoken.Owner{
 		ActiveAt: o.ActiveAt, DisabledAt: o.DisabledAt, ID: o.ID, Subject: o.Subject, DisplayName: o.DisplayName,
-		Kind: o.Kind, BreakGlass: o.BreakGlass,
+		Kind: o.Kind, BreakGlass: o.BreakGlass, External: false,
 	}, now)
 }
 
@@ -479,7 +479,7 @@ const usedTicketPruneEvery = session.RequestLifetime
 // signInPruneEvery, until ctx is done. A failed run logs no error
 // text, which may hold driver detail, and the next run tries again.
 func (s *Server) pruneUsedTickets(ctx context.Context) {
-	if s.usedTickets == nil {
+	if s.usedTickets == nil && s.enrollmentCodes == nil {
 		return
 	}
 
@@ -503,6 +503,7 @@ func (s *Server) pruneUsedTickets(ctx context.Context) {
 
 // pruneUsedTicketsOnce deletes expired records of used CAS tickets and passkey responses.
 func (s *Server) pruneUsedTicketsOnce(ctx context.Context) {
+	s.pruneEnrollmentCodesOnce(ctx)
 	if s.usedTickets == nil {
 		return
 	}
@@ -514,6 +515,24 @@ func (s *Server) pruneUsedTicketsOnce(ctx context.Context) {
 		s.logger.WarnContext(ctx, "prune of the used sign-in responses failed")
 	case n > 0:
 		s.logger.InfoContext(ctx, "pruned the used sign-in responses", slog.Int64("tickets", n))
+	default:
+	}
+}
+
+// pruneEnrollmentCodesOnce deletes the enrollment codes that expired, and
+// writes the entry of the end of each one.
+func (s *Server) pruneEnrollmentCodesOnce(ctx context.Context) {
+	if s.enrollmentCodes == nil {
+		return
+	}
+
+	n, err := s.enrollmentCodes.Prune(ctx)
+
+	switch {
+	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
+		s.logger.WarnContext(ctx, "prune of the expired enrollment codes failed")
+	case n > 0:
+		s.logger.InfoContext(ctx, "pruned the expired enrollment codes", slog.Int64("codes", n))
 	default:
 	}
 }

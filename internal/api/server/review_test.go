@@ -867,7 +867,7 @@ func seedUsedToken(t *testing.T, f accessFixture, principalID string, used time.
 		ID:          "tok-" + principalID,
 		PrincipalID: principalID,
 		Name:        "token tok-" + principalID,
-		Kind:        accesstoken.KindService,
+		Kind:        accesstoken.KindPersonal,
 		ReplacedBy:  "",
 		CreatedBy:   "admin",
 		MakerID:     "",

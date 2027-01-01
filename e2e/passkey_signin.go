@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // The covering tests of the passkey sign-in routes. TestBreakGlassPasskey
@@ -143,41 +144,51 @@ type passkeySeed struct {
 	role        string
 }
 
+// passkeyStore is the store that seedPasskey uses.
+type passkeyStore interface {
+	mfa.PasskeyStore
+	mfasvc.UsedResponses
+	mfasvc.PrincipalRecords
+	mfasvc.Auditor
+	access.Store
+	session.PrincipalStateStore
+}
+
+// newSeedPasskeyService returns the passkey service of rows at origin.
+func newSeedPasskeyService(origin string, rows passkeyStore) (*mfasvc.Service, error) {
+	rp, err := gowebauthn.New(origin)
+	if err != nil {
+		return nil, fmt.Errorf("relying party: %w", err)
+	}
+
+	svc, err := mfasvc.New(mfasvc.Config{
+		Store: rows, Used: rows, Principals: rows, Lanes: nil, RP: rp, Audit: rows, Now: nil,
+		Log: slog.Default(), Authorizer: nil, Reach: nil, FreshWindow: nil,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("passkey service: %w", err)
+	}
+
+	return svc, nil
+}
+
 // seedPasskey runs the register ceremony of the person in.principalID on st.
 func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error {
 	origin, principalID, auth, cred, role := in.origin, in.principalID, in.auth, in.cred, in.role
 
-	rows, ok := st.(interface {
-		mfa.PasskeyStore
-		mfasvc.UsedResponses
-		mfasvc.PrincipalRecords
-		mfasvc.Auditor
-		access.Store
-	})
+	rows, ok := st.(passkeyStore)
 	if !ok {
 		return errNoPasskeyRows
 	}
 
-	rp, err := gowebauthn.New(origin)
+	svc, err := newSeedPasskeyService(origin, rows)
 	if err != nil {
-		return fmt.Errorf("relying party: %w", err)
+		return err
 	}
 
-	svc, err := mfasvc.New(mfasvc.Config{
-		Store:       rows,
-		Used:        rows,
-		Principals:  rows,
-		Lanes:       nil,
-		RP:          rp,
-		Audit:       rows,
-		Now:         nil,
-		Log:         slog.Default(),
-		Authorizer:  nil,
-		Reach:       nil,
-		FreshWindow: nil,
-	})
+	state, err := rows.PrincipalState(ctx, principalID)
 	if err != nil {
-		return fmt.Errorf("passkey service: %w", err)
+		return fmt.Errorf("read the session generation: %w", err)
 	}
 
 	at := time.Now().UTC().Truncate(time.Millisecond)
@@ -187,6 +198,7 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 		Caller:     nil,
 		SignedInAt: time.Time{},
 		Fresh:      true,
+		Generation: state.Generation,
 	}
 	person := mfa.Person{ID: principalID, Name: principalID, DisplayName: principalID}
 
@@ -205,7 +217,10 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 		return fmt.Errorf("register: %w", err)
 	}
 
-	if _, err := svc.FinishRegistration(ctx, actor, person, "e2e-key", response); err != nil {
+	_, _, err = svc.FinishRegistration(ctx, actor, person, mfasvc.NewPasskey{
+		Name: "e2e-key", EnrollmentCode: "", Response: response,
+	})
+	if err != nil {
 		return fmt.Errorf("finish the registration: %w", err)
 	}
 

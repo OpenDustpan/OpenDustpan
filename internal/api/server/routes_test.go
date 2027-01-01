@@ -450,7 +450,7 @@ func newServiceBackedHandlerAt(
 			DevCode:      devCode,
 			DevAdmin:     bootstrapAdmin,
 			SecondFactor: nil,
-			MFA:          nil, Directories: nil,
+			MFA:          nil, Directories: nil, EnrollmentCodes: nil, TOTPEnrollment: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   fakeEpochs{},
 		DenialLimiter:      nil,

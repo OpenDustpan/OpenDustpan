@@ -38,7 +38,8 @@ func (b *BeginLimiterForTest) Allow(person string, now time.Time) (time.Duration
 	return b.limiter.allow(person, now)
 }
 
-// PasskeyOwnerForTest names a passkey route (begin, finish, list or remove)
+// PasskeyOwnerForTest names a passkey route (begin, finish, list, remove, or
+// proof for the check of the proof in front of a begin)
 // and the owner of the console session that calls it.
 type PasskeyOwnerForTest struct {
 	Route string
@@ -63,7 +64,7 @@ func ServePasskeyAsOwnerForTest(
 	method, body := http.MethodPost, `{"name":"laptop","response":{}}`
 
 	switch o.Route {
-	case "begin":
+	case "begin", "proof":
 		body = ""
 	case "list":
 		method, body = http.MethodGet, ""
@@ -90,6 +91,8 @@ func ServePasskeyAsOwnerForTest(
 	switch o.Route {
 	case "begin":
 		h.beginPasskey(rec, req, p, obj)
+	case "proof":
+		h.freshOrFirst(identity.ActionCallerManageSignIn, h.beginPasskey)(rec, req, p, obj)
 	case "finish":
 		h.finishPasskey(rec, req, p, obj)
 	case "list":

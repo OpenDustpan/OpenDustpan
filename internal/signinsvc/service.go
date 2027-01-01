@@ -7,8 +7,10 @@
 //     Assertion, and that the kind of the method is the kind of the provider.
 //     For a provider of the configuration, it then writes the record of what
 //     identifies the people of the provider, or compares it with the record.
-//  3. It finds the principal. The source of a new principal comes from the
-//     kind of the method, never from a second value.
+//  3. It finds or makes the principal, and runs the service classification
+//     rules in the same transaction as the write. A service principal gets no
+//     session. The source of a new principal comes from the kind of the method,
+//     never from a second value.
 //  4. For a method that reports the person as disabled, it disables the
 //     principal that exists, and refuses the sign-in.
 //  5. It applies the group claims, when a group applier exists.
@@ -298,6 +300,8 @@ func StoredCheck(used *session.ProviderConfig) principal.MemberCheck {
 type Principals interface {
 	// SignInPrincipal is principal.Service.SignInPrincipal.
 	SignInPrincipal(ctx context.Context, e audit.Entry, in principal.SignInInput) (principal.Principal, bool, error)
+	// NewSignInPerson is principal.Service.NewSignInPerson.
+	NewSignInPerson(in principal.SignInInput) (principal.Principal, error)
 }
 
 // Disabler disables a principal. It is the record store of package
@@ -354,8 +358,11 @@ type Removals interface {
 type Config struct {
 	// Bindings is asked before a provider of the configuration makes, finds or
 	// disables a person.
-	Bindings    Bindings
-	Principals  Principals
+	Bindings   Bindings
+	Principals Principals
+	// Accounts runs the service classification rules on each sign-in through an
+	// identity provider.
+	Accounts    Accounts
 	Disabler    Disabler
 	Generations Generations
 	Sessions    Sessions
@@ -402,6 +409,8 @@ func New(cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: provider bindings", ErrMissingDependency)
 	case cfg.Principals == nil:
 		return nil, fmt.Errorf("%w: principals", ErrMissingDependency)
+	case cfg.Accounts == nil:
+		return nil, fmt.Errorf("%w: accounts", ErrMissingDependency)
 	case cfg.Disabler == nil:
 		return nil, fmt.Errorf("%w: disabler", ErrMissingDependency)
 	case cfg.Generations == nil:
@@ -849,23 +858,17 @@ func (s *Service) finishMethod(ctx context.Context, req *Request, counts []authg
 	// Step 3.
 	e := entryOf(&req.Entry, subject, a.Subject)
 
-	p, _, err := s.cfg.Principals.SignInPrincipal(ctx, e, principal.SignInInput{
-		Subject: subject, Source: source, Names: a.Names, Create: req.Provider.AutoCreate,
-	})
-	if reason := principalRefusal(err); reason != "" {
-		if reason == ReasonTargetLookup {
-			s.cfg.Logger.WarnContext(ctx, "sign-in refused: the read of the temporary administrators failed",
-				slog.String("provider", req.Provider.ID), slog.String("cause", causeType(err)))
-		}
-
-		return none, s.refuse(ctx, req, principalRefusalOf(reason, a.Subject, err))
+	p, r, err := s.signInAccount(ctx, req, &e, source)
+	if r != nil {
+		return none, s.refuse(ctx, req, r)
 	}
 
 	if err != nil {
-		return none, fmt.Errorf("find the principal of a sign-in: %w", err)
+		return none, err
 	}
 
-	// Defense in depth: SignInPrincipal returns only a person of this subject,
+	// Defense in depth: signInAccount refuses each account that is not a
+	// person, and SignInPrincipal returns only a person of this subject,
 	// and refuses a temporary administrator. This check does not rely on it, so
 	// that a faulty lookup can never start a session for another person, for a
 	// principal of another kind or for a temporary administrator.

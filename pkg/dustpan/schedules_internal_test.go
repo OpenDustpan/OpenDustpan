@@ -223,6 +223,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		shipper:              nil,
 		beforeServe:          nil,
 		deleted:              nil,
+		enrollmentCodes:      nil,
 
 		usedTickets:      nil,
 		signInPruneEvery: 0,

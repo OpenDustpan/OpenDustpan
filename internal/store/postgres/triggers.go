@@ -392,11 +392,10 @@ func (t triggers) writeTrigger(
 		e.ObjectID = tr.Unit.ID
 	}
 
-	write := t.s.inFencedAuditedTx
-	if b != nil {
-		write = t.s.inLockedFencedAuditedTxOf
-	}
-	return write(ctx, fence, &e, func(q *db.Queries) error {
+	// The lock of the server audit scope orders each save with a classification,
+	// which takes the same lock. Without it, a save that read no classification
+	// of the author could commit after one.
+	return t.s.inLockedFencedAuditedTxOf(ctx, fence, &e, func(q *db.Queries) error {
 		if b != nil {
 			if err := b.Check(ctx, grantReads{q: q}, tr); err != nil {
 				return err
@@ -416,6 +415,11 @@ func (t triggers) writeTrigger(
 				slog.String("id", r.ID), slog.String("namespace", r.Namespace))
 		})
 	})
+}
+
+// Classified implements triggerstore.PutTx.
+func (x triggerTx) Classified(ctx context.Context, principalID string) (bool, error) {
+	return isClassified(ctx, x.q, principalID)
 }
 
 // SourceLive implements triggerstore.PutTx.

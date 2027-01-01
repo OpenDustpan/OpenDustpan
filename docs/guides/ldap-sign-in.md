@@ -184,7 +184,7 @@ minutes for the first lock, and longer for a lock that follows.
 | Bind password | (none) | (no default) | Only from `DUSTPAN_LDAP_BIND_PASSWORD` or `DUSTPAN_LDAP_BIND_PASSWORD_FILE`. |
 | Base DN | `--ldap-base-dn` | `ou=people,dc=example,dc=com` | The base of the user search. |
 | User filter | `--ldap-user-filter` | `(&(objectClass=person)(uid={user}))` | Holds `{user}` at least once. |
-| User name attribute | `--ldap-user-name-attribute` | `uid` | Optional. Empty uses the typed user name. |
+| User name attribute | `--ldap-user-name-attribute` | `uid` | Optional. Empty gives no user name. The server never uses the typed name as the user name of the directory. |
 | Email attribute | `--ldap-email-attribute` | `mail` | Optional. |
 | Name attribute | `--ldap-name-attribute` | `cn` | Optional. |
 | Subject | `--ldap-subject` | `entryUUID` | `entryUUID` or `objectGUID`. See "Subject". |

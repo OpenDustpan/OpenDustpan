@@ -58,6 +58,28 @@ func TestClassificationConformance(t *testing.T) {
 	serviceclasstest.RunClassification(t, newClassificationHarness)
 }
 
+// TestClassificationTokens runs the suite of the access tokens of the external
+// service principals.
+func TestClassificationTokens(t *testing.T) {
+	t.Parallel()
+
+	serviceclasstest.RunTokens(t, newClassificationHarness)
+}
+
+// TestServicePrincipalNoSession runs the suite of the sessions and the factors of
+// the external service principals.
+func TestServicePrincipalNoSession(t *testing.T) {
+	t.Parallel()
+
+	serviceclasstest.RunNoSession(t, func(t *testing.T) (serviceclasstest.Harness, serviceclasstest.SignInRecords) {
+		t.Helper()
+
+		s := openChangeOrderStore(t)
+
+		return classificationHarness(s), s
+	})
+}
+
 // TestClassificationConstraints sends hostile rows straight to the tables, with
 // no check of the server before them.
 func TestClassificationConstraints(t *testing.T) {

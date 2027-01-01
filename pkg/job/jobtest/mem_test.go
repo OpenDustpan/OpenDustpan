@@ -37,10 +37,12 @@ func TestMemConformance(t *testing.T) {
 		t.Helper()
 
 		db := newMemDB()
-
 		return jobtest.Harness{
-			Claims: nil,
-			Outbox: nil, KeyRecords: nil,
+			Classes:  db.classes,
+			Classify: db.classes.classify,
+			Tokens:   nil,
+			Claims:   nil,
+			Outbox:   nil, KeyRecords: nil,
 			Jobs:       db,
 			Durable:    db.durable,
 			Freezes:    db,
@@ -57,6 +59,27 @@ func TestMemConformance(t *testing.T) {
 			AgeJob: nil,
 		}
 	})
+}
+
+// memClasses is the reader of the classifications in memory.
+type memClasses struct {
+	ids map[string]bool
+	mu  sync.Mutex
+}
+
+// IsClassified reads the classification of id.
+func (c *memClasses) IsClassified(_ context.Context, id string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.ids[id], nil
+}
+
+func (c *memClasses) classify(_ *testing.T, id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.ids[id] = true
 }
 
 // allowApplyGate accepts every apply phase: the cases of the suite do not
@@ -133,6 +156,7 @@ type memDB struct {
 	units map[string]collection.UnitRef
 	// members maps a group ID to its only member.
 	members map[string]string
+	classes *memClasses
 	// principals maps the subject of a principal to its kind. The check of a
 	// destroy approval reads the kind of the approver here.
 	principals map[string]identity.Kind
@@ -162,6 +186,7 @@ func newMemDB() *memDB {
 		units:      map[string]collection.UnitRef{},
 		members:    map[string]string{},
 		principals: map[string]identity.Kind{},
+		classes:    &memClasses{mu: sync.Mutex{}, ids: map[string]bool{}},
 		failAudit:  false,
 	}
 }
@@ -2247,6 +2272,10 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		return err
 	}
 
+	if err := m.checkStarter(ctx, cur, c); err != nil {
+		return err
+	}
+
 	if next.State != cur.State || c.Event == job.EventMerged {
 		next.StateChangedAt = now
 	}
@@ -2263,6 +2292,20 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 
 	if e := job.EndProxyLogs(next, cur.Current, c.End, now); e != nil {
 		m.audit[e.Namespace] = append(m.audit[e.Namespace], *e)
+	}
+
+	return nil
+}
+
+// checkStarter refuses the first claim of a phase whose starter has a
+// classification.
+func (m *memDB) checkStarter(ctx context.Context, cur *job.Job, c *job.Change) error {
+	if c.Event != job.EventClaim || cur.State != job.StateDispatched {
+		return nil
+	}
+
+	if classified, err := m.classes.IsClassified(ctx, cur.StartedByID); err != nil || classified {
+		return errors.Join(err, job.ErrStarterClassified)
 	}
 
 	return nil

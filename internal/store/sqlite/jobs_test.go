@@ -15,6 +15,7 @@ import (
 	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/serviceclass/serviceclasstest"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
@@ -605,6 +606,20 @@ func allowApplyClaimer(
 	return c
 }
 
+// classifyStarter returns the function that gives a stored person of s a
+// classification.
+func classifyStarter(s *sqlite.Store) func(t *testing.T, principalID string) {
+	return func(t *testing.T, principalID string) {
+		t.Helper()
+
+		for _, statement := range serviceclasstest.ClassifySQL(principalID) {
+			if err := s.ExecForTest(t.Context(), statement); err != nil {
+				t.Fatalf("classify %s: %v", principalID, err)
+			}
+		}
+	}
+}
+
 // jobHarness returns the harness of the suite of job.Store over s.
 func jobHarness(t *testing.T, s *sqlite.Store) jobtest.Harness {
 	t.Helper()
@@ -616,6 +631,7 @@ func jobHarness(t *testing.T, s *sqlite.Store) jobtest.Harness {
 	d := &jobDomain{s: s}
 
 	return jobtest.Harness{
+		Classes: s, Classify: classifyStarter(s), Tokens: s.JobTokens(),
 		Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 		Claimer: allowApplyClaimer(t, j, ops, s),
 		Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
@@ -671,6 +687,7 @@ func TestJobMaintenanceRace(t *testing.T) {
 		d := &jobDomain{s: s}
 
 		return jobtest.Harness{
+			Classes: s, Classify: classifyStarter(s), Tokens: s.JobTokens(),
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
 			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
@@ -698,10 +715,21 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 
 		return jobtest.UnitReadFailure{
 			Harness: jobtest.Harness{
-				Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
-				Claimer: allowApplyClaimer(t, j, ops, s),
-				Domain:  d, WriteState: d.WriteState(),
-				FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil, KeyRecords: nil,
+				Jobs:       j,
+				Durable:    ops,
+				Freezes:    j,
+				Namespaces: s,
+				Claimer:    allowApplyClaimer(t, j, ops, s),
+				Domain:     d,
+				WriteState: d.WriteState(),
+				FailAudit:  nil,
+				Claims:     nil,
+				AgeJob:     nil,
+				Outbox:     nil,
+				KeyRecords: nil,
+				Classes:    nil,
+				Classify:   nil,
+				Tokens:     nil,
 			},
 			Denials: s,
 			FailUnitRead: func(t *testing.T) string {
@@ -891,10 +919,21 @@ func newRecorderHarnessOf(
 
 	h := build(t, jobtest.RecorderParts{
 		Harness: jobtest.Harness{
-			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
-			Claimer: allowApplyClaimer(t, j, ops, s),
-			Domain:  d, WriteState: d.WriteState(),
-			FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil, KeyRecords: nil,
+			Jobs:       j,
+			Durable:    ops,
+			Freezes:    j,
+			Namespaces: s,
+			Claimer:    allowApplyClaimer(t, j, ops, s),
+			Domain:     d,
+			WriteState: d.WriteState(),
+			FailAudit:  nil,
+			Claims:     nil,
+			AgeJob:     nil,
+			Outbox:     nil,
+			KeyRecords: nil,
+			Classes:    nil,
+			Classify:   nil,
+			Tokens:     nil,
 		},
 		Records:  j,
 		ItemKeys: s,

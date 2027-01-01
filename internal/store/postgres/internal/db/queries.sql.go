@@ -84,19 +84,20 @@ func (q *Queries) AcceptTOTPStep(ctx context.Context, arg AcceptTOTPStepParams) 
 }
 
 const activateTOTPFactor = `-- name: ActivateTOTPFactor :execrows
-UPDATE mfa_totp_factors SET pending = FALSE, pending_until_ms = 0
-WHERE id = $1 AND person_id = $2 AND pending = TRUE
+UPDATE mfa_totp_factors SET pending = FALSE, pending_until_ms = 0, last_step = $1
+WHERE id = $2 AND person_id = $3 AND pending = TRUE
 `
 
 type ActivateTOTPFactorParams struct {
+	Step     int64
 	ID       string
 	PersonID string
 }
 
-// Makes the pending factor active. A row count of 0 is no pending factor with
+// Makes the pending factor active, with the step of its first code. A row count of 0 is no pending factor with
 // that ID for that person.
 func (q *Queries) ActivateTOTPFactor(ctx context.Context, arg ActivateTOTPFactorParams) (int64, error) {
-	result, err := q.db.Exec(ctx, activateTOTPFactor, arg.ID, arg.PersonID)
+	result, err := q.db.Exec(ctx, activateTOTPFactor, arg.Step, arg.ID, arg.PersonID)
 	if err != nil {
 		return 0, err
 	}
@@ -3742,6 +3743,8 @@ SELECT $1, p.id, $2, $3, $4,
   $5, $6, $7, $8, $9
 FROM principals p
 WHERE p.id = $10 AND p.deleted_at_ms IS NULL
+  AND (p.kind = 'person') = ($3 = 'personal')
+  AND (p.kind = 'person' OR NOT EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = p.id))
 ON CONFLICT DO NOTHING
 `
 
@@ -3759,6 +3762,9 @@ type CreateAccessTokenParams struct {
 }
 
 // Access tokens (ADR 53).
+// Inserts a token for a live principal. A personal token needs a person, and
+// each other kind needs a principal that is not a person. An external service
+// principal gets no token.
 func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenParams) (int64, error) {
 	result, err := q.db.Exec(ctx, createAccessToken,
 		arg.ID,
@@ -4164,6 +4170,39 @@ func (q *Queries) CreateLocalUserReset(ctx context.Context, arg CreateLocalUserR
 		arg.CreatedBy,
 		arg.Reason,
 		arg.RevokeAccessTokens,
+		arg.CreatedAtMs,
+		arg.ExpiresAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const createMFAEnrollmentCode = `-- name: CreateMFAEnrollmentCode :execrows
+INSERT INTO mfa_enrollment_codes (id, person_id, digest, created_by, reason, created_at_ms, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT DO NOTHING
+`
+
+type CreateMFAEnrollmentCodeParams struct {
+	ID          string
+	PersonID    string
+	Digest      string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+// A row count of 0 is an ID, a person or a digest that exists.
+func (q *Queries) CreateMFAEnrollmentCode(ctx context.Context, arg CreateMFAEnrollmentCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createMFAEnrollmentCode,
+		arg.ID,
+		arg.PersonID,
+		arg.Digest,
+		arg.CreatedBy,
+		arg.Reason,
 		arg.CreatedAtMs,
 		arg.ExpiresAtMs,
 	)
@@ -6003,6 +6042,25 @@ func (q *Queries) DeleteLocalUserResets(ctx context.Context, userID string) erro
 	return err
 }
 
+const deleteMFAEnrollmentCode = `-- name: DeleteMFAEnrollmentCode :execrows
+DELETE FROM mfa_enrollment_codes WHERE person_id = $1 AND id = $2
+`
+
+type DeleteMFAEnrollmentCodeParams struct {
+	PersonID string
+	ID       string
+}
+
+// A revoked, replaced or expired code. A row count of 0 is a code that does
+// not exist.
+func (q *Queries) DeleteMFAEnrollmentCode(ctx context.Context, arg DeleteMFAEnrollmentCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMFAEnrollmentCode, arg.PersonID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteMFAPendingSignIn = `-- name: DeleteMFAPendingSignIn :execrows
 DELETE FROM mfa_pending_sign_ins WHERE digest = $1
 `
@@ -7105,6 +7163,24 @@ type DeleteSupersededMarkParams struct {
 // row, which is not an error.
 func (q *Queries) DeleteSupersededMark(ctx context.Context, arg DeleteSupersededMarkParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteSupersededMark, arg.StackID, arg.BlobKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteTOTPFactor = `-- name: DeleteTOTPFactor :execrows
+DELETE FROM mfa_totp_factors WHERE person_id = $1 AND id = $2 AND pending = FALSE
+`
+
+type DeleteTOTPFactorParams struct {
+	PersonID string
+	ID       string
+}
+
+// The remove of one active factor. The reservations of the factor end with it.
+func (q *Queries) DeleteTOTPFactor(ctx context.Context, arg DeleteTOTPFactorParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTOTPFactor, arg.PersonID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -8841,6 +8917,7 @@ const getAccessTokenByDigest = `-- name: GetAccessTokenByDigest :one
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
   t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.deleted_at_ms AS principal_deleted_at_ms, p.break_glass AS principal_break_glass,
+  CAST(p.kind <> 'person' AND EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = p.id) AS INTEGER) AS principal_external,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
   ), 0), COALESCE((
@@ -8877,6 +8954,7 @@ type GetAccessTokenByDigestRow struct {
 	PrincipalDisabledAtMs    pgtype.Int8
 	PrincipalDeletedAtMs     pgtype.Int8
 	PrincipalBreakGlass      bool
+	PrincipalExternal        int32
 	PrincipalActiveAtMs      int64
 	PolicyMaxLifetimeMs      int64
 	PolicyInactivityMs       int64
@@ -8890,6 +8968,7 @@ type GetAccessTokenByDigestRow struct {
 // The token, its owner and the token policy of the installation in one read,
 // so a policy change applies to the next lookup on every instance. The row of a
 // deleted owner comes back too: the adapter refuses it and names the token.
+// principal_external is 1 for an owner that is an external service principal.
 func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (GetAccessTokenByDigestRow, error) {
 	row := q.db.QueryRow(ctx, getAccessTokenByDigest, digest)
 	var i GetAccessTokenByDigestRow
@@ -8914,6 +8993,7 @@ func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (Ge
 		&i.PrincipalDisabledAtMs,
 		&i.PrincipalDeletedAtMs,
 		&i.PrincipalBreakGlass,
+		&i.PrincipalExternal,
 		&i.PrincipalActiveAtMs,
 		&i.PolicyMaxLifetimeMs,
 		&i.PolicyInactivityMs,
@@ -9866,6 +9946,22 @@ func (q *Queries) GetCheckpointByVersion(ctx context.Context, arg GetCheckpointB
 		&i.BlobMd5,
 	)
 	return i, err
+}
+
+const getClassified = `-- name: GetClassified :one
+SELECT CAST(EXISTS (
+  SELECT 1 FROM external_principals x WHERE x.principal_id = $1
+    AND (x.classification_rule_id <> '' OR x.classified_at_ms <> 0 OR x.classified_by <> '')
+) AS INTEGER) AS classified
+`
+
+// Whether the principal has a classification. A row with one of its values
+// counts, so a damaged row is never read as no classification.
+func (q *Queries) GetClassified(ctx context.Context, principalID string) (int32, error) {
+	row := q.db.QueryRow(ctx, getClassified, principalID)
+	var classified int32
+	err := row.Scan(&classified)
+	return classified, err
 }
 
 const getCollection = `-- name: GetCollection :one
@@ -12890,6 +12986,34 @@ func (q *Queries) GetLocalUserResetByDigest(ctx context.Context, digest string) 
 		&i.CreatedBy,
 		&i.Reason,
 		&i.RevokeAccessTokens,
+		&i.CreatedAtMs,
+		&i.ExpiresAtMs,
+	)
+	return i, err
+}
+
+const getMFAEnrollmentCode = `-- name: GetMFAEnrollmentCode :one
+SELECT id, person_id, created_by, reason, created_at_ms, expires_at_ms
+FROM mfa_enrollment_codes WHERE person_id = $1
+`
+
+type GetMFAEnrollmentCodeRow struct {
+	ID          string
+	PersonID    string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+func (q *Queries) GetMFAEnrollmentCode(ctx context.Context, personID string) (GetMFAEnrollmentCodeRow, error) {
+	row := q.db.QueryRow(ctx, getMFAEnrollmentCode, personID)
+	var i GetMFAEnrollmentCodeRow
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.CreatedBy,
+		&i.Reason,
 		&i.CreatedAtMs,
 		&i.ExpiresAtMs,
 	)
@@ -16541,6 +16665,26 @@ func (q *Queries) GetTempAdminBySubject(ctx context.Context, subject string) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const getTokenOwner = `-- name: GetTokenOwner :one
+SELECT p.kind,
+  CAST(p.kind <> 'person' AND EXISTS (SELECT 1 FROM external_principals x WHERE x.principal_id = p.id) AS INTEGER) AS external
+FROM principals p WHERE p.id = $1 AND p.deleted_at_ms IS NULL
+`
+
+type GetTokenOwnerRow struct {
+	Kind     string
+	External int32
+}
+
+// Reads what decides the access tokens of a live principal: its kind, and
+// whether it is the account of an external service principal.
+func (q *Queries) GetTokenOwner(ctx context.Context, id string) (GetTokenOwnerRow, error) {
+	row := q.db.QueryRow(ctx, getTokenOwner, id)
+	var i GetTokenOwnerRow
+	err := row.Scan(&i.Kind, &i.External)
+	return i, err
 }
 
 const getTrigger = `-- name: GetTrigger :one
@@ -24893,6 +25037,55 @@ func (q *Queries) ListExpiredJobUnstoredStates(ctx context.Context, arg ListExpi
 			&i.StoredBy,
 			&i.Namespace,
 			&i.FailoverVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredMFAEnrollmentCodes = `-- name: ListExpiredMFAEnrollmentCodes :many
+SELECT id, person_id, created_by, reason, created_at_ms, expires_at_ms
+FROM mfa_enrollment_codes WHERE expires_at_ms <= $1
+ORDER BY expires_at_ms, id LIMIT $2
+FOR UPDATE
+`
+
+type ListExpiredMFAEnrollmentCodesParams struct {
+	AtMs  int64
+	Batch int32
+}
+
+type ListExpiredMFAEnrollmentCodesRow struct {
+	ID          string
+	PersonID    string
+	CreatedBy   string
+	Reason      string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+// The codes that expired, the oldest first, for one batch of the prune.
+func (q *Queries) ListExpiredMFAEnrollmentCodes(ctx context.Context, arg ListExpiredMFAEnrollmentCodesParams) ([]ListExpiredMFAEnrollmentCodesRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredMFAEnrollmentCodes, arg.AtMs, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredMFAEnrollmentCodesRow
+	for rows.Next() {
+		var i ListExpiredMFAEnrollmentCodesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PersonID,
+			&i.CreatedBy,
+			&i.Reason,
+			&i.CreatedAtMs,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -36754,6 +36947,42 @@ func (q *Queries) RenameStack(ctx context.Context, arg RenameStackParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const renewSession = `-- name: RenewSession :execrows
+UPDATE sessions SET digest = $1, generation = $2::bigint
+WHERE sessions.id = $3 AND sessions.principal_id = $4
+  AND sessions.ended_at_ms IS NULL AND sessions.generation < $2::bigint
+  AND NOT EXISTS (SELECT 1 FROM sessions x WHERE x.digest = $1)
+  AND EXISTS (
+    SELECT 1 FROM principals p LEFT JOIN principal_session_generations g ON g.principal_id = p.id
+    WHERE p.id = $4 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+      AND p.kind = 'person' AND COALESCE(g.generation, 1) = $2::bigint
+  )
+`
+
+type RenewSessionParams struct {
+	Digest      string
+	Generation  int64
+	ID          string
+	PrincipalID string
+}
+
+// Gives a live session a new secret and the generation of the change of a
+// credential. The deadlines and the ID stay. An ended session, a generation
+// that is not the stored one, a generation that is not newer than the one of
+// the session, and a taken digest change nothing.
+func (q *Queries) RenewSession(ctx context.Context, arg RenewSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewSession,
+		arg.Digest,
+		arg.Generation,
+		arg.ID,
+		arg.PrincipalID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const renewWorkspaceClaim = `-- name: RenewWorkspaceClaim :one
 UPDATE workspace_claims SET lease_ends_at_ms = $1, renewed_at_ms = $2
 WHERE id = $3 AND workspace_id = $4 AND principal = $5
@@ -42098,6 +42327,27 @@ func (q *Queries) UseGateBreakGlassPass(ctx context.Context, arg UseGateBreakGla
 		&i.UnansweredGates,
 	)
 	return i, err
+}
+
+const useMFAEnrollmentCode = `-- name: UseMFAEnrollmentCode :execrows
+DELETE FROM mfa_enrollment_codes
+WHERE person_id = $1 AND digest = $2 AND expires_at_ms > $3
+`
+
+type UseMFAEnrollmentCodeParams struct {
+	PersonID string
+	Digest   string
+	AtMs     int64
+}
+
+// A used code is deleted. A row count of 0 is a code that does not exist or
+// that expired.
+func (q *Queries) UseMFAEnrollmentCode(ctx context.Context, arg UseMFAEnrollmentCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useMFAEnrollmentCode, arg.PersonID, arg.Digest, arg.AtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const useRunnerHandoffToken = `-- name: UseRunnerHandoffToken :exec
