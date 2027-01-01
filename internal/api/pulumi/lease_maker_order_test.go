@@ -59,6 +59,7 @@ func newMakerHarness(t *testing.T) makerHarness {
 	}
 
 	f := newUpdateFixtureWithAuthenticator(t, allowAll(), makerAuthn{}, fixtureOptions{
+		gate:      nil,
 		manual:    nil,
 		jobs:      nil,
 		checker:   svc,

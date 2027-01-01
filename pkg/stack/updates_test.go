@@ -466,12 +466,8 @@ func (m *memUpdates) PutCheckpoint(ctx context.Context, cp stack.Checkpoint, fen
 		return false, err
 	}
 
-	if !m.runningUnder(cp.Update, cp.Lease) {
-		return false, stack.ErrWrongUpdateState
-	}
-
-	if !m.updates[cp.Update].Mutates() {
-		return false, stack.ErrWrongUpdateState
+	if err := m.checkWritable(cp); err != nil {
+		return false, err
 	}
 
 	if m.cancelOnPut != nil {
@@ -495,6 +491,8 @@ func (m *memUpdates) PutCheckpoint(ctx context.Context, cp stack.Checkpoint, fen
 		}
 	}
 
+	// The SQL stores take the size of the content, and a read gives it.
+	cp.Size = int64(len(cp.Deployment))
 	m.checkpoints[cp.Update] = cp
 
 	return false, nil
@@ -768,6 +766,50 @@ func (m *memUpdates) ListEvents(
 	}
 
 	return out, nil
+}
+
+// setLatestSize changes the sizes in the row of the only checkpoint of ref.
+func (m *memUpdates) setLatestSize(ref stack.Ref, blobSize, size int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for id := range m.checkpoints {
+		if cp := m.checkpoints[id]; cp.Ref == ref {
+			cp.BlobSize, cp.Size = blobSize, size
+			m.checkpoints[id] = cp
+		}
+	}
+}
+
+// latestOther returns the digest of the last checkpoint of the stack of cp
+// that another update saved. The caller holds the lock.
+func (m *memUpdates) latestOther(cp stack.Checkpoint) stack.StateDigest {
+	var (
+		digest  stack.StateDigest
+		version int64
+	)
+
+	for id := range m.checkpoints {
+		if v := m.updates[id].Version; id != cp.Update && m.checkpoints[id].Ref == cp.Ref && v > version {
+			digest, version = stack.StateDigestOf(m.checkpoints[id].Digest), v
+		}
+	}
+
+	return digest
+}
+
+// checkWritable checks that the update of cp runs and can write, and that the
+// stack still has the state that cp expects. The caller holds the lock.
+func (m *memUpdates) checkWritable(cp stack.Checkpoint) error {
+	if !m.runningUnder(cp.Update, cp.Lease) || !m.updates[cp.Update].Mutates() {
+		return stack.ErrWrongUpdateState
+	}
+
+	if cp.Expect != nil && m.latestOther(cp) != *cp.Expect {
+		return stack.ErrStateChanged
+	}
+
+	return nil
 }
 
 // clock is a settable time source.
@@ -2432,6 +2474,7 @@ func TestCheckpointLogsHoldNoBlobKey(t *testing.T) {
 	}
 
 	stored := stack.Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt:       clk.Now(),
 		Features:      nil,
@@ -2444,8 +2487,8 @@ func TestCheckpointLogsHoldNoBlobKey(t *testing.T) {
 		Digest:        [sha256.Size]byte{},
 		Invalid:       false,
 		BlobKey:       missing,
-		BlobSize:      0,
-		BlobMD5:       [16]byte{},
+		BlobSize:      0, Size: 0,
+		BlobMD5: [16]byte{},
 
 		AttemptStartedAt: clk.Now(), Origin: identity.StateOrigin{Job: "", Commit: ""},
 	}

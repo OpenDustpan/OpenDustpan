@@ -246,13 +246,8 @@ func (h *Handler) writeBody(
 	return bytes.NewReader(plain), &current, true
 }
 
-// StateReadTimeout is the longest time that the server reads the body of a
-// state version that meets the gates. The read is part of the gate decision,
-// so a client that sends slowly cannot hold the decision open.
-const StateReadTimeout = 30 * time.Second
-
 // readWriteState reads the body of a write that meets the gates, at most the
-// size of one state version and for at most StateReadTimeout, and the change
+// size of one state version and for at most stategate.StateReadTimeout, and the change
 // that it makes in the state of the workspace id. It returns the error of the
 // read when the body or the change cannot be read: the guard then refuses
 // the write. A body or a state above a limit gives an error that wraps
@@ -264,7 +259,10 @@ const StateReadTimeout = 30 * time.Second
 func (h *Handler) readWriteState(
 	ctx context.Context, r *http.Request, id workspace.ID, lease *bodygate.Lease,
 ) ([]byte, *gate.StateChange, error) {
-	plain, err := readInTime(r, stateRead{limit: h.ws.MaxStateBytes(), timeout: StateReadTimeout, lease: lease})
+	plain, err := readInTime(
+		r,
+		stateRead{limit: h.ws.MaxStateBytes(), timeout: stategate.StateReadTimeout, lease: lease},
+	)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -69,6 +69,10 @@ A page can hold fewer change orders than `pageSize`, also none, when the server
 left some out. Read the next page with `nextPageToken`. A `unit` filter on a unit
 that the caller cannot read gives no change order, `leftOut` 0 and no next page.
 
+When an access limit exists, also in another namespace, the list leaves out a change
+order of a unit that a purge removed. The server cannot check the limits for such a unit. It counts
+the change order in `leftOut` and writes a warning with its ID to the log.
+
 A unit that the caller can read only through a grant on a collection is left
 out of a list. Read the change order with its ID, or ask for a grant on the
 unit or the namespace.

@@ -580,8 +580,8 @@ func (a unitLimits) Authorize(ctx context.Context, p identity.Principal, action 
 	return a.known(ctx, p)
 }
 
-// ListObjects implements identity.Authorizer. It gives the scope of the
-// grants, as LimitedAuthorizer does.
+// ListObjects implements identity.Authorizer. It gives the scope
+// that LimitedAuthorizer gives.
 func (a unitLimits) ListObjects(ctx context.Context, p identity.Principal, action identity.Action,
 ) (identity.Scope, error) {
 	return a.limited.ListObjects(ctx, p, action)

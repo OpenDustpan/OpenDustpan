@@ -5244,6 +5244,18 @@ decisions:
   accepted_artifact: "docs/adr/0467-the-credential-kind-server-for-the-work-of-the-server.md"
   evidence:
   - "docs/adr/0467-the-credential-kind-server-for-the-work-of-the-server.md"
+- id: "adr-0468"
+  title: "ADR 468: Who gives the break-glass of a gate in error"
+  decision: "1. **Two built-in roles (PM, 2026-12-22).** `gate-breaker` holds `namespace:break-gate-error` only. `installation-gate-breaker` holds `installation:break-gate-error` only, and is granted on the installation. One role with both actions could not be granted on one namespace.\n2. **An administrator does not hold the pass (PM, 2026-12-22).** `admin`, `installation-operator`, `account-administrator` and `site-administrator` leave the two actions out.\n3. **A visible action to give it (PM, 2026-12-22).** The action `installation:grant-gate-breaker` allows its holder to give and take away the two actions without holding them. Of the built-in roles, only `site-administrator` holds it. It covers these two actions and no other. It is not a pass. The holder still needs the action that the change itself needs, for example `namespace:manage-access`.\n4. **The fresh step stays (PM, 2026-12-22).** The grant needs the fresh step of each other grant, when `freshAuthEnabled` is on (ADR 385 decision 2).\n5. **A self-grant is allowed and marked (PM, 2026-12-22).** A site administrator can give the role to themself. An installation with one administrator needs that in an emergency. The audit entry of the grant marks a self-grant, and the access review shows it. The entry of a role update names the actions that it gives and takes away, and marks an update that gives an action to its author.\n\nLater changes, from the status line of ADR 468: Decided by the project lead (PM). The owner has not reviewed it yet."
+  reason: "ADR 230 decision 2 says that the two break-glass actions of a gate in error, `namespace:break-gate-error` and `installation:break-gate-error`, are in no built-in role. A person can give only the actions that the person holds. So only the bootstrap administrator could give them. With `freshAuthEnabled` on (ADR 385), the server refuses the bootstrap token for a grant. An installation with that setting on could not make the first grant."
+  scope:
+  - "docs/adr/0468-who-gives-the-break-glass-of-a-gate-in-error.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0468-who-gives-the-break-glass-of-a-gate-in-error.md"
+  evidence:
+  - "docs/adr/0468-who-gives-the-break-glass-of-a-gate-in-error.md"
 - id: "adr-0469"
   title: "ADR 469: The limit of 1 hour of a SAML assertion includes the clock skew of 2 minutes"
   decision: "1. **The limit (PM).** The server refuses an assertion with no `NotOnOrAfter`, or with a `NotOnOrAfter` more than 1 hour and the clock skew of 2 minutes after the receipt.\n2. **The record (PM).** The record of a used assertion refuses a second use until the `NotOnOrAfter` and the clock skew. A record must outlive the last time at which the server accepts the assertion. If it ends earlier, a copy of the assertion signs in again in the time between.\n\nLater changes, from the status line of ADR 469: A decision of the lead (PM). ADR 321 marks the decision that this ADR changes \"(PM)\" too."

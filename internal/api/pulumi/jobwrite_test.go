@@ -111,6 +111,7 @@ func markedFixture(t *testing.T, authn markedAuthenticator, jobs jobPort) update
 	t.Helper()
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), authn, fixtureOptions{
+		gate:   nil,
 		manual: nil, jobs: jobs, checker: nil, limit: 0, cutoff: 0, replayer: nil,
 		guard: newStateGuard(gate.ResultAllow, nil), placer: nil, placement: nil,
 	})
@@ -267,6 +268,7 @@ func guardedMarkedFixture(t *testing.T, authn markedAuthenticator, guard *stateG
 	t.Helper()
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), authn, fixtureOptions{
+		gate:   nil,
 		manual: nil, jobs: anyJob{}, checker: nil, limit: 0, cutoff: 0, replayer: nil,
 		guard: guard, placer: nil, placement: nil,
 	})

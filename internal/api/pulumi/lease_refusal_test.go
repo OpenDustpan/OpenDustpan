@@ -21,6 +21,7 @@ func newJobUpdateFixture(t *testing.T) updateFixture {
 	t.Helper()
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), tokenAuthenticator{}, fixtureOptions{
+		gate:   nil,
 		manual: nil, jobs: anyJob{}, checker: nil, limit: 0, cutoff: 0, replayer: nil,
 		guard: nil, placer: nil, placement: nil,
 	})

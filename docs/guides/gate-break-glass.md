@@ -21,32 +21,64 @@ To try the commands on your machine, see [Start a local server for these guides]
   `freshAuthEnabled` is `false`. An access token, an agent and a service cannot
   get a pass. With `freshAuthSeconds` set to `0`, the server refuses each
   request for a pass, also just after a sign-in.
-- The action `namespace:break-gate-error` on the namespace. No built-in role
-  holds it, the site administrator included.
+- The action `namespace:break-gate-error` on the namespace. Of the
+  built-in roles, only `gate-breaker` holds it. The site administrator does not.
 - The action `installation:break-gate-error` on the installation too, when a
-  final gate of the installation is in error.
+  final gate of the installation is in error. Of the built-in roles, only
+  `installation-gate-breaker` holds it.
 - A client that can send a request header with its state write. The OpenTofu
   `http` backend can. The `cloud` block of OpenTofu and the Pulumi CLI cannot.
 
 ### Give a person the action
 
-Make a custom role with the action, and grant it on the namespace. A person can
-give only the actions that the person holds. So the first role needs the token
-of the bootstrap administrator. After that, a person who holds the action and
-manages roles can give it.
+A site administrator gives the action with a built-in role:
+
+| Role | Grant it on | It lets a person |
+| --- | --- | --- |
+| `gate-breaker` | A namespace | Ask for a pass for the gates in error of a change in the namespace |
+| `installation-gate-breaker` | The installation | With `gate-breaker`, ask for a pass that also covers a final gate of the installation in error |
+
+Each other built-in role leaves the two actions out. So an administrator does
+not have the pass until somebody gives it. A site administrator holds
+`installation:grant-gate-breaker`. That action allows the grant and the revoke
+of the two roles, and it is not a pass.
+
+Grant `gate-breaker` on the namespace:
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- -H "Content-Type: application/json" \
-  -d '{"name":"gate-breaker","actions":["namespace:break-gate-error"]}' \
-  "$SERVER/api/server/roles"
+  -d '{"subject":"principal:'"$PRINCIPAL"'","role":"gate-breaker"}' \
+  "$SERVER/api/server/namespaces/acme/grants"
 ```
 
-Then grant the role with its ID from the answer:
+With [`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) on,
+the server refuses this command with `403` `mfa.fresh-step-required`, because an
+access token has no fresh sign-in. A site administrator then sends the same
+request from a console session, after a fresh sign-in.
+
+A site administrator can give the role to themself. The audit entry of that
+grant has the change `selfGrant` with the value `true`, and the
+[access review](access-review.md) shows `selfGranted` for the row.
+
+While a person or a service principal holds one of the two roles, a site
+administrator without that role cannot act for it. The server refuses a password
+reset or an unlock of that person, and a new token of that service principal.
+An administrator of a namespace can still make a token for a service principal of
+that namespace. Such a token cannot ask for a pass.
+The answer names the ID of the grant to revoke first. With two grants of the same
+action, the next answer names the second one. A grant of a group gives the action
+to each member. To take it from one person only, end the membership of that person.
+
+Grant the role to a person, not to a group. The identity provider can add members
+to a group with `gate-breaker`, and then the provider decides who holds the pass.
+If you must use a group,
+[close it to the identity provider](principals-and-groups.md#close-a-group-to-the-identity-provider).
+
+To take the action away, revoke the grant with the `id` from the answer:
 
 ```sh
-printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- -H "Content-Type: application/json" \
-  -d '{"subject":"principal:'"$PRINCIPAL"'","role":"'"$ROLE"'"}' \
-  "$SERVER/api/server/namespaces/acme/grants"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X DELETE -H @- \
+  "$SERVER/api/server/namespaces/acme/grants/$GRANT"
 ```
 
 ## Get a pass
@@ -88,6 +120,14 @@ use it.
 The pass is for one write or one lock, in 15 minutes, by the same person, of the same stack
 or workspace and with the same operation kind. The operation kind of `tofu plan`
 and `tofu apply` is `lock`, because the gates check the lock.
+
+A pass covers one write of that kind, whatever its content.
+
+One refused write gives one pass, also when the pass was never used. A refusal of
+more than 24 hours ago gives no pass. In both cases, try the write again. If the
+gate is still in error, the new refusal names a new decision record. Ask for a
+pass with that record. After a restore of a backup, a refusal of the last 24 hours
+can give one more pass, because a backup holds no passes.
 
 ### When the policy engine does not answer
 
@@ -137,7 +177,9 @@ The first request that a gate in error stops uses the pass. For `tofu apply`
 that request is the lock. The apply then writes its state under that lock, and
 the gates do not run again for it. So a pass that a lock used holds for each state
 write under that lock, until the unlock, also after the 15 minutes. If another run holds the lock, the pass can be
-used and the apply still fails. Then ask for a new pass. A second lock with the
+used and the apply still fails. Then wait for the unlock and try the write again
+with no pass. Ask for a new pass with the decision record of the new refusal. A
+request on a locked workspace makes no new record. A second lock with the
 same pass gets the refusal again. `tofu plan` takes the lock too, so it
 also uses the pass. Delete `headers` after the write, and correct the gate.
 
@@ -170,6 +212,8 @@ does not use the pass. The access token of the CLI must hold the action too.
 | 403 | `access.denied` | An action is missing. | Ask for a role with the action that the message names. |
 | 404 | `gate.not-found` | No refused state write that you made has this record ID. | Take the ID from your own refusal. |
 | 409 | `gate.not-in-error` | Gates in error are not the only reason of the refusal. For example, a gate denied the write or needs an approval, or the answer of the engine was not trusted. | Read the [decision record](decision-records.md). |
+| 409 | `gate.pass-issued` | This refused write already gave a pass. | Try the write again, and use the decision record of the new refusal. |
+| 409 | `gate.record-too-old` | The refusal is not of the last 24 hours. | Try the write again, and use the decision record of the new refusal. |
 | 400 | `request.body-invalid` | The body is not one JSON object with `reason`. | Correct the body. |
 | 413 | `request.body-too-large` | The body is larger than 8 KiB. | Make the reason shorter. |
 | 422 | `gate.invalid` | The record ID or the reason is not valid. | Correct the value. |

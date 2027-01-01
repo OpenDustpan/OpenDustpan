@@ -16,6 +16,8 @@ Changed by:
   fresh authentication. A create in `enforce` mode needs none.
 - ADR 411 changes decision 1: a gate or an approval rule can also live in a
   profile, or in a repository file on the protected branch.
+- ADR 468 changes decision 2: two built-in roles hold the two break-glass
+  actions.
 
 ## Context
 

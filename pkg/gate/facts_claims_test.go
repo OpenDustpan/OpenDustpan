@@ -86,6 +86,7 @@ func newClaimEnv(t *testing.T, subjects gate.SubjectSource) swEnv {
 		Units:      swUnits{collections: nil, labels: nil},
 		Subjects:   subjects,
 		Fences:     swFences{nss: nss},
+		Namespaces: swFences{nss: nss}.NamespaceNames,
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,

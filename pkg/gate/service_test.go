@@ -26,6 +26,9 @@ func (stubFences) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, 
 	return namespace.Fence{Namespace: ns, FailoverVersion: 1}, nil
 }
 
+// noNamespaces names the namespaces of an installation that has none.
+func noNamespaces(context.Context) ([]namespace.Name, error) { return nil, nil }
+
 type stubUnits struct{}
 
 func (stubUnits) Unit(_ context.Context, unit identity.Object) (gate.UnitInfo, error) {
@@ -62,6 +65,7 @@ func newServiceWithProducers(producers []gate.Producer) (*gate.Service, error) {
 		Units:      stubUnits{},
 		Subjects:   subjects{},
 		Fences:     stubFences{},
+		Namespaces: noNamespaces,
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,
@@ -81,6 +85,7 @@ func TestNewServiceNeedsPorts(t *testing.T) {
 		Units:      nil,
 		Subjects:   nil,
 		Fences:     nil,
+		Namespaces: nil,
 		KindReader: nil,
 		IsDev:      nil,
 		BreakGlass: nil,

@@ -212,11 +212,24 @@ var errNoListing = errors.New("no route lists objects")
 type recordingAuthorizer struct {
 	holds  map[string]bool
 	checks []string
-	mu     sync.Mutex
+	// refused holds each "no" of Authorize, and no "no" of Probe.
+	refused []string
+	mu      sync.Mutex
+}
+
+// Probe gives the answer of Authorize and keeps no refusal.
+func (a *recordingAuthorizer) Probe(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	before := len(a.refused)
+	err := a.Authorize(ctx, p, action, obj)
+	a.refused = a.refused[:before]
+
+	return err
 }
 
 func newAuthorizer(holds ...string) *recordingAuthorizer {
-	a := &recordingAuthorizer{holds: map[string]bool{}, checks: nil, mu: sync.Mutex{}}
+	a := &recordingAuthorizer{holds: map[string]bool{}, checks: nil, refused: nil, mu: sync.Mutex{}}
 	for _, h := range holds {
 		a.holds[h] = true
 	}
@@ -235,6 +248,8 @@ func (a *recordingAuthorizer) Authorize(
 	a.checks = append(a.checks, key)
 
 	if !a.holds[key] {
+		a.refused = append(a.refused, key)
+
 		return fmt.Errorf("%w: %s", identity.ErrDenied, key)
 	}
 
@@ -815,5 +830,104 @@ func TestDescriptionHoldsTheChecksOfEachRoute(t *testing.T) {
 				t.Errorf("the route checks %v, and the description lists %v", got, want)
 			}
 		})
+	}
+}
+
+// lateNo denies the question number at about key, as after a grant that ends
+// between the checks of the route and the check of the reader.
+type lateNo struct {
+	*recordingAuthorizer
+
+	key   string
+	at    int64
+	asked atomic.Int64
+}
+
+func (a *lateNo) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	err := a.Probe(ctx, p, action, obj)
+	if err != nil {
+		a.refused = append(a.refused, string(action)+" "+obj.String())
+	}
+
+	return err
+}
+
+func (a *lateNo) Probe(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if string(action)+" "+obj.String() == a.key && a.asked.Add(1) == a.at {
+		return identity.ErrDenied
+	}
+
+	return a.recordingAuthorizer.Probe(ctx, p, action, obj)
+}
+
+// TestThePartsOfADocumentThatAreRefused proves that a "no" for the object or for a
+// section leaves a refusal, and that a parent layer that the document leaves out
+// leaves none.
+func TestThePartsOfADocumentThatAreRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, query, deny string
+		at                int64
+		status            int
+		refused           []string
+	}{
+		{"a section", "?include=audit", "", 0, http.StatusOK, []string{"namespace:read-audit acme"}},
+		{
+			"the object", "", "unit:read opentofu:acme/net", 2, http.StatusNotFound,
+			[]string{"unit:read opentofu:acme/net"},
+		},
+		{"a parent layer", "", "namespace:read acme", 4, http.StatusOK, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			authz := &lateNo{
+				recordingAuthorizer: newAuthorizer("namespace:read acme", "unit:read opentofu:acme/net"),
+				key:                 tc.deny, at: tc.at, asked: atomic.Int64{},
+			}
+
+			rec := serve(t, newHandler(t, authz, newFakeStore()), request{
+				method: http.MethodGet,
+				path:   "/api/dustpan/v1/namespaces/acme/units/" + testUnitID + "/context" + tc.query,
+				token:  testToken,
+				body:   "",
+			})
+			if rec.Code != tc.status {
+				t.Fatalf("document = %d %s, want %d", rec.Code, rec.Body.String(), tc.status)
+			}
+
+			if authz.asked.Load() < tc.at {
+				t.Errorf("%s was asked %d times, want %d", tc.deny, authz.asked.Load(), tc.at)
+			}
+
+			if !slices.Equal(authz.refused, tc.refused) {
+				t.Errorf("refusals = %q, want %q", authz.refused, tc.refused)
+			}
+		})
+	}
+}
+
+// TestARefusedDocumentIsARefusal proves that a caller who may not read the object
+// of the document gets no document, and that this leaves a refusal.
+func TestARefusedDocumentIsARefusal(t *testing.T) {
+	t.Parallel()
+
+	authz := newAuthorizer("namespace:read acme")
+
+	rec := serve(t, newHandler(t, authz, newFakeStore()), request{
+		method: http.MethodGet, path: "/api/dustpan/v1/namespaces/acme/units/" + testUnitID + "/context",
+		token: testToken, body: "",
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("document = %d %s, want 404", rec.Code, rec.Body.String())
+	}
+
+	if !slices.Contains(authz.refused, "unit:read opentofu:acme/net") {
+		t.Errorf("refusals = %q, want the read of the unit", authz.refused)
 	}
 }

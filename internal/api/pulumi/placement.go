@@ -237,5 +237,15 @@ func (h *Handler) writeStateError(
 		})
 	}
 
+	// The gates let the write pass, and then another update saved a state. The
+	// decision record says that the write may go on, so this entry says that it
+	// did not.
+	if errors.Is(err, stack.ErrStateChanged) {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj,
+			Reason: "the state changed after the gates read it", ReasonWithin: nil, Window: 0,
+		})
+	}
+
 	h.writeError(r.Context(), w, err)
 }

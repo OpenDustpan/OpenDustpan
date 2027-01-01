@@ -17,40 +17,43 @@ import (
 )
 
 // stateCheck says what a route writes: the action that the route needs and the
-// operation kind of the write. The Pulumi routes give no state change: the
-// server does not read the state of a Pulumi stack for the gates, so the
-// facts of the group state are not available for these writes.
+// operation kind of the write. state is what the write changes in the state of
+// the stack, for an import and a restore. It is nil for each other write,
+// because such a write holds no new state. stateErr is the error of the read of
+// that change, and it refuses the write.
 type stateCheck struct {
-	action identity.Action
-	op     gate.OperationKind
+	action   identity.Action
+	op       gate.OperationKind
+	state    *gate.StateChange
+	stateErr error
 }
 
 // checkImport is a `pulumi stack import` and each `pulumi state` command that
 // sends a new deployment: it replaces the state of the stack.
 func checkImport() stateCheck {
-	return stateCheck{action: identity.ActionUnitWrite, op: gate.OperationStateImport}
+	return stateCheck{action: identity.ActionUnitWrite, op: gate.OperationStateImport, state: nil, stateErr: nil}
 }
 
 // checkRestore copies the checkpoint of an earlier stack version into a new
 // update.
 func checkRestore() stateCheck {
-	return stateCheck{action: identity.ActionUnitWrite, op: gate.OperationRollback}
+	return stateCheck{action: identity.ActionUnitWrite, op: gate.OperationRollback, state: nil, stateErr: nil}
 }
 
 // checkRename gives the stack and its state a new name.
 func checkRename() stateCheck {
-	return stateCheck{action: identity.ActionUnitManage, op: gate.OperationRename}
+	return stateCheck{action: identity.ActionUnitManage, op: gate.OperationRename, state: nil, stateErr: nil}
 }
 
 // checkDelete is a `pulumi stack rm`: it removes the stack.
 func checkDelete() stateCheck {
-	return stateCheck{action: identity.ActionUnitManage, op: gate.OperationDelete}
+	return stateCheck{action: identity.ActionUnitManage, op: gate.OperationDelete, state: nil, stateErr: nil}
 }
 
 // checkCancel is a `pulumi cancel`: it ends the update of a holder with no
 // lease, so it frees the stack.
 func checkCancel() stateCheck {
-	return stateCheck{action: identity.ActionUnitWrite, op: gate.OperationUnlock}
+	return stateCheck{action: identity.ActionUnitWrite, op: gate.OperationUnlock, state: nil, stateErr: nil}
 }
 
 // checkUpdate is the create of a `pulumi up`, `pulumi refresh` or `pulumi
@@ -63,7 +66,7 @@ func checkUpdate(kind stack.UpdateKind) (stateCheck, bool) {
 		stack.KindDestroy: gate.OperationDestroy,
 	}[kind]
 
-	return stateCheck{action: identity.ActionUnitWrite, op: op}, known
+	return stateCheck{action: identity.ActionUnitWrite, op: op, state: nil, stateErr: nil}, known
 }
 
 // unknownKindText is the message of the refusal of a create or a start whose kind
@@ -433,11 +436,12 @@ func (h *Handler) admitStateWrite(
 }
 
 // stateWriteOf returns the question for the gates. The facts of the group state
-// stay not available: the server gives no fact that it did not read.
+// are available only when the route read the change of the state. The server
+// gives no fact that it did not read.
 func stateWriteOf(r *http.Request, p identity.Principal, obj identity.Object, check stateCheck) stategate.Write {
 	return stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
-		State: nil, StateErr: nil,
+		State: check.state, StateErr: check.stateErr,
 		BreakGlass: stategate.PassOf(r.Header.Values(stategate.BreakGlassHeader)),
 	}
 }

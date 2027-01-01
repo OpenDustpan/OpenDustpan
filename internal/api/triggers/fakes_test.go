@@ -351,6 +351,7 @@ func (s *savers) SaverID(_ context.Context, subject string) (string, error) {
 
 func (s *savers) CheckSave(context.Context, trigger.Trigger) error  { return s.err }
 func (s *savers) CheckStart(context.Context, trigger.Trigger) error { return s.err }
+func (s *savers) StillHolds(context.Context, trigger.Trigger) error { return s.err }
 
 // dispatcher records the manual fires.
 type dispatcher struct {
@@ -419,11 +420,20 @@ func (tokenAuthenticator) AuthenticateToken(_ context.Context, token string) (id
 type recordingAuthorizer struct {
 	holds  map[string]bool
 	checks []string
-	mu     sync.Mutex
+	// refused holds each "no" of Authorize, and no "no" of Probe.
+	refused []string
+	mu      sync.Mutex
+}
+
+// Probe gives the answer of Authorize and keeps no refusal.
+func (a *recordingAuthorizer) Probe(
+	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	return a.ask(action, obj)
 }
 
 func newAuthorizer(holds ...string) *recordingAuthorizer {
-	a := &recordingAuthorizer{holds: map[string]bool{}, checks: nil, mu: sync.Mutex{}}
+	a := &recordingAuthorizer{holds: map[string]bool{}, checks: nil, refused: nil, mu: sync.Mutex{}}
 	for _, h := range holds {
 		a.holds[h] = true
 	}
@@ -434,6 +444,23 @@ func newAuthorizer(holds ...string) *recordingAuthorizer {
 func (a *recordingAuthorizer) Authorize(
 	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
 ) error {
+	err := a.ask(action, obj)
+	if err != nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+
+		a.refused = append(a.refused, string(action)+" "+obj.String())
+	}
+
+	return err
+}
+
+func (*recordingAuthorizer) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Scope{}, errNoList
+}
+
+// ask answers one check.
+func (a *recordingAuthorizer) ask(action identity.Action, obj identity.Object) error {
 	key := string(action) + " " + obj.String()
 
 	a.mu.Lock()
@@ -446,10 +473,6 @@ func (a *recordingAuthorizer) Authorize(
 	}
 
 	return nil
-}
-
-func (*recordingAuthorizer) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
-	return identity.Scope{}, errNoList
 }
 
 func (a *recordingAuthorizer) seen() []string {
