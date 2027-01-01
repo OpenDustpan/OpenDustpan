@@ -117,6 +117,7 @@ func refusedWrite(t *testing.T, tc writeCase) refusedAnswer {
 	placement := &placementSwitch{unplaced: atomic.Bool{}}
 
 	f := newUpdateFixtureWithAuthenticator(t, allowAll(), tokenAuthenticator{}, fixtureOptions{
+		gate:   nil,
 		manual: nil, jobs: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: nil, placer: nil,
 		placement: placement,
 	})
@@ -289,6 +290,7 @@ func TestReadsOfAStackInNoCollectionStayAllowed(t *testing.T) {
 
 	placement := &placementSwitch{unplaced: atomic.Bool{}}
 	f := newUpdateFixtureWithAuthenticator(t, allowAll(), tokenAuthenticator{}, fixtureOptions{
+		gate:   nil,
 		manual: nil, jobs: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: nil, placer: nil,
 		placement: placement,
 	})
@@ -316,6 +318,7 @@ func TestWriteRefusalWritesNoEntryForAGuest(t *testing.T) {
 
 	placement := &placementSwitch{unplaced: atomic.Bool{}}
 	f := newUpdateFixtureWithAuthenticator(t, allowAll(), tokenAuthenticator{}, fixtureOptions{
+		gate:   nil,
 		manual: nil, jobs: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: nil, placer: nil,
 		placement: placement,
 	})

@@ -946,6 +946,34 @@ func TestAdmitRefusesAStateAboveALimitWithTheLimitCode(t *testing.T) {
 	}
 }
 
+// reasonError is an error of an adapter that gives a reason for a person.
+type reasonError struct{ error }
+
+func (reasonError) Reason() string { return "the new state:\nit is\r not valid" }
+
+// TestStateUnreadableReason proves that the refusal and the audit entry give the
+// reason of the adapter on one line, and never the text of the error.
+func TestStateUnreadableReason(t *testing.T) {
+	t.Parallel()
+
+	guard := &fakeGuard{mu: sync.Mutex{}, decision: decision(gate.ResultAllow, ""), err: nil, got: nil}
+	rec := &recorder{mu: sync.Mutex{}, reasons: nil}
+	w := write(t, gate.OperationStateImport, principal(identity.CredentialAccessToken, ""))
+	w.StateErr = fmt.Errorf("x: %w", reasonError{errStateDown})
+
+	out := newAdmitter(t, guard).Admit(t.Context(), w, rec.record)
+	if out.Allowed || len(rec.reasons) != 1 {
+		t.Fatalf("outcome = %+v with entries %q, want a refusal with one entry", out, rec.reasons)
+	}
+
+	for _, text := range []string{out.Detail, rec.reasons[0]} {
+		if !strings.Contains(text, "the new state: it is") || strings.ContainsAny(text, "\r\n") ||
+			strings.Contains(text, errStateDown.Error()) {
+			t.Errorf("text = %q, want the reason on one line and not the error", text)
+		}
+	}
+}
+
 // TestStateUnreadableLimit proves the refusal of a state read error by its
 // cause. A limit cause refuses with gate.limit and does not wrap
 // gate.ErrUnavailable, because a limit is a refusal and not an outage. Any other

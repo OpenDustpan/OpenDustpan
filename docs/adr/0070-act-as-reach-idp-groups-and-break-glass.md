@@ -32,6 +32,8 @@ Changed by:
 - ADR 403 extends decision 24: the guard does not count an IP allowlist as a
   block, so it does not check network reach.
 - ADR 461 changes decisions 7 and 24: what was shut off in the live data stays off. The loss of an old passkey does not stop a restore.
+- ADR 468 extends decision 2: a site administrator does not hold the two
+  break-glass actions of a gate in error, so the check can refuse it.
 .
 ## Context
 

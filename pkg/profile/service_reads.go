@@ -245,7 +245,7 @@ func (s *Service) requireNewReads(ctx context.Context, a *Actor, job readsJob, t
 
 		// The object of profile:open is the profile that the document
 		// reads, so a grant on that profile or on its namespace allows it.
-		err := s.requireProfile(ctx, a, job.ns, target.p.ID, identity.ActionProfileOpen)
+		err := s.requireOpen(ctx, a, job.ns, target.p.ID)
 		if err == nil {
 			continue
 		}

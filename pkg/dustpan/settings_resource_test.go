@@ -14,9 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/stackchange"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/setting"
+	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // drainPeriodSetting is the key of the drain period in the settings
@@ -47,7 +50,7 @@ type settingsItem struct {
 
 // startSettingsServer starts a server with the settings resource over a new
 // store, with the drain period period, and stops it when the test ends.
-func startSettingsServer(t *testing.T, period time.Duration) *httptest.Server {
+func startSettingsServer(t *testing.T, period time.Duration, more ...dustpan.Option) *httptest.Server {
 	t.Helper()
 
 	p := newPorts(t)
@@ -58,7 +61,7 @@ func startSettingsServer(t *testing.T, period time.Duration) *httptest.Server {
 		dustpan.WithDrainPeriod(period),
 	)
 
-	srv, err := dustpan.NewServer(opts...)
+	srv, err := dustpan.NewServer(append(opts, more...)...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
@@ -259,6 +262,39 @@ func TestItemKeyOrphanGraceSetting(t *testing.T) {
 	}
 }
 
+// TestStateFactsBoundsHoldForBothTools proves that one setting can name the
+// bound of both tools: the two reads use the same depth and the same count.
+func TestStateFactsBoundsHoldForBothTools(t *testing.T) {
+	t.Parallel()
+
+	if stack.MaxStateDepth != workspace.MaxStateDepth {
+		t.Errorf(
+			"depth of a Pulumi state = %d, of an OpenTofu state = %d",
+			stack.MaxStateDepth,
+			workspace.MaxStateDepth,
+		)
+	}
+
+	if stackchange.MaxResources != workspace.MaxRollbackInstances {
+		t.Errorf("resources of a Pulumi state = %d, instances of an OpenTofu state = %d",
+			stackchange.MaxResources, workspace.MaxRollbackInstances)
+	}
+}
+
+// TestStateFactsBoundOfACheckpointIsTheOneInUse proves that the setting shows
+// the bound of a checkpoint that the server got, and not only the default.
+func TestStateFactsBoundOfACheckpointIsTheOneInUse(t *testing.T) {
+	t.Parallel()
+
+	ts := startSettingsServer(t, dustpan.DefaultDrainPeriod, dustpan.WithMaxCheckpointBytes(1<<20))
+	doc, _ := readSettings(t, ts.URL)
+
+	item := itemOf(t, doc, "gates.stateFacts.maxCheckpointBytes")
+	if n, ok := item.Value.(float64); !ok || n != 1<<20 {
+		t.Errorf("gates.stateFacts.maxCheckpointBytes = %v, want %d", item.Value, 1<<20)
+	}
+}
+
 // TestStateFactsBoundSettings proves that the settings resource shows each
 // bound of the read of a written state for the state facts, with the value
 // that the server runs with, and refuses a change of one.
@@ -269,10 +305,13 @@ func TestStateFactsBoundSettings(t *testing.T) {
 	doc, etag := readSettings(t, ts.URL)
 
 	want := map[string]string{
-		"gates.stateFacts.maxBytes":     "33554432",
-		"gates.stateFacts.maxDepth":     "100",
-		"gates.stateFacts.maxInstances": "100000",
-		"gates.stateFacts.readTimeout":  "30s",
+		"gates.stateFacts.maxBytes":           "33554432",
+		"gates.stateFacts.maxCheckpointBytes": "33554432",
+		"gates.stateFacts.maxDepth":           "100",
+		"gates.stateFacts.maxInstances":       "100000",
+		"gates.stateFacts.maxRemoved":         "10000",
+		"gates.stateFacts.maxRemovedBytes":    "131072",
+		"gates.stateFacts.readTimeout":        "30s",
 	}
 
 	for key, value := range want {

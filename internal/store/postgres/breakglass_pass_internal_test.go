@@ -60,6 +60,16 @@ func TestUseOfAChangedPassRowFails(t *testing.T) {
 		PrincipalKind: audit.PrincipalKindPerson, JobID: "", Reason: "", Origin: nil,
 	}
 
+	var refused gate.Record
+
+	refused.ID, refused.Namespace, refused.At, refused.LastAt = p.Record(), ns, at, at
+	refused.Point, refused.Change.Kind = gate.PointStateWrite, gate.ChangeStateWrite
+	refused.Subject, refused.Count, refused.Result = "alice", 1, gate.ResultError
+
+	if err = s.Records().Put(t.Context(), refused, fence); err != nil {
+		t.Fatalf("Records().Put = %v", err)
+	}
+
 	if err = s.IssueBreakGlassPass(t.Context(), p, fence, entry); err != nil {
 		t.Fatalf("IssueBreakGlassPass = %v", err)
 	}

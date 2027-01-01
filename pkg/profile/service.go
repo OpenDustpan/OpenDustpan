@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -353,10 +354,20 @@ func (s *Service) Get(ctx context.Context, a *Actor, t Target) (Profile, error) 
 	return s.findAuthorized(ctx, a, t, identity.ActionProfileRead)
 }
 
-// List reads one page of profiles of the namespace in q.
+// List reads one page of profiles of the namespace in q. It leaves out each profile whose
+// read an access limit refuses the caller.
 func (s *Service) List(ctx context.Context, a *Actor, q Filter) (Page, error) {
 	if err := s.require(ctx, a, q.Namespace, identity.ActionProfileRead); err != nil {
 		return Page{}, err
+	}
+
+	if gate.LimitsExist(ctx, s.authz) {
+		page, err := s.unlimitedPage(ctx, a, q)
+		if err != nil {
+			return Page{}, fmt.Errorf("list profiles: %w", err)
+		}
+
+		return page, nil
 	}
 
 	page, err := s.store.List(ctx, q)
@@ -721,7 +732,7 @@ func (s *Service) checkSealed(ctx context.Context, sc secret.Scope, doc *Documen
 // and then a fresh authentication. A refusal of profile:open writes the denied
 // entry, and a refusal of the fresh authentication writes the failure entry.
 func (s *Service) authorizeReveal(ctx context.Context, a *Actor, p Profile, o ReadOptions) error {
-	if err := s.requireProfile(ctx, a, p.Namespace, p.ID, identity.ActionProfileOpen); err != nil {
+	if err := s.requireOpen(ctx, a, p.Namespace, p.ID); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
 			s.recordRefused(ctx, a, p, audit.OutcomeDenied)
 		}

@@ -71,6 +71,7 @@ func TestSnapshotMemo(t *testing.T) {
 		units:      nil,
 		subjects:   nil,
 		fences:     nil,
+		namespaces: nil,
 		kindReader: nil,
 		isDev:      nil,
 		breakGlass: nil,

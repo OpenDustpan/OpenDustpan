@@ -214,7 +214,11 @@ type CheckpointStore interface {
 	// key returns ErrCheckpointNoKey. A checkpoint whose AttemptStartedAt
 	// fails blob.CheckAttempt against the clock of the database, in the same
 	// transaction, returns blob.ErrAttemptExpired and writes nothing, also for
-	// a replay. When the answer is known or an error that no row followed, no
+	// a replay. A cp.Expect that is not nil names the state that the write
+	// replaces: when the checkpoint of the highest other version of the stack
+	// has another digest, or when only one of the two is empty, the same
+	// transaction returns ErrStateChanged and writes nothing. When the answer
+	// is known or an error that no row followed, no
 	// row names the blob of cp, and the caller may delete that blob, which
 	// holds the key of its own attempt.
 	PutCheckpoint(ctx context.Context, cp Checkpoint, fence namespace.Fence) (known bool, err error)
@@ -910,6 +914,9 @@ type checkpointSave struct {
 	origin identity.StateOrigin
 	// blobs is the scoped blob access of the namespace of this save.
 	blobs *scopedBlobs
+	// current names the state that the save must replace, or is nil when the
+	// save expects none.
+	current *StateDigest
 }
 
 // SaveCheckpoint stores the stack's state as of now in the update. Previews
@@ -928,59 +935,14 @@ type checkpointSave struct {
 func (s *Updates) SaveCheckpoint(
 	ctx context.Context, ref Ref, id UpdateID, tok token.Token, in CheckpointInput,
 ) error {
-	in, err := s.validate(in)
-	if err != nil {
-		return err
-	}
+	return s.saveExpected(ctx, ref, id, tok, expectedSave{in: in, current: nil})
+}
 
-	u, ns, err := s.authorizedIn(ctx, ref, id, tok)
-	if err != nil {
-		return err
-	}
-
-	if !u.Mutates() {
-		return fmt.Errorf("%w: a preview does not save state", ErrWrongUpdateState)
-	}
-
-	st, err := s.stacks.GetStack(ctx, ref)
-	if err != nil {
-		return fmt.Errorf("save checkpoint of update %s: %w", id, err)
-	}
-
-	bl, err := s.blobs.scope(ns.ID, st.ID)
-	if err != nil {
-		return fmt.Errorf("save checkpoint of update %s: %w", id, err)
-	}
-
-	digest := sha256.Sum256(in.Deployment)
-
-	prev, err := s.previousCheckpoint(ctx, ref, id)
-	if err != nil {
-		return fmt.Errorf("save checkpoint of update %s: %w", id, err)
-	}
-
-	known, err := checkpointKnown(prev, in.Sequence, digest)
-	if err != nil {
-		return err
-	}
-
-	if known {
-		// A retried save of the same content: nothing to write. The sweep
-		// still runs, so a retry also collects orphans of the update.
-		s.sweepUpdateBlobs(ctx, bl, ref, st.ID, id)
-
-		return nil
-	}
-
-	key, err := checkpointBlobKey(bl, st.ID, id, in.Sequence)
-	if err != nil {
-		return fmt.Errorf("save checkpoint of update %s: %w", id, err)
-	}
-
-	return s.storeNewCheckpoint(ctx, checkpointSave{
-		ref: ref, id: id, stackID: st.ID, fence: ns.Fence(), lease: u.Lease.Digest,
-		in: in, digest: digest, key: key, origin: u.Origin(), blobs: bl,
-	})
+// expectedSave is a checkpoint and the state that it replaces. A nil current
+// means that the save expects no state.
+type expectedSave struct {
+	in      CheckpointInput
+	current *StateDigest
 }
 
 // DeleteStackBlobs removes every checkpoint blob of the purged stack stackID
@@ -1178,49 +1140,7 @@ func (s *Updates) AppendJournal(ctx context.Context, ref Ref, id UpdateID, tok t
 // starts, only this call holds its lease, so it is always ended, even when ctx
 // is canceled: otherwise the stack would stay locked until `pulumi cancel`.
 func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in CheckpointInput) (Update, error) {
-	in, err := s.validate(in)
-	if err != nil {
-		return Update{}, err
-	}
-
-	u, err := s.Create(
-		ctx,
-		ref,
-		Plan{
-			Kind: KindImport, DryRun: false, CreatedBy: subject, RestoredFrom: 0, GitHead: "", GateBasis: "",
-			createdByPrincipalID: "",
-		},
-	)
-	if err != nil {
-		return Update{}, err
-	}
-
-	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
-	defer cancel()
-
-	started, err := s.Start(ctx, ref, u.ID)
-	if err != nil {
-		// Do not leave a not-started update behind for every conflicting attempt.
-		_, cancelErr := s.Cancel(closing, ref, u.ID)
-
-		return Update{}, errors.Join(err, cancelErr)
-	}
-
-	err = s.SaveCheckpoint(ctx, ref, u.ID, started.Token, in)
-	if err == nil {
-		var done Update
-
-		done, err = s.Complete(closing, ref, u.ID, started.Token, StatusSucceeded)
-		if !errors.Is(err, ErrJobWrite) && !errors.Is(err, ErrJobClaimEnded) {
-			return done, err
-		}
-	}
-
-	// The job can also end after the save. Keep that checkpoint, but
-	// release the stack and return the original refusal to the caller.
-	done, endErr := s.failImport(closing, ref, u.ID, started.Token)
-
-	return done, errors.Join(err, endErr)
+	return s.importState(ctx, ref, subject, in, nil)
 }
 
 // Restore copies the checkpoint of version into a new update of kind
@@ -1240,54 +1160,7 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 // audit.ErrInvalidEntry before any update exists. A restore that ends failed
 // writes no entry.
 func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject string, e audit.Entry) (Update, error) {
-	// Defense in depth: the adapter refuses a job too. This check stays so that a
-	// new caller cannot let a job make an older state current.
-	if JobFrom(ctx) != "" {
-		return Update{}, fmt.Errorf("restore %s: %w", ref, ErrJobNotOwn)
-	}
-
-	in, stackID, err := s.restoreInput(ctx, ref, version)
-	if err != nil {
-		return Update{}, err
-	}
-
-	if entryErr := checkRestoreTemplate(e, ref.Namespace, stackID, s.clock()); entryErr != nil {
-		return Update{}, fmt.Errorf("restore %s: %w", ref, entryErr)
-	}
-
-	u, err := s.Create(
-		ctx,
-		ref,
-		Plan{
-			Kind: KindRestore, DryRun: false, CreatedBy: subject, RestoredFrom: version, GitHead: "", GateBasis: "",
-			createdByPrincipalID: "",
-		},
-	)
-	if err != nil {
-		return Update{}, err
-	}
-
-	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
-	defer cancel()
-
-	started, err := s.Start(ctx, ref, u.ID)
-	if err != nil {
-		// Do not leave a not-started update behind for every conflicting attempt.
-		_, cancelErr := s.Cancel(closing, ref, u.ID)
-
-		return Update{}, errors.Join(err, cancelErr)
-	}
-
-	saveErr := s.SaveCheckpoint(ctx, ref, u.ID, started.Token, in)
-	if saveErr != nil {
-		done, err := s.Complete(closing, ref, u.ID, started.Token, StatusFailed)
-
-		return done, errors.Join(saveErr, err)
-	}
-
-	return s.completeAudited(closing, ref, u.ID, started.Token, func(done Update) audit.Entry {
-		return restoreEntry(e, stackID, done)
-	})
+	return s.restoreState(ctx, ref, version, subject, restoreWrite{entry: e, source: nil, current: nil})
 }
 
 // Export returns the stack's latest checkpoint, or ErrNoState. While a
@@ -1544,6 +1417,179 @@ func (s *Updates) Events(ctx context.Context, ref Ref, id UpdateID, after int64,
 	return events, nil
 }
 
+// saveExpected is SaveCheckpoint, for the current state that save expects.
+func (s *Updates) saveExpected(
+	ctx context.Context, ref Ref, id UpdateID, tok token.Token, save expectedSave,
+) error {
+	in, err := s.validate(save.in)
+	if err != nil {
+		return err
+	}
+
+	u, ns, err := s.authorizedIn(ctx, ref, id, tok)
+	if err != nil {
+		return err
+	}
+
+	if !u.Mutates() {
+		return fmt.Errorf("%w: a preview does not save state", ErrWrongUpdateState)
+	}
+
+	st, err := s.stacks.GetStack(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("save checkpoint of update %s: %w", id, err)
+	}
+
+	bl, err := s.blobs.scope(ns.ID, st.ID)
+	if err != nil {
+		return fmt.Errorf("save checkpoint of update %s: %w", id, err)
+	}
+
+	digest := sha256.Sum256(in.Deployment)
+
+	prev, err := s.previousCheckpoint(ctx, ref, id)
+	if err != nil {
+		return fmt.Errorf("save checkpoint of update %s: %w", id, err)
+	}
+
+	known, err := checkpointKnown(prev, in.Sequence, digest)
+	if err != nil {
+		return err
+	}
+
+	if known {
+		// A retried save of the same content: nothing to write. The sweep
+		// still runs, so a retry also collects orphans of the update.
+		s.sweepUpdateBlobs(ctx, bl, ref, st.ID, id)
+
+		return nil
+	}
+
+	key, err := checkpointBlobKey(bl, st.ID, id, in.Sequence)
+	if err != nil {
+		return fmt.Errorf("save checkpoint of update %s: %w", id, err)
+	}
+
+	return s.storeNewCheckpoint(ctx, checkpointSave{
+		ref: ref, id: id, stackID: st.ID, fence: ns.Fence(), lease: u.Lease.Digest,
+		in: in, digest: digest, key: key, origin: u.Origin(), blobs: bl, current: save.current,
+	})
+}
+
+// importState is Import. A current that is not nil names the state that must
+// still be current when the import saves its state.
+func (s *Updates) importState(
+	ctx context.Context, ref Ref, subject string, in CheckpointInput, current *StateDigest,
+) (Update, error) {
+	in, err := s.validate(in)
+	if err != nil {
+		return Update{}, err
+	}
+
+	u, err := s.Create(
+		ctx,
+		ref,
+		Plan{
+			Kind:                 KindImport,
+			DryRun:               false,
+			CreatedBy:            subject,
+			RestoredFrom:         0,
+			GitHead:              "",
+			GateBasis:            "",
+			createdByPrincipalID: "",
+		},
+	)
+	if err != nil {
+		return Update{}, err
+	}
+
+	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	defer cancel()
+
+	started, err := s.Start(ctx, ref, u.ID)
+	if err != nil {
+		// Do not leave a not-started update behind for every conflicting attempt.
+		_, cancelErr := s.Cancel(closing, ref, u.ID)
+
+		return Update{}, errors.Join(err, cancelErr)
+	}
+
+	err = s.saveExpected(ctx, ref, u.ID, started.Token, expectedSave{in: in, current: current})
+	if err == nil {
+		var done Update
+
+		done, err = s.Complete(closing, ref, u.ID, started.Token, StatusSucceeded)
+		if !errors.Is(err, ErrJobWrite) && !errors.Is(err, ErrJobClaimEnded) {
+			return done, err
+		}
+	}
+
+	// The job can also end after the save. Keep that checkpoint, but
+	// release the stack and return the original refusal to the caller.
+	done, endErr := s.failImport(closing, ref, u.ID, started.Token)
+
+	return done, errors.Join(err, endErr)
+}
+
+// restoreState is Restore, for the states that want expects.
+func (s *Updates) restoreState(
+	ctx context.Context, ref Ref, version int64, subject string, want restoreWrite,
+) (Update, error) {
+	// Defense in depth: the adapter refuses a job too. This check stays so that a
+	// new caller cannot let a job make an older state current.
+	if JobFrom(ctx) != "" {
+		return Update{}, fmt.Errorf("restore %s: %w", ref, ErrJobNotOwn)
+	}
+
+	in, stackID, err := s.restoreInput(ctx, ref, version, want.source)
+	if err != nil {
+		return Update{}, err
+	}
+
+	if entryErr := checkRestoreTemplate(want.entry, ref.Namespace, stackID, s.clock()); entryErr != nil {
+		return Update{}, fmt.Errorf("restore %s: %w", ref, entryErr)
+	}
+
+	u, err := s.Create(
+		ctx,
+		ref,
+		Plan{
+			Kind:                 KindRestore,
+			DryRun:               false,
+			CreatedBy:            subject,
+			RestoredFrom:         version,
+			GitHead:              "",
+			GateBasis:            "",
+			createdByPrincipalID: "",
+		},
+	)
+	if err != nil {
+		return Update{}, err
+	}
+
+	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	defer cancel()
+
+	started, err := s.Start(ctx, ref, u.ID)
+	if err != nil {
+		// Do not leave a not-started update behind for every conflicting attempt.
+		_, cancelErr := s.Cancel(closing, ref, u.ID)
+
+		return Update{}, errors.Join(err, cancelErr)
+	}
+
+	saveErr := s.saveExpected(ctx, ref, u.ID, started.Token, expectedSave{in: in, current: want.current})
+	if saveErr != nil {
+		done, err := s.Complete(closing, ref, u.ID, started.Token, StatusFailed)
+
+		return done, errors.Join(saveErr, err)
+	}
+
+	return s.completeAudited(closing, ref, u.ID, started.Token, func(done Update) audit.Entry {
+		return restoreEntry(want.entry, stackID, done)
+	})
+}
+
 // updateItem returns the reference of the item key of the update id of the
 // stack ref.
 func (s *Updates) updateItem(ctx context.Context, ref Ref, id UpdateID) (secret.ItemRef, error) {
@@ -1681,9 +1727,10 @@ func (s *Updates) commitCheckpointRow(
 		Digest:        save.digest,
 		Invalid:       save.in.Invalid,
 		BlobKey:       save.key,
-		BlobSize:      size,
-		BlobMD5:       sum,
-		Origin:        save.origin,
+		BlobSize:      size, Size: 0,
+		BlobMD5: sum,
+		Origin:  save.origin,
+		Expect:  save.current,
 
 		AttemptStartedAt: started,
 	}
@@ -2064,6 +2111,13 @@ func (s *Updates) sweepStackBlobs(ctx context.Context, bl *scopedBlobs, ref Ref,
 // blob with other content fails instead of serving foreign state. The read
 // holds one decompressed copy.
 func (s *Updates) resolveCheckpoint(ctx context.Context, bl *scopedBlobs, cp Checkpoint) (Checkpoint, error) {
+	return s.resolveBy(ctx, bl, cp, s.gunzipCheckpoint)
+}
+
+// resolveBy is resolveCheckpoint with the function that decompresses the blob.
+func (s *Updates) resolveBy(
+	ctx context.Context, bl *scopedBlobs, cp Checkpoint, gunzip func(io.ReadCloser) ([]byte, error),
+) (Checkpoint, error) {
 	// The key comes from a row. It must name a save of the update of the row
 	// in the stack of bl, so the read is narrowed to that directory.
 	prefix := bl.updatePrefix(bl.stack, cp.Update)
@@ -2084,7 +2138,7 @@ func (s *Updates) resolveCheckpoint(ctx context.Context, bl *scopedBlobs, cp Che
 		return Checkpoint{}, ErrCheckpointUnavailable
 	}
 
-	deployment, err := s.gunzipCheckpoint(raw)
+	deployment, err := gunzip(raw)
 	if err != nil {
 		return Checkpoint{}, ErrCheckpointMismatch
 	}
@@ -2157,10 +2211,19 @@ func (s *Updates) validate(in CheckpointInput) (CheckpointInput, error) {
 // has no checkpoint, before any update exists. A sequenced save keeps the
 // versioned bytes the CLI sent, so the copy holds the inner deployment they
 // wrap, as a new unsequenced save.
-func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (CheckpointInput, ID, error) {
+//
+// A source that is not nil names the checkpoint that the version must hold. A
+// version with another one fails with ErrStateChanged.
+func (s *Updates) restoreInput(
+	ctx context.Context, ref Ref, version int64, source *StateDigest,
+) (CheckpointInput, ID, error) {
 	src, err := s.checkpoints.CheckpointByVersion(ctx, ref, version)
 	if err != nil {
 		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
+	}
+
+	if source != nil && StateDigestOf(src.Digest) != *source {
+		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, ErrStateChanged)
 	}
 
 	bl, err := s.blobs.scope(src.NamespaceID, src.StackID)
@@ -2168,7 +2231,7 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}
 
-	resolved, err := s.resolveCheckpoint(ctx, bl, src)
+	resolved, err := s.resolveSource(ctx, bl, src, source)
 	if err != nil {
 		return CheckpointInput{}, "", fmt.Errorf("restore %s version %d: %w", ref, version, err)
 	}

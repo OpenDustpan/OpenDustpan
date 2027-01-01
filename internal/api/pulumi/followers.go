@@ -72,7 +72,7 @@ func (h *Handler) followerNames(
 		return nil
 	}
 	obj = obj.WithUnitID(source.ID)
-	if h.authz.Authorize(ctx, p, identity.ActionUnitRead, obj) != nil {
+	if identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, obj) != nil {
 		return nil
 	}
 	src := h.dependents(p)
@@ -90,7 +90,7 @@ func (h *Handler) confirmSource(
 	ref stack.Ref,
 	names []string,
 ) []string {
-	if len(names) == 0 || h.authz.Authorize(ctx, p, identity.ActionUnitRead, obj) != nil {
+	if len(names) == 0 || identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, obj) != nil {
 		return nil
 	}
 	// Defense in depth: a name can refer to a replacement after rollback. This
@@ -213,7 +213,7 @@ func (h *Handler) namesOf(
 // the authorizer for the one object whose name goes into the answer.
 func (h *Handler) canReadFollower(ctx context.Context, p identity.Principal, u graph.Unit, name string) bool {
 	obj, err := identity.UnitObject(u.Tool, u.Namespace, name)
-	return err == nil && h.authz.Authorize(ctx, p, identity.ActionUnitRead, obj.WithUnitID(u.ID)) == nil
+	return err == nil && identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, obj.WithUnitID(u.ID)) == nil
 }
 
 // declaredFollower reports whether e is a valid follows declaration.

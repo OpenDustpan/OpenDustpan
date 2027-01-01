@@ -53,8 +53,46 @@ func (s *Store) IssueBreakGlassPass(
 	}
 
 	return s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) (any, error) {
-		return pass, tx.InsertPass(ctx, ns, row)
+		if err := checkPassRecord(ctx, tx, ns, pass); err != nil {
+			return nil, err
+		}
+
+		inserted, err := tx.InsertPass(ctx, ns, row)
+		if err != nil {
+			return nil, err
+		}
+
+		if !inserted {
+			return nil, fmt.Errorf("%w: record %s", gate.ErrPassIssued, row.Record)
+		}
+
+		return pass, nil
 	})
+}
+
+// checkPassRecord returns nil when ns holds the decision record of pass and the
+// record is not too old for a pass.
+//
+// Defense in depth: the service reads the record and checks its age too. This
+// check stays so that a caller that skips the check of the service gets no pass.
+// It compares with the time of issue of the pass. A caller that sets this time
+// back gets a pass that expires earlier by the same time.
+func checkPassRecord(ctx context.Context, tx Tx, ns namespace.Name, pass gate.BreakGlassPass) error {
+	body, ok, err := tx.Record(ctx, ns, string(pass.Record()))
+	if err != nil {
+		return err
+	}
+
+	if !ok {
+		return fmt.Errorf("%w: record %s", gate.ErrNotFound, pass.Record())
+	}
+
+	rec, err := decodeRecord(body)
+	if err != nil {
+		return fmt.Errorf("%w: %w", gate.ErrUnavailable, err)
+	}
+
+	return gate.CheckBreakGlassRecordAge(rec, pass.IssuedAt())
 }
 
 // UseBreakGlassPass implements gate.BreakGlassStore.

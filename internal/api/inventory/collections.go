@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -188,7 +189,7 @@ func resolveUnitQuery(_ http.ResponseWriter, r *http.Request) (identity.Object, 
 // listCollections serves GET /api/inventory/namespaces/{namespace}/collections.
 // An unknown namespace answers 404.
 func (h *Handler) listCollections(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 
@@ -207,6 +208,21 @@ func (h *Handler) listCollections(
 
 	out := make([]collectionEntry, 0, len(cs))
 	for _, c := range cs {
+		// The grant on the namespace covers each collection. An access limit can
+		// still refuse the read of one, and the list must not show it.
+		col := identity.CollectionObject(c.Ref.Namespace, c.Ref.Name.String()).WithCollectionID(c.ID)
+
+		err := gate.ProbeLimits(ctx, h.authz, p, identity.ActionCollectionRead, col)
+		if errors.Is(err, identity.ErrDenied) {
+			continue
+		}
+
+		if err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
+
 		out = append(out, collectionOf(c))
 	}
 

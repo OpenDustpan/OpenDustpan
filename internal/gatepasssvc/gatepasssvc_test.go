@@ -140,7 +140,7 @@ func newEnv(t *testing.T) *env {
 	e.subject.Kind, e.subject.Credential = gate.PrincipalPerson, gate.CredentialSession
 
 	e.rec.ID, e.rec.Point, e.rec.Namespace = recordID, gate.PointStateWrite, "acme"
-	e.rec.Subject, e.rec.SubjectID = "alice", holderID
+	e.rec.Subject, e.rec.SubjectID, e.rec.At = "alice", holderID, now().Add(-time.Hour)
 	e.rec.Change = gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""}
 	e.rec.Result, e.rec.OnlyGateErrors = gate.ResultError, true
 	e.rec.Units = []gate.UnitResult{{
@@ -353,6 +353,12 @@ func recordRefusals() []refusal {
 		{"a record of a change order", rec(func(r *gate.Record) {
 			r.Change.Kind = gate.ChangeChangeOrder
 		}), gate.ErrNotFound},
+		{"a record of more than 24 hours ago", rec(func(r *gate.Record) {
+			r.At = now().Add(-gate.BreakGlassRecordWindow - time.Second)
+		}), gate.ErrRecordTooOld},
+		{"a record of the future", rec(func(r *gate.Record) {
+			r.At = now().Add(gate.BreakGlassClockTolerance + time.Second)
+		}), gate.ErrRecordTooOld},
 		{"a denied write", rec(func(r *gate.Record) { r.Result = gate.ResultDeny }), gatepasssvc.ErrNotInError},
 		{"an allowed write", rec(func(r *gate.Record) { r.Result = gate.ResultAllow }), gatepasssvc.ErrNotInError},
 		{"a refusal with another reason than its gates in error", rec(func(r *gate.Record) {
@@ -380,6 +386,9 @@ func TestIssueRefuses(t *testing.T) {
 
 	cases := slices.Concat(requestRefusals(), callerRefusals(), recordRefusals(), []refusal{
 		{"a fence that is not available", func(e *env, _ *gatepasssvc.Request) { e.fenceErr = errDown }, errDown},
+		{"a store that has a pass of the record", func(e *env, _ *gatepasssvc.Request) {
+			e.issueErr = gate.ErrPassIssued
+		}, gate.ErrPassIssued},
 		{"a pass store that is down", func(e *env, _ *gatepasssvc.Request) { e.issueErr = errDown }, errDown},
 	})
 

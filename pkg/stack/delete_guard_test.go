@@ -323,6 +323,7 @@ func newDeleteFixture(
 // resolved bytes the guard counts, with the digest naming them.
 func deleteInlineCheckpoint(ref stack.Ref, id, deployment string) stack.Checkpoint {
 	return stack.Checkpoint{
+		Expect:      nil,
 		NamespaceID: "", StackID: "",
 		SavedAt:       time.Date(2026, time.October, 12, 12, 0, 0, 0, time.UTC),
 		Features:      nil,
@@ -335,8 +336,8 @@ func deleteInlineCheckpoint(ref stack.Ref, id, deployment string) stack.Checkpoi
 		Digest:        sha256.Sum256([]byte(deployment)),
 		Invalid:       false,
 		BlobKey:       "",
-		BlobSize:      0,
-		BlobMD5:       [16]byte{},
+		BlobSize:      0, Size: 0,
+		BlobMD5: [16]byte{},
 
 		AttemptStartedAt: time.Time{}, Origin: identity.StateOrigin{Job: "", Commit: ""},
 	}

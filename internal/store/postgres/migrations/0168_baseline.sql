@@ -3317,6 +3317,8 @@ CREATE INDEX forge_account_links_principal ON forge_account_links USING btree (p
 
 CREATE INDEX forge_link_requests_principal ON forge_link_requests USING btree (principal_id, expires_at_ms);
 
+CREATE UNIQUE INDEX gate_break_glass_passes_record ON gate_break_glass_passes USING btree (namespace_id, record_id);
+
 CREATE INDEX gate_objects_kind_id ON gate_objects USING btree (kind, id);
 
 CREATE INDEX gate_objects_namespace ON gate_objects USING btree (namespace_id, level);
@@ -3360,6 +3362,8 @@ CREATE INDEX imports_created ON imports USING btree (namespace_id, created_at_ms
 CREATE INDEX inventory_changes_unit ON inventory_changes USING btree (namespace_id, tool, unit_id, seq) INCLUDE (at_ms);
 
 CREATE INDEX inventory_deleted_namespace ON inventory_deleted USING btree (namespace, tool, name);
+
+CREATE INDEX inventory_deleted_namespace_unit_id ON inventory_deleted USING btree (namespace, unit_id);
 
 CREATE INDEX inventory_deleted_purge_after ON inventory_deleted USING btree (purge_after_ms, tool COLLATE "C", unit_id COLLATE "C");
 

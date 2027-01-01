@@ -72,6 +72,7 @@ func TestActionsAreToolNeutral(t *testing.T) {
 		identity.ActionServerRestore,
 		identity.ActionInstallationStoreCheck,
 		identity.ActionServerRestoreAccess,
+		identity.ActionInstallationGrantGateBreaker,
 		identity.ActionServerReadPrincipals,
 		identity.ActionServerManagePrincipals,
 		identity.ActionServerManageGroups,
@@ -509,6 +510,7 @@ func checkAuthorizer(t *testing.T, authorizer identity.Authorizer) {
 		identity.ActionServerMaintenance,
 		identity.ActionServerRestore,
 		identity.ActionServerRestoreAccess,
+		identity.ActionInstallationGrantGateBreaker,
 	}
 
 	nsObj := identity.NamespaceObject(mustName(t, "acme"))

@@ -242,6 +242,10 @@ func passCauseOf(err error) passCause {
 		return passCause{"stale-sign-in", gatepasssvc.ErrStaleSignIn.Error()}
 	case errors.Is(err, gatepasssvc.ErrNotInError):
 		return passCause{"not-in-error", gatepasssvc.ErrNotInError.Error()}
+	case errors.Is(err, gate.ErrPassIssued):
+		return passCause{"pass-issued", gate.ErrPassIssued.Error()}
+	case errors.Is(err, gate.ErrRecordTooOld):
+		return passCause{"record-too-old", gate.ErrRecordTooOld.Error()}
 	case errors.Is(err, gatepasssvc.ErrFinalGate):
 		return passCause{"final-gate", gatepasssvc.ErrFinalGate.Error()}
 	case errors.Is(err, gate.ErrNotFound):
@@ -316,6 +320,10 @@ func classifyPass(err error) (problem.Problem, bool) {
 		), true
 	case errors.Is(err, gatepasssvc.ErrNotInError):
 		return problem.New(http.StatusConflict, errcode.GateNotInError, gatepasssvc.ErrNotInError.Error()), true
+	case errors.Is(err, gate.ErrPassIssued):
+		return problem.New(http.StatusConflict, errcode.GatePassIssued, gate.ErrPassIssued.Error()), true
+	case errors.Is(err, gate.ErrRecordTooOld):
+		return problem.New(http.StatusConflict, errcode.GateRecordTooOld, gate.ErrRecordTooOld.Error()), true
 	case errors.Is(err, errNotFound), errors.Is(err, gate.ErrNotFound), errors.Is(err, namespace.ErrNotFound):
 		return problem.New(http.StatusNotFound, errcode.GateNotFound,
 			"no decision record of a state write that you made has this ID in the namespace"), true
