@@ -31,7 +31,7 @@ func namedParams() map[string]bool {
 		"namespace": false, "id": false, "kind": false, "installation_id": false, "delivery_id": false,
 		"revision": false, "tag": false, "fingerprint": false, "system": false, "version": false,
 		"subscription_id": false, "view_id": false, "runner": false, "sink_id": false,
-		"unit_id": false, "trigger_id": false,
+		"unit_id": false, "trigger_id": false, "rule_id": false,
 	}
 }
 
@@ -93,6 +93,9 @@ func hasNamedParam(t *testing.T, path string) bool {
 	return found
 }
 
+// collectionRuleOp is the operation that changes a sharing rule of a collection.
+const collectionRuleOp = "replaceCollectionSharingRule"
+
 // currentETag in place of an If-Match header stands for the ETag that the profile has now.
 const currentETag = "current"
 
@@ -152,6 +155,10 @@ func reuseCallOf(t *testing.T, op keyedPath, path string) reuseCall {
 
 	if op.id == "replaceCollectionUnitDefaults" {
 		return reuseCall{nil, `{"applyTiming":{"value":"post-merge","allowOverride":true}}`, `"0"`}
+	}
+
+	if op.id == collectionRuleOp {
+		return reuseCall{nil, `{"outputs":["host"]}`, `"1"`}
 	}
 
 	for part, body := range gateReuseBodies() {
@@ -280,6 +287,8 @@ func testNewObject(t *testing.T, op keyedPath) {
 	mustAsk(t, srv, "POST /api/server/principals", `{"subject":"rita","kind":"person"}`)
 	makeReuseObject(t, srv, object, c.seed)
 
+	request = withRule(t, srv, request)
+
 	// The second request is the same as the first, so it keeps the first ETag.
 	c.match = etagOf(t, srv, object, c.match)
 
@@ -293,8 +302,8 @@ func testNewObject(t *testing.T, op keyedPath) {
 		mustAsk(t, srv, object.remove, "")
 	}
 
-	// The unit defaults read the collection first, so a deleted one is not found.
-	if op.id != "replaceCollectionUnitDefaults" {
+	// These routes read the collection first, so a deleted one is not found.
+	if op.id != "replaceCollectionUnitDefaults" && op.id != collectionRuleOp {
 		wantOldAnswer(t, op, askWith(t, srv, request, c, "k"))
 	}
 
@@ -306,6 +315,31 @@ func testNewObject(t *testing.T, op keyedPath) {
 		t.Errorf("the key on the new object = %d %s, want 422 with %s",
 			rec.Code, rec.Body, errcode.RequestIdempotencyKeyReused)
 	}
+}
+
+// withRule makes a sharing rule of the collection when request names one, and returns
+// request with the ID of the rule.
+func withRule(t *testing.T, srv *dustpan.Server, request string) string {
+	t.Helper()
+
+	const param = "/{rule_id}"
+
+	if !strings.HasSuffix(request, param) {
+		return request
+	}
+
+	_, path, _ := strings.Cut(strings.TrimSuffix(request, param), " ")
+	c := reuseCall{nil, `{"consumer":"acme","outputs":["url"]}`, ""}
+	rec := askWith(t, srv, "POST "+path, c, "")
+
+	var rule struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rule); err != nil || rule.ID == "" {
+		t.Fatalf("make a sharing rule = %d %s, want an ID", rec.Code, rec.Body)
+	}
+
+	return strings.TrimSuffix(request, "{rule_id}") + rule.ID
 }
 
 // makeReuseObject makes the object, and sends the requests of seed.

@@ -219,7 +219,7 @@ func (h *Handler) saveRule(w http.ResponseWriter, r *http.Request, c *ruleCall) 
 // else that it did not read. The request may carry the Idempotency-Key header.
 func (h *Handler) replaceRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
 	keyed := idempotent.Present(r)
-	h.serveKeyed(w, r, h.keys, idempotent.Call{
+	h.serveKeyed(w, r, keyedBy{idem: h.keys, objectID: c.producer.CollectionID()}, idempotent.Call{
 		Principal: c.caller.Subject, Build: replacedRuleAnswer, SecretAnswer: nil, Required: false,
 		Serve: func(w http.ResponseWriter, r *http.Request) {
 			change, err := readRuleChange(w, r, c.producer)
