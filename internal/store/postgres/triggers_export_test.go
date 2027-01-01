@@ -12,6 +12,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
+// BeforeSwapCommitForTest makes hook run before the commit of each try of the
+// swap of a restore. An error of hook fails the try. A nil hook removes it.
+func (s *Store) BeforeSwapCommitForTest(hook func(context.Context) error) {
+	s.swapBeforeCommitHook = hook
+}
+
 // ExecForTest runs one statement on the database with the given arguments. A
 // test uses it to plant a row that no port writes, as a row of another version
 // or a restore would bring in.

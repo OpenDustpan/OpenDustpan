@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -49,7 +50,7 @@ func TestForceUnlockNamesTheJobToTheService(t *testing.T) {
 
 			held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: "job-b"}
 			entries, p := newTestAudit(), callerOf(t, caller)
-			refuseForceUnlock(held, &job)
+			refuseForceUnlock(held, &job, workspace.ErrJobWrite)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
 			req.SetPathValue("id", "ws-test123")
@@ -66,6 +67,37 @@ func TestForceUnlockNamesTheJobToTheService(t *testing.T) {
 			checkDenied(t, entries, identity.ActionUnitWriteForced)
 		})
 	}
+}
+
+// TestForceUnlockOfTheLockOfARestoreIsAudited runs the force-unlock of a job on the
+// lock of a restore as if the route allowed the job. The refusal of the service
+// answers 409 and writes one denied entry.
+func TestForceUnlockOfTheLockOfARestoreIsAudited(t *testing.T) {
+	t.Parallel()
+
+	var job string
+
+	held := lockedByWorkspaces{
+		writeCounter: newWriteCounter(), holder: workspace.RestoreLockHolder, tokenID: "", jobID: "",
+	}
+	entries, p := newTestAudit(), callerOf(t, "token-job-a")
+	refuseForceUnlock(held, &job, &workspace.LockRefusedError{
+		Lock: workspace.NewRestoreLock(time.UnixMilli(1), "rst-1", "job-a"), Err: workspace.ErrLockedByOther,
+	})
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
+	req.SetPathValue("id", "ws-test123")
+
+	rec := httptest.NewRecorder()
+	tfe.ForceUnlockAsAllowed(
+		newTwoTokenHandlerWithAudit(t, held, newFakeGuard(nil), entries), rec, req, p, layerObject(t),
+	)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("answer %d, want 409: %s", rec.Code, rec.Body)
+	}
+
+	checkDenied(t, entries, identity.ActionUnitWriteForced)
 }
 
 // TestCreateNamesTheJobToTheService runs a create as if the route allowed the job.

@@ -170,13 +170,52 @@ const RestoreLockHolder = "housekeeping:restore"
 // Only a force-unlock ends the lock. No unlock and no state write passes under
 // it, also not one of the job itself (see SetByRestore).
 func NewRestoreLock(at time.Time, restore, jobID string) Lock {
+	return NewRestoreLockOf(RestoreLockNoResult, at, restore, jobID)
+}
+
+// RestoreLockOf returns the lock that a restore sets with the cause cause, at
+// the time at, on the workspace of the job jobID.
+func (s *Service) RestoreLockOf(cause RestoreLockCause, at time.Time, restore, jobID string) Lock {
+	return NewRestoreLockOf(cause, at, restore, jobID)
+}
+
+// RestoreLockCause tells why a restore locks a workspace.
+type RestoreLockCause int
+
+const (
+	// RestoreLockNoResult is the cause of a lock when the change of the job had
+	// begun in the backup.
+	RestoreLockNoResult RestoreLockCause = iota
+	// RestoreLockLiveChange is the cause of a lock when the job had begun its
+	// change on the live server, in the data that the restore replaced.
+	RestoreLockLiveChange
+	// RestoreLockLiveUnknown is the cause of a lock when the server could not read
+	// the live state of the job, so a change can have begun.
+	RestoreLockLiveUnknown
+)
+
+// text returns the start of the reason of a lock.
+func (c RestoreLockCause) text() string {
+	if c == RestoreLockLiveChange {
+		return "a job had begun a change on the live server when the restore replaced its data"
+	}
+
+	if c == RestoreLockLiveUnknown {
+		return "the live state of a job could not be read when the restore replaced its data"
+	}
+
+	return "a job from before the restore gave no result"
+}
+
+// NewRestoreLockOf is NewRestoreLock with the cause of the lock in its reason.
+func NewRestoreLockOf(cause RestoreLockCause, at time.Time, restore, jobID string) Lock {
 	if restore == "" {
 		restore = "with no record"
 	}
 
 	return Lock{
 		LockedAt: at, ID: ident.NewID("lock-"), Holder: RestoreLockHolder,
-		Reason:  fmt.Sprintf("a job from before the restore gave no result: restore %s, job %s", restore, jobID),
+		Reason:  fmt.Sprintf("%s: restore %s, job %s", cause.text(), restore, jobID),
 		TokenID: "", JobID: "",
 	}
 }

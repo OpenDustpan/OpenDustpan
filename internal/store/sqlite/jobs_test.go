@@ -952,7 +952,13 @@ func TestJobBackupKeepsTheDefaultedValues(t *testing.T) {
 
 		s, _ := openDrift(t)
 
-		return storetest.JobBackup{Store: s, Jobs: s.Jobs(), Domain: &jobDomain{s: s}, Namespaces: s}
+		return storetest.JobBackup{
+			Store:            s,
+			Jobs:             s.Jobs(),
+			Domain:           &jobDomain{s: s},
+			Namespaces:       s,
+			BeforeSwapCommit: s.BeforeSwapCommitForTest,
+		}
 	})
 }
 
@@ -973,8 +979,20 @@ func TestJobRestoreIsReconciled(t *testing.T) {
 		src, _ := openDrift(t)
 		dst, _ := openDrift(t)
 
-		return storetest.JobBackup{Store: src, Jobs: src.Jobs(), Domain: &jobDomain{s: src}, Namespaces: src},
-			storetest.JobBackup{Store: dst, Jobs: dst.Jobs(), Domain: &jobDomain{s: dst}, Namespaces: dst}
+		return storetest.JobBackup{
+				Store:            src,
+				Jobs:             src.Jobs(),
+				Domain:           &jobDomain{s: src},
+				Namespaces:       src,
+				BeforeSwapCommit: src.BeforeSwapCommitForTest,
+			},
+			storetest.JobBackup{
+				Store:            dst,
+				Jobs:             dst.Jobs(),
+				Domain:           &jobDomain{s: dst},
+				Namespaces:       dst,
+				BeforeSwapCommit: dst.BeforeSwapCommitForTest,
+			}
 	})
 }
 
@@ -989,10 +1007,11 @@ func TestJobRestoreEnds(t *testing.T) {
 		s, _ := openDrift(t)
 
 		return storetest.JobBackup{
-			Store:      &backupStore{Store: s, t: t, mu: sync.Mutex{}, path: "", closed: false},
-			Jobs:       s.Jobs(),
-			Domain:     &jobDomain{s: s},
-			Namespaces: s,
+			Store:            &backupStore{Store: s, t: t, mu: sync.Mutex{}, path: "", closed: false},
+			Jobs:             s.Jobs(),
+			Domain:           &jobDomain{s: s},
+			Namespaces:       s,
+			BeforeSwapCommit: s.BeforeSwapCommitForTest,
 		}
 	})
 }

@@ -54,7 +54,7 @@ func TestLateProxyKeyLimits(t *testing.T) {
 		"a restore ended the job": {
 			func(j *job.Job, _ *job.PhaseClaim) {
 				j.State, j.Spec.Operation, j.Spec.Executor = job.StateFailed, job.OperationApply, job.ExecutorRunner
-				j.Restored = &job.RestoreMark{Restore: "rst-1", At: end, State: job.StateRunning}
+				j.Restored = &job.RestoreMark{Restore: "rst-1", At: end, State: job.StateRunning, Live: nil}
 			},
 			end, job.ErrClaimLost,
 		},
