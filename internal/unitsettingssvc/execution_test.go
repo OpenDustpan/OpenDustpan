@@ -596,45 +596,6 @@ func TestStaleVersionIsAConflict(t *testing.T) {
 	}
 }
 
-// TestUsable checks the revision of a job: only a live revision passes.
-func TestUsable(t *testing.T) {
-	t.Parallel()
-
-	r := newRig(t, true)
-	r.profiles.save(profileOne, blockPlan)
-
-	x := r.execOf(t)
-
-	if err := x.Usable(t.Context(), "acme", profileOne, 1); err != nil {
-		t.Errorf("live revision = %v, want nil", err)
-	}
-
-	// The number 0 reads the newest revision in the store. That one is live here, so only
-	// the check of the number refuses it.
-	if got := refusalOf(t, x.Usable(t.Context(), "acme", profileOne, 0)); got.Reason != job.ExecutionPlanRevision {
-		t.Errorf("number zero with a live revision: refusal = %+v", got)
-	}
-
-	r.profiles.retract(t, profileOne)
-
-	for name, tc := range map[string]struct {
-		ns, id   string
-		revision int
-	}{
-		"retracted":       {"acme", profileOne, 2},
-		"unknown number":  {"acme", profileOne, 3},
-		"number zero":     {"acme", profileOne, 0},
-		"negative":        {"acme", profileOne, -1},
-		"unknown profile": {"acme", profileTwo, 1},
-		"other namespace": {"beta", profileOne, 1},
-	} {
-		err := x.Usable(t.Context(), namespace.Name(tc.ns), tc.id, tc.revision)
-		if got := refusalOf(t, err); got.Reason != job.ExecutionPlanRevision {
-			t.Errorf("%s: refusal = %+v", name, got)
-		}
-	}
-}
-
 func TestExecutionRevisionIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -694,5 +655,44 @@ func TestUsableRequiresExactRevision(t *testing.T) {
 				t.Errorf("phase refusal = %v", got)
 			}
 		})
+	}
+}
+
+// TestUsable checks the revision of a job: only a live revision passes.
+func TestUsable(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, true)
+	r.profiles.save(profileOne, blockPlan)
+
+	x := r.execOf(t)
+
+	if err := x.Usable(t.Context(), "acme", profileOne, 1); err != nil {
+		t.Errorf("live revision = %v, want nil", err)
+	}
+
+	// The number 0 reads the newest revision in the store. That one is live here, so only
+	// the check of the number refuses it.
+	if got := refusalOf(t, x.Usable(t.Context(), "acme", profileOne, 0)); got.Reason != job.ExecutionPlanRevision {
+		t.Errorf("number zero with a live revision: refusal = %+v", got)
+	}
+
+	r.profiles.retract(t, profileOne)
+
+	for name, tc := range map[string]struct {
+		ns, id   string
+		revision int
+	}{
+		"retracted":       {"acme", profileOne, 2},
+		"unknown number":  {"acme", profileOne, 3},
+		"number zero":     {"acme", profileOne, 0},
+		"negative":        {"acme", profileOne, -1},
+		"unknown profile": {"acme", profileTwo, 1},
+		"other namespace": {"beta", profileOne, 1},
+	} {
+		err := x.Usable(t.Context(), namespace.Name(tc.ns), tc.id, tc.revision)
+		if got := refusalOf(t, err); got.Reason != job.ExecutionPlanRevision {
+			t.Errorf("%s: refusal = %+v", name, got)
+		}
 	}
 }
