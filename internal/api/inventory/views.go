@@ -621,26 +621,33 @@ func (h *Handler) keyed(w http.ResponseWriter, r *http.Request, c *savedview.Cal
 		in.SecretAnswer = viewIDOf
 	}
 
-	h.serveKeyed(w, r, h.views.idem, in)
+	h.serveKeyed(w, r, keyedBy{idem: h.views.idem, objectID: ""}, in)
 }
 
-// serveKeyed runs c.Serve, inside idem when the request has the Idempotency-Key
-// header. With a nil idem, such a request answers 400. The caller has
+// keyedBy says who keeps the replay record of a request, and which object the record is of.
+type keyedBy struct {
+	idem *idempotent.Middleware
+	// objectID is the stable ID of the object that the path names by a name, or empty.
+	objectID string
+}
+
+// serveKeyed runs c.Serve, inside by.idem when the request has the Idempotency-Key
+// header. With a nil by.idem, such a request answers 400. The caller has
 // authorized the request already: a replay never skips that check.
-func (h *Handler) serveKeyed(w http.ResponseWriter, r *http.Request, idem *idempotent.Middleware, c idempotent.Call) {
+func (h *Handler) serveKeyed(w http.ResponseWriter, r *http.Request, by keyedBy, c idempotent.Call) {
 	if !idempotent.Present(r) {
 		c.Serve(w, r)
 
 		return
 	}
 
-	if idem == nil {
+	if by.idem == nil {
 		h.writeError(r.Context(), w, errIdempotencyKeyOff)
 
 		return
 	}
 
-	if err := idem.Handle(w, r, c); err != nil {
+	if err := by.idem.HandleObject(w, r, by.objectID, c); err != nil {
 		h.writeError(r.Context(), w, err)
 	}
 }
