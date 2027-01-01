@@ -317,7 +317,7 @@ type reviewCancel struct {
 	unread  bool // the audit entry says that the server could not read the review request
 }
 
-func (tc *reviewCancel) run(t *testing.T) {
+func (tc reviewCancel) run(t *testing.T, conflicts int) {
 	t.Helper()
 
 	r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
@@ -327,6 +327,7 @@ func (tc *reviewCancel) run(t *testing.T) {
 			r.authz.allow[string(action)+" "+r.unit.String()] = true
 		}
 	})
+	r.store.conflicts = conflicts
 	r.seed(func(j *job.Job) {
 		j.State = job.StateDispatched
 		if tc.waits {
@@ -335,7 +336,12 @@ func (tc *reviewCancel) run(t *testing.T) {
 	})
 
 	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit")
-	if !errors.Is(err, tc.err) || len(r.store.applies) != 1 || (tc.reader.calls == 1) != tc.waits {
+	wantReads := 0
+	if tc.waits {
+		wantReads = conflicts + 1
+	}
+
+	if !errors.Is(err, tc.err) || len(r.store.applies) != 1 || tc.reader.calls != wantReads {
 		t.Fatalf("Cancel = %v with %d changes and %d reads; want %v and one change", err, len(r.store.applies),
 			tc.reader.calls, tc.err)
 	}
@@ -441,7 +447,16 @@ func TestServiceActionsCancelReadsTheReview(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tc.run(t)
+			tc.run(t, 0)
+		})
+
+		if tc.want != job.EventMerged && tc.want != job.EventRejected {
+			continue
+		}
+
+		t.Run(tc.name+" after a conflict", func(t *testing.T) {
+			t.Parallel()
+			tc.run(t, 1)
 		})
 	}
 }
