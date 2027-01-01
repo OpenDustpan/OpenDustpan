@@ -172,6 +172,14 @@ func TestStateBlobPageRefusesHostileKeys(t *testing.T) {
 		t.Error("open of a key that names another workspace succeeded, want a refusal")
 	}
 
+	type namedOwner interface {
+		error
+		StateOwner() string
+	}
+	if named, ok := errors.AsType[namedOwner](err); !ok || !strings.Contains(named.StateOwner(), f.ws.ID.String()) {
+		t.Error("a mismatched key lost the workspace of the row")
+	}
+
 	if _, err = page.OpenStateBlob(ctx, hostile.noVersion); !errors.Is(err, workspace.ErrStateVersionNotFound) {
 		t.Errorf("open of a missing version: err = %v, want ErrStateVersionNotFound", err)
 	}

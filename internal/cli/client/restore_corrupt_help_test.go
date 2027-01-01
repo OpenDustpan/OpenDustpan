@@ -261,3 +261,20 @@ func TestRestoreRefusedForAJobDoesNotOfferForceFirst(t *testing.T) {
 		}
 	}
 }
+
+// TestRestorePreBackupHelp sets the admin token and cannot run in parallel.
+func TestRestorePreBackupHelp(t *testing.T) {
+	t.Setenv(client.AdminTokenEnvVar, "test-token")
+	srv := serveCodedRestore(t, "The live data did not change.", "restore.pre-backup-failed")
+	var stdout, stderr bytes.Buffer
+	err := client.RestoreCommand(
+		t.Context(),
+		[]string{"--server", srv.URL, "--backup", "bkp-aaa", "--check-only"},
+		&stdout,
+		&stderr,
+	)
+	if err == nil || !errors.Is(err, client.ErrRestoreFailed) ||
+		!strings.Contains(err.Error(), "The live data did not change: run opendustpan backup --server "+srv.URL) {
+		t.Errorf("restore = %v, want the backup command after the refusal", err)
+	}
+}
