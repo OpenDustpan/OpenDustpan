@@ -1232,6 +1232,7 @@ const pkg/job.EventApproved pkg/job.Event = "approved"
 const pkg/job.EventBlocked pkg/job.Event = "blocked"
 const pkg/job.EventCancel pkg/job.Event = "cancel"
 const pkg/job.EventClaim pkg/job.Event = "claim"
+const pkg/job.EventDefer pkg/job.Event = "defer"
 const pkg/job.EventDelivered pkg/job.Event = "delivered"
 const pkg/job.EventDispatch pkg/job.Event = "dispatch"
 const pkg/job.EventExpire pkg/job.Event = "expire"
@@ -3369,7 +3370,9 @@ func (*pkg/job.ArtifactSweeper).Sweep(ctx context.Context) (pkg/job.ArtifactSwee
 func (*pkg/job.ArtifactSweeper).SweepJob(ctx context.Context, j *pkg/job.Job) (pkg/job.ArtifactSweepResult, error)
 func (*pkg/job.BusyError).Error() string
 func (*pkg/job.BusyError).Unwrap() error
+func (*pkg/job.Change).SetsReason(to pkg/job.State, phases []pkg/job.Phase, current int) bool
 func (*pkg/job.Change).ValidateClaim() error
+func (*pkg/job.Change).ValidateDefer(j *pkg/job.Job) error
 func (*pkg/job.Change).ValidateEnd() error
 func (*pkg/job.ChunkError).Error() string
 func (*pkg/job.ChunkError).Unwrap() error
@@ -3395,6 +3398,7 @@ func (*pkg/job.DurableClaimer).Postpone(ctx context.Context, pc pkg/job.PhaseCla
 func (*pkg/job.DurableClaimer).Release(ctx context.Context, pc pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error
 func (*pkg/job.DurableClaimer).Renew(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)
 func (*pkg/job.DurableClaimer).UseApplyGate(gate pkg/job.ApplyClaimGate) error
+func (*pkg/job.DurableClaimer).UseEncryptionFinder(find func(ctx context.Context, unit pkg/identity.Object, fence pkg/namespace.Fence) error) error
 func (*pkg/job.DurableClaimer).UseOtherRunners(others pkg/job.otherRunners) error
 func (*pkg/job.DurableClaimer).UseRemainingResources(r pkg/job.remainingResources) error
 func (*pkg/job.DurableRecorder).AppendLog(ctx context.Context, c pkg/job.PhaseClaim, step string, seq int, chunk io.Reader) error
@@ -4106,6 +4110,7 @@ func (*pkg/workspace.Service).DeletePurgedBlobs(ctx context.Context, ns pkg/name
 func (*pkg/workspace.Service).DiffStates(ctx context.Context, to pkg/workspace.StateVersionID, from pkg/workspace.StateVersionID, cursor string, size int) (pkg/workspace.StateDiff, error)
 func (*pkg/workspace.Service).DiscardJSONRendering(ctx context.Context, id pkg/workspace.StateVersionID, tok internal/token.Token, content io.Reader) error
 func (*pkg/workspace.Service).FenceHeldUnit(ctx context.Context, input *pkg/workspace.HoldRelease) error
+func (*pkg/workspace.Service).FindClientEncryption(ctx context.Context, id pkg/workspace.ID, fence pkg/namespace.Fence) error
 func (*pkg/workspace.Service).ForBackup(owners pkg/workspace.StateOwners) (*pkg/workspace.BackupStates, error)
 func (*pkg/workspace.Service).ForceDelete(ctx context.Context, ref pkg/workspace.Ref, checked pkg/workspace.CheckedState, e pkg/audit.Entry) error
 func (*pkg/workspace.Service).ForceUnlock(ctx context.Context, id pkg/workspace.ID, by string, allow pkg/namespace.Overrides, record func() error, entry pkg/audit.Entry) (pkg/workspace.Workspace, bool, error)
@@ -6645,6 +6650,7 @@ func pkg/store/storetest.CarriedEnds() []string
 func pkg/store/storetest.CheckAgreementGuide(t *testing.T, guide string, schema string)
 func pkg/store/storetest.CheckAgreementRepair(t *testing.T, s pkg/store/storetest.AgreementStore, schema string, exec func(statement string))
 func pkg/store/storetest.CheckAgreementRestore(t *testing.T, s pkg/store/storetest.AgreementStore, stage func(), apply func())
+func pkg/store/storetest.CheckRecordClientEncrypted(t *testing.T, s pkg/store/storetest.WorkspaceStore, id pkg/workspace.StateVersionID, ns pkg/namespace.Name)
 func pkg/store/storetest.CheckSwapRetryAfterFaults(t *testing.T, s pkg/store/storetest.SwapFaultStore, ports pkg/store/storetest.RunnerPorts, faults []pkg/store/storetest.SwapFault, keepAccess bool)
 func pkg/store/storetest.CheckSwapRetryAfterKeep(t *testing.T, s pkg/store/storetest.StagedAreaStore, settings pkg/setting.Store, install func(hook func(context.Context) error), tc pkg/store/storetest.SwapRetryCase)
 func pkg/store/storetest.DevAgentPrincipalRow(id string) map[string]any
@@ -9414,12 +9420,12 @@ type pkg/workspace.ClaimEnd struct{Namespace pkg/namespace.Name; Workspace pkg/w
 type pkg/workspace.ClaimFinalize struct{Expect pkg/workspace.StateVersionID; ClaimID string; Now time.Time; Addresses []string; AllAddresses bool}
 type pkg/workspace.ClaimReader interface{Claims(ctx context.Context) ([]pkg/workspace.Claim, error); Workspace(ctx context.Context) (pkg/workspace.Workspace, error)}
 type pkg/workspace.ClaimRegistry struct{}
-type pkg/workspace.ClaimRegistryConfig struct{Workspaces pkg/workspace.ClaimWorkspaces; Versions pkg/workspace.ClaimVersions; Deleted pkg/workspace.ClaimDeleted; Manual pkg/workspace.ManualLocks; Plans pkg/workspace.claimPlans; CheckApplyJob func(ctx context.Context, jobID string, id pkg/workspace.ID) error; Store pkg/workspace.ClaimStore; Now func() time.Time; Lease time.Duration}
+type pkg/workspace.ClaimRegistryConfig struct{Workspaces pkg/workspace.ClaimWorkspaces; Versions pkg/workspace.ClaimVersions; Deleted pkg/workspace.ClaimDeleted; Manual pkg/workspace.ManualLocks; Plans pkg/workspace.claimPlans; CheckApplyJob func(ctx context.Context, jobID string, id pkg/workspace.ID) error; Store pkg/workspace.ClaimStore; Clock pkg/blob.DatabaseClock; Now func() time.Time; Lease time.Duration}
 type pkg/workspace.ClaimRenewal struct{Workspace pkg/workspace.ID; ClaimID string; Principal string; Now time.Time; Lease time.Duration}
 type pkg/workspace.ClaimState string
 type pkg/workspace.ClaimStore interface{AddClaimTouch(ctx context.Context, fence pkg/namespace.Fence, ws pkg/workspace.ID, touch pkg/workspace.ClaimTouch) error; EndClaimsByJob(ctx context.Context, fence pkg/namespace.Fence, jobID string, cause string, at time.Time) (int, error); ExpireClaims(ctx context.Context, fence pkg/namespace.Fence, now time.Time, limit int) (int, error); ListClaimJobs(ctx context.Context, ns pkg/namespace.Name, after string, limit int) ([]string, error); ListClaims(ctx context.Context, ws pkg/workspace.ID) ([]pkg/workspace.Claim, error); RenewClaim(ctx context.Context, fence pkg/namespace.Fence, r pkg/workspace.ClaimRenewal) (pkg/workspace.Claim, error); WithClaims(ctx context.Context, ws pkg/workspace.ID, fence pkg/namespace.Fence, fn func(tx pkg/workspace.ClaimTx) error) error}
 type pkg/workspace.ClaimTouch struct{Version pkg/workspace.StateVersionID; FinalizedAt time.Time; Addresses []string; All bool}
-type pkg/workspace.ClaimTx interface{CurrentVersion(ctx context.Context) (pkg/workspace.StateVersionID, error); EndExpired(ctx context.Context, claimID string, at time.Time) error; EndSuperseded(ctx context.Context, claimID string, planID string, at time.Time) error; Insert(ctx context.Context, c pkg/workspace.Claim, entry pkg/audit.Entry) error; ManualLocks(ctx context.Context) ([]pkg/manuallock.Lock, error); Touches(ctx context.Context) ([]pkg/workspace.ClaimTouch, error); pkg/workspace.ClaimWaitTx; pkg/workspace.ClaimReader}
+type pkg/workspace.ClaimTx interface{CurrentVersion(ctx context.Context) (pkg/workspace.StateVersionID, pkg/workspace.ClientEncrypted, error); EndExpired(ctx context.Context, claimID string, at time.Time) error; EndSuperseded(ctx context.Context, claimID string, planID string, at time.Time) error; Insert(ctx context.Context, c pkg/workspace.Claim, entry pkg/audit.Entry) error; ManualLocks(ctx context.Context) ([]pkg/manuallock.Lock, error); Touches(ctx context.Context) ([]pkg/workspace.ClaimTouch, error); pkg/workspace.ClaimWaitTx; pkg/workspace.ClaimReader}
 type pkg/workspace.ClaimVersions interface{GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)}
 type pkg/workspace.ClaimWait struct{NamespaceID pkg/namespace.ID; WorkspaceID pkg/workspace.ID; Seq int64; JobID string; ClaimID string; PlanID string; HolderID string; Principal string; Trigger string; StrictCase pkg/workspace.StrictCase; HolderCase pkg/workspace.StrictCase; SuccessorID string}
 type pkg/workspace.ClaimWaitTx interface{InsertWait(ctx context.Context, row pkg/workspace.ClaimWait) error; Waits(ctx context.Context) ([]pkg/workspace.ClaimWait, error)}
@@ -9487,7 +9493,7 @@ type pkg/workspace.StateOwners interface{ListStateOwners(ctx context.Context, id
 type pkg/workspace.StatePage struct{Resources []pkg/workspace.StateResource; NextCursor string; Incomplete bool}
 type pkg/workspace.StateResource struct{Address string; Type string; Provider string; Module string; Changed bool}
 type pkg/workspace.StateStatus string
-type pkg/workspace.StateStore interface{CountPendingStateVersions(ctx context.Context, workspace pkg/workspace.ID) (int, error); CreateStateVersion(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, maxPending int) error; CurrentStateVersion(ctx context.Context, workspace pkg/workspace.ID) (pkg/workspace.StateVersion, error); DeleteExpiredPendingStateVersions(ctx context.Context, workspace pkg/workspace.ID, before time.Time, fence pkg/namespace.Fence) ([]pkg/workspace.StateVersion, error); DiscardStateVersion(ctx context.Context, id pkg/workspace.StateVersionID, fence pkg/namespace.Fence) error; FenceAndUnlock(ctx context.Context, w pkg/workspace.Workspace, sv pkg/workspace.StateVersion, expect pkg/workspace.StateVersionID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; FinalizeRestore(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, expect *pkg/workspace.StateVersionID, e pkg/audit.Entry) error; FinalizeStateVersion(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence) error; FinalizeStateVersionExpecting(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, expect pkg/workspace.StateVersionID) error; FinalizeStateVersionForClaim(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, c pkg/workspace.ClaimFinalize) error; GetStateVersion(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error); GetStateVersions(ctx context.Context, ids []pkg/workspace.StateVersionID) ([]pkg/workspace.StateVersion, error); GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error); LatestStateVersionOfClaim(ctx context.Context, workspace pkg/workspace.ID, claimID string) (pkg/workspace.StateVersion, error); ListStateVersions(ctx context.Context, workspace pkg/workspace.ID, page pkg/workspace.Page) ([]pkg/workspace.StateVersion, int, error); RecordUploadAttempt(ctx context.Context, id pkg/workspace.StateVersionID, key pkg/blob.Key, fence pkg/namespace.Fence) (pkg/blob.Key, error); ReferencedContentKeys(ctx context.Context, workspace pkg/workspace.ID) ([]pkg/blob.Key, error); SaveSensitiveMarks(ctx context.Context, id pkg/workspace.StateVersionID, marks pkg/workspace.SensitiveMarks, fence pkg/namespace.Fence) error}
+type pkg/workspace.StateStore interface{CountPendingStateVersions(ctx context.Context, workspace pkg/workspace.ID) (int, error); CreateStateVersion(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, maxPending int) error; CurrentStateVersion(ctx context.Context, workspace pkg/workspace.ID) (pkg/workspace.StateVersion, error); DeleteExpiredPendingStateVersions(ctx context.Context, workspace pkg/workspace.ID, before time.Time, fence pkg/namespace.Fence) ([]pkg/workspace.StateVersion, error); DiscardStateVersion(ctx context.Context, id pkg/workspace.StateVersionID, fence pkg/namespace.Fence) error; FenceAndUnlock(ctx context.Context, w pkg/workspace.Workspace, sv pkg/workspace.StateVersion, expect pkg/workspace.StateVersionID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; FinalizeRestore(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, expect *pkg/workspace.StateVersionID, e pkg/audit.Entry) error; FinalizeStateVersion(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence) error; FinalizeStateVersionExpecting(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, expect pkg/workspace.StateVersionID) error; FinalizeStateVersionForClaim(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence, c pkg/workspace.ClaimFinalize) error; GetStateVersion(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error); GetStateVersions(ctx context.Context, ids []pkg/workspace.StateVersionID) ([]pkg/workspace.StateVersion, error); GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error); LatestStateVersionOfClaim(ctx context.Context, workspace pkg/workspace.ID, claimID string) (pkg/workspace.StateVersion, error); ListStateVersions(ctx context.Context, workspace pkg/workspace.ID, page pkg/workspace.Page) ([]pkg/workspace.StateVersion, int, error); RecordClientEncrypted(ctx context.Context, sv pkg/workspace.StateVersion, fence pkg/namespace.Fence) error; RecordUploadAttempt(ctx context.Context, id pkg/workspace.StateVersionID, key pkg/blob.Key, fence pkg/namespace.Fence) (pkg/blob.Key, error); ReferencedContentKeys(ctx context.Context, workspace pkg/workspace.ID) ([]pkg/blob.Key, error); SaveSensitiveMarks(ctx context.Context, id pkg/workspace.StateVersionID, marks pkg/workspace.SensitiveMarks, fence pkg/namespace.Fence) error}
 type pkg/workspace.StateVersion struct{CreatedAt time.Time; FinalizedAt time.Time; UploadExpiresAt time.Time; Upload internal/token.Digest; ID pkg/workspace.StateVersionID; Workspace pkg/workspace.ID; Holder string; LockID string; Lineage string; Status pkg/workspace.StateStatus; Content pkg/blob.Key; Outputs []byte; MD5 [16]byte; Serial int64; Size int64; Received pkg/workspace.UploadReceipt; Force bool; UnlockedWrite bool; Sealed bool; ClientEncrypted pkg/workspace.ClientEncrypted; SensitiveMarks pkg/workspace.SensitiveMarks; RestoredFrom pkg/workspace.StateVersionID; FenceBy string; Origin pkg/identity.StateOrigin}
 type pkg/workspace.StateVersionID string
 type pkg/workspace.StateWithMarks struct{State []byte; Marks pkg/workspace.SensitiveMarks}
@@ -9962,6 +9968,7 @@ var pkg/job.ErrSourceFilterUnavailable error
 var pkg/job.ErrSourceLimit error
 var pkg/job.ErrSourceUnavailable error
 var pkg/job.ErrStarterClassified error
+var pkg/job.ErrStateEncryptionUnknown error
 var pkg/job.ErrStateNotCountable error
 var pkg/job.ErrStepWindow error
 var pkg/job.ErrTooManyFreezes error
@@ -10589,6 +10596,7 @@ var pkg/workspace.ErrClaimTooLarge error
 var pkg/workspace.ErrClaimTouchedBase error
 var pkg/workspace.ErrClientEncrypted error
 var pkg/workspace.ErrConcurrentModification error
+var pkg/workspace.ErrContentUnusable error
 var pkg/workspace.ErrDeleteOverride error
 var pkg/workspace.ErrHasResources error
 var pkg/workspace.ErrInstanceConflict error

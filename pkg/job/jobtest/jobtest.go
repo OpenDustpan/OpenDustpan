@@ -458,6 +458,7 @@ func stateVersionCases() []suiteCase {
 		{"claimer: the claim of a plan phase records the state version", testClaimerPlanVersion},
 		{"the reconcile sends a queued job with a stale plan back to its plan phase", testReconcileStalePlan},
 		{"the reason of a replan names the state version of the plan and the current one", testReconcileReplanReason},
+		{"dispatch clears the replan reason before the next claim", testReplanReasonLifetime},
 		{"a damaged row does not stop a state version from closing the good jobs", testDamagedClose},
 		{"final version after a final write", testFinalVersionAfterFinal},
 		{"an intermediate version is not recorded", testFinalVersionIntermediate},

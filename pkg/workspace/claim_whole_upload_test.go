@@ -374,8 +374,8 @@ type movedTx struct {
 	base workspace.StateVersionID
 }
 
-func (m movedTx) CurrentVersion(context.Context) (workspace.StateVersionID, error) {
-	return m.base, nil
+func (m movedTx) CurrentVersion(context.Context) (workspace.StateVersionID, workspace.ClientEncrypted, error) {
+	return m.base, workspace.ClientEncryptedNo, nil
 }
 
 // TestWholeReadOfAnotherState proves that the job gets no state when the current
@@ -511,4 +511,114 @@ func TestWholeUnlockedBody(t *testing.T) {
 	if after := listStateBlobs(t, f.blobs, f.ws.ID); len(after) != len(before) {
 		t.Fatalf("blobs after refusal = %v, before %v", after, before)
 	}
+}
+
+// TestWholeTakeReadsAnUnknownEncryption proves that a claim of the whole workspace
+// refuses a workspace whose store does not know whether the client encrypted the state,
+// that nothing is stored, and that after the server reads the stored state and records
+// the answer the claim succeeds, also for a state that the client encrypted.
+func TestWholeTakeReadsAnUnknownEncryption(t *testing.T) {
+	t.Parallel()
+
+	const encrypted = `{"serial":7,"lineage":"l1","meta":{"key":"x"},"encrypted_data":"c2VjcmV0","encryption_version":"v0"}`
+
+	for name, tt := range map[string]struct {
+		content string
+		want    workspace.ClientEncrypted
+	}{
+		"plain":     {strictBase(), workspace.ClientEncryptedNo},
+		"encrypted": {encrypted, workspace.ClientEncryptedYes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			checkWholeTakeReadsAnUnknownEncryption(t, tt.content, tt.want)
+		})
+	}
+}
+
+// checkWholeTakeReadsAnUnknownEncryption runs one case of TestWholeTakeReadsAnUnknownEncryption.
+func checkWholeTakeReadsAnUnknownEncryption(t *testing.T, content string, want workspace.ClientEncrypted) {
+	t.Helper()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	lockForApply(t, f)
+
+	if err := f.push(t, newState("l1", 7, content), content); err != nil {
+		t.Fatalf("push base: %v", err)
+	}
+
+	if _, err := f.svc.Unlock(t.Context(), f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+
+	f.store.forgetEncryption(f.ws.ID)
+
+	cur := currentOf(t, f)
+	req := wholeclaim.Request{
+		JobID: "job-a", PlanID: claimplantest.ManagedID("job-a"), Base: cur.ID, NoState: false, At: *f.now,
+	}
+	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
+
+	take := func(bit workspace.ClientEncrypted) error {
+		store := bitClaims{MemoryClaimStore: f.claims, bit: bit}
+
+		return store.WithClaims(t.Context(), f.ws.ID, fence, func(tx workspace.ClaimTx) error {
+			_, err := wholeclaim.Take(t.Context(), tx, req)
+
+			return err
+		})
+	}
+
+	if err := take(workspace.ClientEncryptedUnknown); !errors.Is(err, wholeclaim.ErrEncryptionUnknown) {
+		t.Fatalf("take with an unknown bit = %v, want ErrEncryptionUnknown", err)
+	}
+
+	claims, err := f.claims.ListClaims(t.Context(), f.ws.ID)
+	if err != nil || len(claims) != 0 {
+		t.Fatalf("claims after the refusal = %+v, %v; want none", claims, err)
+	}
+
+	if err := f.svc.FindClientEncryption(t.Context(), f.ws.ID, fence); err != nil {
+		t.Fatalf("FindClientEncryption = %v", err)
+	}
+
+	if got := currentOf(t, f).ClientEncrypted; got != want {
+		t.Fatalf("stored bit = %d, want %d", got, want)
+	}
+
+	if err := take(want); err != nil {
+		t.Fatalf("take after the record = %v", err)
+	}
+}
+
+// bitClaims wraps a memory claim store and reports bit as the client-encryption bit of
+// the current state version in each transaction.
+type bitClaims struct {
+	*workspace.MemoryClaimStore
+
+	bit workspace.ClientEncrypted
+}
+
+// WithClaims implements workspace.ClaimStore.
+func (b bitClaims) WithClaims(
+	ctx context.Context, ws workspace.ID, fence namespace.Fence, fn func(tx workspace.ClaimTx) error,
+) error {
+	return b.MemoryClaimStore.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error {
+		return fn(bitTx{ClaimTx: tx, bit: b.bit})
+	})
+}
+
+// bitTx reports bit for the current state version.
+type bitTx struct {
+	workspace.ClaimTx
+
+	bit workspace.ClientEncrypted
+}
+
+// CurrentVersion implements workspace.ClaimTx.
+func (t bitTx) CurrentVersion(ctx context.Context) (workspace.StateVersionID, workspace.ClientEncrypted, error) {
+	id, _, err := t.ClaimTx.CurrentVersion(ctx)
+
+	return id, t.bit, err
 }

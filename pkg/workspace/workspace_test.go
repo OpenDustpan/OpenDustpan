@@ -1272,6 +1272,32 @@ func (m *memStore) CurrentStateVersion(_ context.Context, id workspace.ID) (work
 	return m.versions[cur], nil
 }
 
+// RecordClientEncrypted implements workspace.StateStore: it sets the bit of a finalized
+// version that has none.
+func (m *memStore) RecordClientEncrypted(
+	_ context.Context, sv workspace.StateVersion, fence namespace.Fence,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if !sv.ClientEncrypted.Known() {
+		return workspace.ErrInvalidState
+	}
+
+	if err := m.checkFence(fence); err != nil {
+		return err
+	}
+
+	stored, ok := m.versions[sv.ID]
+	if ok && stored.Status == workspace.StatusFinalized && stored.Workspace == sv.Workspace &&
+		stored.Content == sv.Content && !stored.ClientEncrypted.Known() {
+		stored.ClientEncrypted = sv.ClientEncrypted
+		m.versions[sv.ID] = stored
+	}
+
+	return nil
+}
+
 // CountPendingStateVersions implements workspace.StateStore: how many
 // pending versions the workspace holds. A workspace that does not exist
 // holds none.
@@ -6039,6 +6065,17 @@ func (m *memStore) entriesWhere(keep func(audit.Entry) bool) []audit.Entry {
 	defer m.mu.Unlock()
 
 	return slices.DeleteFunc(slices.Clone(m.released), func(e audit.Entry) bool { return !keep(e) })
+}
+
+// forgetEncryption removes the bit of the current version of id, as a restore of a
+// portable backup does.
+func (m *memStore) forgetEncryption(id workspace.ID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sv := m.versions[m.current[id]]
+	sv.ClientEncrypted = workspace.ClientEncryptedUnknown
+	m.versions[sv.ID] = sv
 }
 
 // checkFence rejects a write to an unknown namespace or a stale failover
