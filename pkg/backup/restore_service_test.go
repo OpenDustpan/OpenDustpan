@@ -173,6 +173,13 @@ type devLiveState struct {
 	jobs backup.JobChanges
 	// runners is what each swap reports for the runners.
 	runners backup.RunnerChanges
+	// issuerKeys is what each swap reports for the issuer keys.
+	issuerKeys backup.IssuerKeyChanges
+	shreds     backup.ShredChanges
+	// waited is what each swap reports for the notifications.
+	waited backup.EndedNotifications
+	// retracted is what each swap reports for the profile revisions.
+	retracted backup.RetractionChanges
 	// order, when set, logs "strip-detect", "strip-remove", "record" and
 	// "apply" in the order the service calls them.
 	order *orderLog
@@ -385,6 +392,10 @@ func (l *restoreServiceLive) swapWithReport(ctx context.Context) (backup.KeepAcc
 		Jobs:                l.dev.jobs,
 		HeldUnits:           slices.Clone(l.dev.heldUnits),
 		Runners:             l.dev.runners,
+		Shreds:              l.dev.shreds,
+		IssuerKeys:          l.dev.issuerKeys,
+		Notifications:       l.dev.waited,
+		Retractions:         l.dev.retracted,
 	}
 	l.mu.Unlock()
 
@@ -2280,24 +2291,37 @@ func noRunnerChanges() backup.RunnerChanges {
 	return none
 }
 
+// noShredChanges returns the changes of a swap that removed nothing again.
+func noShredChanges() backup.ShredChanges {
+	return backup.ShredChanges{PurgedUnits: 0, RedactedItems: 0, StoppedRecords: 0}
+}
+
+// noIssuerKeyChanges returns the changes of a swap that changed no signing key.
+func noIssuerKeyChanges() backup.IssuerKeyChanges {
+	return backup.IssuerKeyChanges{EndedKeys: 0, KeptKeys: 0, NewKeyNamespaces: 0, ActiveKeys: 0}
+}
+
+// noRetractions returns the result of a swap that found no profile revision
+// that somebody retracted after the backup.
+func noRetractions() backup.RetractionChanges {
+	return backup.RetractionChanges{
+		Kept: 0, ChangedReplacements: 0, RefusedTags: 0, OtherDocuments: 0, Revisions: nil,
+	}
+}
+
+// noNotifications returns the result of a swap that ended no notification.
+func noNotifications() backup.EndedNotifications {
+	return backup.EndedNotifications{WaitingDeliveries: 0, UnroutedNotifications: 0}
+}
+
 // emptyReport returns a strip report that names no removal.
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
-		LeftOutJobs:     nil,
-		Principals:      nil,
-		OtherPrincipals: 0,
-		OtherCounts:     nil,
-		Classes:         nil,
-		Approvers:       nil,
-		Warnings:        nil,
-		PreBackupFound:  nil,
-		NotHeld:         nil,
-		UnprovenKey:     nil,
-		HeldUnits:       nil,
-		MoreHeldUnits:   false,
-		Runners:         nil,
-		ErrorCode:       "",
-		Jobs:            nil,
+		LeftOutJobs: nil,
+		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
+		PreBackupFound: nil, NotHeld: nil, UnprovenKey: nil, Runners: nil, Shreds: nil, IssuerKeys: nil,
+		Notifications: nil, Retractions: nil, ErrorCode: "",
+		Jobs: nil, HeldUnits: nil, MoreHeldUnits: false,
 	}
 }
 
@@ -2337,6 +2361,8 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 			heldUnits:     nil,
 			jobs:          backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
 			runners:       noRunnerChanges(),
+			issuerKeys:    noIssuerKeyChanges(),
+			shreds:        noShredChanges(),
 			order:         nil,
 			appendErr:     nil,
 			finishErr:     nil,
@@ -2346,6 +2372,8 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 			records:       nil,
 			appends:       nil,
 			discards:      0,
+			waited:        noNotifications(),
+			retracted:     noRetractions(),
 		},
 		ops:        durabletest.NewMem().Store(),
 		opsClock:   nil,

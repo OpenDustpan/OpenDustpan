@@ -205,7 +205,21 @@ func TestStoppedRestoreReportsTheChanges(t *testing.T) {
 		ActiveRunners: 2, OpenJoinTokens: 1,
 	}
 	jobs := backup.JobChanges{Canceled: 2, Failed: 1, LockedWorkspaces: 1}
-	kept := backup.KeepAccessResult{ExpiredUpdateLeases: 0, HeldUnits: nil, Jobs: jobs, Runners: want}
+	kept := backup.KeepAccessResult{
+		ExpiredUpdateLeases: 0, HeldUnits: nil,
+		Jobs:          jobs,
+		Runners:       want,
+		Shreds:        backup.ShredChanges{PurgedUnits: 0, RedactedItems: 0, StoppedRecords: 0},
+		IssuerKeys:    backup.IssuerKeyChanges{EndedKeys: 0, KeptKeys: 0, NewKeyNamespaces: 0, ActiveKeys: 0},
+		Notifications: backup.EndedNotifications{WaitingDeliveries: 0, UnroutedNotifications: 0},
+		Retractions: backup.RetractionChanges{
+			Kept:                0,
+			ChangedReplacements: 0,
+			RefusedTags:         0,
+			OtherDocuments:      0,
+			Revisions:           nil,
+		},
+	}
 
 	for name, tc := range map[string]struct {
 		result []byte
@@ -226,6 +240,44 @@ func TestStoppedRestoreReportsTheChanges(t *testing.T) {
 			text, report := backup.StoppedRestoreEnd(op)
 			checkStoppedRestoreReport(t, tc.want, tc.jobs, text, report)
 		})
+	}
+}
+
+// TestRestoreFailedAfterItsSwapReportsTheIssuerKeys proves that a restore that
+// fails after its swap reports what it did with the signing keys, with the
+// warnings: its data is live, so an operator must act on them.
+func TestRestoreFailedAfterItsSwapReportsTheIssuerKeys(t *testing.T) {
+	t.Parallel()
+
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
+	id := backup.MintRestoreID()
+	want := backup.IssuerKeyChanges{EndedKeys: 1, KeptKeys: 0, NewKeyNamespaces: 1, ActiveKeys: 2}
+	setup.live.dev.issuerKeys = want
+	setup.live.cleanupErr = backup.ErrRestoreBusy
+
+	if err := setup.service.Start(t.Context(), id, startRequestOf(setup.id)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	waitCleanupTicks(t, setup, id)
+
+	if err := runRestoreTick(t.Context(), t, setup); err != nil {
+		t.Fatalf("last tick: %v, want the end of the restore", err)
+	}
+
+	row, err := setup.live.GetRestore(t.Context(), id)
+	if err != nil || row.State != backup.RestoreFailed {
+		t.Fatalf("restore: state %q, error %v, want failed", row.State, err)
+	}
+
+	if row.DevReport == nil || row.DevReport.IssuerKeys == nil || *row.DevReport.IssuerKeys != want {
+		t.Fatalf("report of the failed restore = %+v, want the issuer keys %+v", row.DevReport, want)
+	}
+
+	for _, code := range []backup.RestoreWarningCode{backup.WarnIssuerKeysActive, backup.WarnIssuerKeysNew} {
+		if !slices.Contains(row.DevReport.Warnings, code) {
+			t.Errorf("warnings = %q, want %q", row.DevReport.Warnings, code)
+		}
 	}
 }
 
@@ -367,4 +419,44 @@ func operationIDOf(ctx context.Context, t *testing.T, setup *restoreServiceSetup
 	t.Fatalf("no operation for restore %s", id)
 
 	return ""
+}
+
+func TestRestoreReportsShreds(t *testing.T) {
+	t.Parallel()
+
+	want := backup.ShredChanges{PurgedUnits: 1, RedactedItems: 2, StoppedRecords: 3}
+	setup := newRestoreServiceSetup(t)
+	setup.live.dev.shreds = want
+	id, err := startRestoreOf(t, setup, plainRestore())
+	if err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+	row := waitRestoreEnd(t, setup.regs, id)
+	if row.State != backup.RestoreSucceeded || row.DevReport == nil || row.DevReport.Shreds == nil ||
+		*row.DevReport.Shreds != want {
+		t.Fatalf("state %q, report %+v, want success with shreds %+v", row.State, row.DevReport, want)
+	}
+}
+
+func TestRestoreReportsShredsAfterCleanupFailure(t *testing.T) {
+	t.Parallel()
+	want := backup.ShredChanges{PurgedUnits: 1, RedactedItems: 2, StoppedRecords: 3}
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
+	setup.live.dev.shreds = want
+	setup.live.cleanupErr = backup.ErrRestoreBusy
+	id := backup.MintRestoreID()
+	if err := setup.service.Start(t.Context(), id, startRequestOf(setup.id)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+	waitCleanupTicks(t, setup, id)
+	if err := runRestoreTick(t.Context(), t, setup); err != nil {
+		t.Fatalf("last tick: %v", err)
+	}
+	row, err := setup.live.GetRestore(t.Context(), id)
+	if err != nil || row.State != backup.RestoreFailed {
+		t.Fatalf("restore state %q, error %v, want failed", row.State, err)
+	}
+	if row.DevReport == nil || row.DevReport.Shreds == nil || *row.DevReport.Shreds != want {
+		t.Fatalf("report %+v, want shreds %+v", row.DevReport, want)
+	}
 }

@@ -75,7 +75,9 @@ type revisionEntry struct {
 
 // retractionEntry is the record of a retracted revision.
 type retractionEntry struct {
-	Replacement int    `json:"replacement"`
+	// Replacement is absent when a restore kept the revision retracted and the
+	// profile had no other revision that was not retracted.
+	Replacement int    `json:"replacement,omitempty"`
 	Reason      string `json:"reason"`
 	RetractedBy string `json:"retractedBy"`
 	RetractedAt string `json:"retractedAt"`

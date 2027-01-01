@@ -341,3 +341,21 @@ func ParseStateBlobKey(key blob.Key) (StateBlobKey, error) {
 // stateBlobKeyParts is the number of parts of a whole state content key:
 // "namespaces", the namespace ID, "tofu", then the three parts of the rest.
 const stateBlobKeyParts = 3 + stateKeyRestParts
+
+// BlobPrefix returns the prefix of every state blob of the workspace id in the namespace
+// with the ID ns. It returns blob.ErrInvalidKey for an ID that is not one
+// segment of a key, so that the prefix never reaches another unit.
+func BlobPrefix(ns namespace.ID, id ID) (string, error) {
+	dir, err := blob.NamespacePrefix(ns)
+	if err != nil {
+		return "", fmt.Errorf("prefix of the state blobs: %w", err)
+	}
+
+	dir += stateBlobDir + id.String()
+
+	if _, err := blob.ParseKey(dir); err != nil || strings.Contains(id.String(), "/") {
+		return "", fmt.Errorf("prefix of the state blobs: %w: the ID is not one segment of a key", blob.ErrInvalidKey)
+	}
+
+	return dir + "/", nil
+}

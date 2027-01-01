@@ -7149,6 +7149,58 @@ func (q *Queries) DeleteStateVersionsOfWorkspace(ctx context.Context, workspaceI
 	return err
 }
 
+const deleteStoppedRedaction = `-- name: DeleteStoppedRedaction :exec
+DELETE FROM redactions
+WHERE redactions.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+  AND redactions.tool = $2 AND redactions.unit_id = $3
+  AND redactions.kind = $4 AND redactions.item_id = $5
+  AND NOT EXISTS (SELECT 1 FROM redaction_targets AS t WHERE t.redaction_id = redactions.id)
+`
+
+type DeleteStoppedRedactionParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+	Kind      string
+	ItemID    string
+}
+
+// Deletes the record of an item that has no shred target: a restore stopped it,
+// and it removed nothing. The caller checks the fence and stores the record of
+// a real redaction in the same transaction.
+func (q *Queries) DeleteStoppedRedaction(ctx context.Context, arg DeleteStoppedRedactionParams) error {
+	_, err := q.db.Exec(ctx, deleteStoppedRedaction,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.Kind,
+		arg.ItemID,
+	)
+	return err
+}
+
+const deleteStoppedTombstone = `-- name: DeleteStoppedTombstone :exec
+DELETE FROM tombstones
+WHERE tombstones.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+  AND tombstones.owner_kind = 'unit' AND tombstones.tool = $2
+  AND tombstones.unit_id = $3
+  AND NOT EXISTS (SELECT 1 FROM tombstone_targets AS t WHERE t.tombstone_id = tombstones.id)
+`
+
+type DeleteStoppedTombstoneParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+// Deletes the record of a unit that has no shred target: a restore stopped it,
+// and it removed nothing. The caller checks the fence and stores the record of
+// a real purge in the same transaction.
+func (q *Queries) DeleteStoppedTombstone(ctx context.Context, arg DeleteStoppedTombstoneParams) error {
+	_, err := q.db.Exec(ctx, deleteStoppedTombstone, arg.Namespace, arg.Tool, arg.UnitID)
+	return err
+}
+
 const deleteSupersededMark = `-- name: DeleteSupersededMark :execrows
 DELETE FROM checkpoint_supersedes
 WHERE stack_id = $1 AND blob_key = $2
@@ -16687,6 +16739,54 @@ func (q *Queries) GetTokenOwner(ctx context.Context, id string) (GetTokenOwnerRo
 	return i, err
 }
 
+const getTombstoneOfUnit = `-- name: GetTombstoneOfUnit :one
+SELECT t.id, n.name AS namespace, t.tool, t.unit_id, t.actor_subject, t.actor_token_id, t.actor_job_id,
+       t.audit_hash, t.item_key_ids, t.prefixes, t.purged_at_ms
+FROM tombstones AS t
+JOIN namespaces AS n ON n.id = t.namespace_id
+WHERE n.name = $1 AND t.owner_kind = 'unit' AND t.tool = $2 AND t.unit_id = $3
+`
+
+type GetTombstoneOfUnitParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+type GetTombstoneOfUnitRow struct {
+	ID           string
+	Namespace    string
+	Tool         string
+	UnitID       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	AuditHash    string
+	ItemKeyIds   string
+	Prefixes     string
+	PurgedAtMs   int64
+}
+
+// The record keeps the ID of its namespace, so the name is the current one.
+func (q *Queries) GetTombstoneOfUnit(ctx context.Context, arg GetTombstoneOfUnitParams) (GetTombstoneOfUnitRow, error) {
+	row := q.db.QueryRow(ctx, getTombstoneOfUnit, arg.Namespace, arg.Tool, arg.UnitID)
+	var i GetTombstoneOfUnitRow
+	err := row.Scan(
+		&i.ID,
+		&i.Namespace,
+		&i.Tool,
+		&i.UnitID,
+		&i.ActorSubject,
+		&i.ActorTokenID,
+		&i.ActorJobID,
+		&i.AuditHash,
+		&i.ItemKeyIds,
+		&i.Prefixes,
+		&i.PurgedAtMs,
+	)
+	return i, err
+}
+
 const getTrigger = `-- name: GetTrigger :one
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
     t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
@@ -20535,7 +20635,7 @@ type InsertProfileRetractionParams struct {
 	NamespaceID   string
 	ProfileID     string
 	Number        int64
-	Replacement   int64
+	Replacement   pgtype.Int8
 	Reason        string
 	RetractedBy   string
 	RetractedAtMs int64
@@ -21601,6 +21701,78 @@ func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) (int
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const insertTombstone = `-- name: InsertTombstone :execrows
+INSERT INTO tombstones (
+    id, namespace_id, namespace_name, owner_kind, tool, unit_id, actor_subject, actor_token_id, actor_job_id, audit_hash,
+    item_key_ids, prefixes, purged_at_ms
+)
+SELECT $1::text, n.id, n.name, 'unit', $2::text, $3::text, $4::text,
+       $5::text, $6::text, $7::text, $8::text,
+       $9::text, $10::bigint
+FROM namespaces AS n
+WHERE n.name = $11
+ON CONFLICT DO NOTHING
+`
+
+type InsertTombstoneParams struct {
+	ID           string
+	Tool         string
+	UnitID       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	AuditHash    string
+	ItemKeyIds   string
+	Prefixes     string
+	PurgedAtMs   int64
+	Namespace    string
+}
+
+// The caller checks the fence in the same transaction. A second record of the
+// same unit is not written: the caller reads the stored record.
+func (q *Queries) InsertTombstone(ctx context.Context, arg InsertTombstoneParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertTombstone,
+		arg.ID,
+		arg.Tool,
+		arg.UnitID,
+		arg.ActorSubject,
+		arg.ActorTokenID,
+		arg.ActorJobID,
+		arg.AuditHash,
+		arg.ItemKeyIds,
+		arg.Prefixes,
+		arg.PurgedAtMs,
+		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertTombstoneTarget = `-- name: InsertTombstoneTarget :exec
+INSERT INTO tombstone_targets (tombstone_id, ordinal, kind, ref, state, done_at_ms, attempts, last_try_at_ms, last_error)
+VALUES ($1, $2, $3, $4, 'pending', 0, 0, 0, '')
+`
+
+type InsertTombstoneTargetParams struct {
+	TombstoneID string
+	Ordinal     int64
+	Kind        string
+	Ref         string
+}
+
+// The caller checks the fence in the same transaction.
+func (q *Queries) InsertTombstoneTarget(ctx context.Context, arg InsertTombstoneTargetParams) error {
+	_, err := q.db.Exec(ctx, insertTombstoneTarget,
+		arg.TombstoneID,
+		arg.Ordinal,
+		arg.Kind,
+		arg.Ref,
+	)
+	return err
 }
 
 const insertTrustBundle = `-- name: InsertTrustBundle :exec
@@ -23416,6 +23588,34 @@ func (q *Queries) ListAwaitingJobsOfUnit(ctx context.Context, arg ListAwaitingJo
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBackupTargets = `-- name: ListBackupTargets :many
+SELECT DISTINCT target
+FROM backups
+WHERE target <> ''
+ORDER BY target
+`
+
+// Each backup target that a backup of this installation names, one time.
+func (q *Queries) ListBackupTargets(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listBackupTargets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var target string
+		if err := rows.Scan(&target); err != nil {
+			return nil, err
+		}
+		items = append(items, target)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -32391,6 +32591,51 @@ func (q *Queries) ListTempAdminsAwaitingReview(ctx context.Context) ([]TempAdmin
 			&i.Reason,
 			&i.EndedAtMs,
 			&i.ReviewOpenedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTombstoneTargets = `-- name: ListTombstoneTargets :many
+SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.last_error
+FROM tombstone_targets AS t
+WHERE t.tombstone_id = $1
+ORDER BY t.ordinal
+`
+
+type ListTombstoneTargetsRow struct {
+	Ordinal     int64
+	Ref         string
+	State       string
+	DoneAtMs    int64
+	Attempts    int64
+	LastTryAtMs int64
+	LastError   string
+}
+
+func (q *Queries) ListTombstoneTargets(ctx context.Context, tombstoneID string) ([]ListTombstoneTargetsRow, error) {
+	rows, err := q.db.Query(ctx, listTombstoneTargets, tombstoneID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTombstoneTargetsRow
+	for rows.Next() {
+		var i ListTombstoneTargetsRow
+		if err := rows.Scan(
+			&i.Ordinal,
+			&i.Ref,
+			&i.State,
+			&i.DoneAtMs,
+			&i.Attempts,
+			&i.LastTryAtMs,
+			&i.LastError,
 		); err != nil {
 			return nil, err
 		}

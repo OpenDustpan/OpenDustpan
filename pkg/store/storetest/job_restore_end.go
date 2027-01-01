@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -428,8 +429,10 @@ func checkBothCounts(t *testing.T, s RestoreStore, kind RestoreKind) {
 	want := noChanges()
 	want.Jobs.Canceled, want.Runners.RetiredRunners = 1, 1
 
-	if kept.Jobs != want.Jobs || kept.Runners != want.Runners || kept.ExpiredUpdateLeases != 0 ||
-		len(kept.HeldUnits) != 0 {
+	if len(kept.HeldUnits) == 0 {
+		kept.HeldUnits = nil
+	}
+	if !reflect.DeepEqual(kept, want) {
 		t.Errorf("counts = %+v, want %+v", kept, want)
 	}
 }

@@ -230,10 +230,20 @@ func (s *Store) inFencedAuditedTx(
 	return s.inFencedAuditedTxThen(ctx, fence, e, fn, noLastStep)
 }
 
-// inFencedAuditedTxThen is inFencedAuditedTx with a last step. last runs after the append, as the last step
-// of the transaction, for example to store the answer of a keyed request.
+// inFencedAuditedTxThen is inFencedAuditedTx with a last step.
+// last runs after the append, as the last step of the transaction, for example
+// to store the answer of a keyed request.
 func (s *Store) inFencedAuditedTxThen(
 	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn, last func(q *db.Queries) error,
+) error {
+	return s.inFencedAuditedTxOfEntry(ctx, fence, e, fn, func(q *db.Queries, _ audit.Entry) error { return last(q) })
+}
+
+// inFencedAuditedTxOfEntry is inFencedAuditedTxThen whose last step also gets
+// the stored entry, with its hash.
+func (s *Store) inFencedAuditedTxOfEntry(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(q *db.Queries) error,
+	last func(q *db.Queries, written audit.Entry) error,
 ) error {
 	if err := checkFencedEntry(fence, *e); err != nil {
 		return err
@@ -244,11 +254,12 @@ func (s *Store) inFencedAuditedTxThen(
 			return err
 		}
 
-		if _, err := appendAuditEntry(ctx, q, *e); err != nil {
+		written, err := appendAuditEntry(ctx, q, *e)
+		if err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
-		return last(q)
+		return last(q, written)
 	})
 }
 
