@@ -26,14 +26,10 @@ func (s *Spec) CheckDisplay() error {
 			return err
 		}
 		outputs += len(st.Outputs)
-		if s.Unit.Tool() == "pulumi" && s.Operation == OperationPlan && (stepoutput.Unsafe(st.Args) ||
-			(stepoutput.Structured(st.Args) && (len(st.Outputs) != 1 || !st.Outputs[0].FromStep()))) {
-			return fmt.Errorf("%w: the Pulumi plan has an unsafe flag", ErrInvalid)
+		if s.Unit.Tool() == stepoutput.Pulumi && st.unsafePulumi(s.Operation) {
+			return fmt.Errorf("%w: the Pulumi step has an unsafe flag", ErrInvalid)
 		}
 		for _, o := range st.Outputs {
-			if s.Unit.Tool() == "pulumi" && stepoutput.Unsafe(o.args) {
-				return fmt.Errorf("%w: unsafe Pulumi output program", ErrInvalid)
-			}
 			if !o.FromStep() {
 				continue
 			}
@@ -52,8 +48,22 @@ func (s *Spec) CheckDisplay() error {
 func (s *Spec) displayStep(st *Step) bool {
 	e := s.Execution()
 	return s.Executor == ExecutorRunner && s.Operation == OperationPlan && s.Purpose == "" &&
-		s.Unit.Tool() == "pulumi" && e.StepsOrigin() == DefaultOrigin() &&
-		st.Name == "preview" && st.Role == RoleTool && st.Phase == PhasePlan &&
-		!st.ChangesResources && !st.AllowFailure && st.Dir == "" &&
+		s.Unit.Tool() == stepoutput.Pulumi && e.StepsOrigin() == DefaultOrigin() &&
+		st.previewStep() &&
 		stepoutput.Preview(s.Unit.String(), s.Unit.Namespace().String(), st.Args)
+}
+
+func (st *Step) unsafePulumi(op Operation) bool {
+	for _, o := range st.Outputs {
+		if stepoutput.Unsafe(o.args) {
+			return true
+		}
+	}
+	return op == OperationPlan && (stepoutput.Unsafe(st.Args) ||
+		(stepoutput.Structured(st.Args) && (len(st.Outputs) != 1 || !st.Outputs[0].FromStep())))
+}
+
+func (st *Step) previewStep() bool {
+	return st.Name == "preview" && st.Role == RoleTool && st.Phase == PhasePlan &&
+		!st.ChangesResources && !st.AllowFailure && st.Dir == ""
 }

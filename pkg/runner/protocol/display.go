@@ -3,7 +3,6 @@ package protocol
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"opendustpan.org/opendustpan/internal/stepoutput"
 )
@@ -19,7 +18,7 @@ func (o *Output) UnmarshalJSON(data []byte) error {
 	type wire Output
 	var value wire
 	if err := json.Unmarshal(data, &value); err != nil {
-		return fmt.Errorf("decode output: %w", err)
+		return ErrDisplay
 	}
 	*o = Output(value)
 	return nil
@@ -37,18 +36,18 @@ func (a *Assignment) CheckDisplay() error {
 
 // CheckStepDisplay checks a step against its assignment at the point of use.
 func (a *Assignment) CheckStepDisplay(s *Step) error {
-	if a.Tool == "pulumi" && (stepoutput.Unsafe(s.Args) ||
+	if a.Tool == stepoutput.Pulumi && (stepoutput.Unsafe(s.Args) ||
 		(stepoutput.Structured(s.Args) && (len(s.Outputs) != 1 || !s.Outputs[0].StandardOutput))) {
 		return ErrDisplay
 	}
 	for _, o := range s.Outputs {
-		if a.Tool == "pulumi" && stepoutput.Unsafe(o.Args) {
+		if a.Tool == stepoutput.Pulumi && stepoutput.Unsafe(o.Args) {
 			return ErrDisplay
 		}
 		if !o.StandardOutput {
 			continue
 		}
-		if o.Kind != "plan-display" || o.Path != "" || o.Args != nil || o.Needed || !a.displayStep(s) {
+		if !o.displayOnly() || !a.displayStep(s) {
 			return ErrDisplay
 		}
 	}
@@ -56,8 +55,8 @@ func (a *Assignment) CheckStepDisplay(s *Step) error {
 }
 
 func (a *Assignment) displayStep(s *Step) bool {
-	if a.Tool != "pulumi" || a.Phase != "plan" || a.Sweep != "" || a.Plan != nil ||
-		s.Name != "preview" || s.Role != "tool" || s.Dir != "" || s.AllowFailure || s.ChangesResources || s.CountResources ||
+	if a.Tool != stepoutput.Pulumi || a.Phase != "plan" || a.Sweep != "" || a.Plan != nil ||
+		!s.previewStep() ||
 		!stepoutput.Preview(a.Unit, a.Namespace, s.Args) {
 		return false
 	}
@@ -66,4 +65,13 @@ func (a *Assignment) displayStep(s *Step) bool {
 		outputs += len(a.Steps[i].Outputs)
 	}
 	return outputs == 1 && len(s.Outputs) == 1
+}
+
+func (s *Step) previewStep() bool {
+	return s.Name == "preview" && s.Role == "tool" && s.Dir == "" && !s.AllowFailure && !s.ChangesResources &&
+		!s.CountResources
+}
+
+func (o *Output) displayOnly() bool {
+	return o.Kind == "plan-display" && o.Path == "" && o.Args == nil && !o.Needed
 }

@@ -462,9 +462,10 @@ func TestLauncherRefusesStandardOutput(t *testing.T) {
 			st.Outputs = []protocol.Output{
 				{Kind: "plan-display", StandardOutput: true, Args: nil, Path: "", Needed: false},
 			}
-			r := planRun(t, st)
+			valid := assignmentOf("job-1", "plan")
+			valid.Tool, valid.Unit, valid.Steps = "pulumi", "pulumi:acme/web/dev", []protocol.Step{st}
+			r := guardRun(t, newGuardTransport(), valid)
 			a := &r.sess.Assignment
-			a.Phase, a.Tool, a.Unit = "plan", "pulumi", "pulumi:acme/web/dev"
 			s := &a.Steps[0]
 			if change != nil {
 				change(a, s)

@@ -330,6 +330,7 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	// the failure without using any step or credential from the assignment.
 	var sr struct {
 		protocol.SessionResponse
+
 		Assignment json.RawMessage `json:"assignment"`
 	}
 	if err = json.Unmarshal(resp.Body, &sr); err != nil || sr.Session == "" || len(sr.Assignment) == 0 {
@@ -346,15 +347,6 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 		return nil, fmt.Errorf("%w: the assignment is not valid", ErrRefused)
 	}
 	return &sess, nil
-}
-
-func (s *Session) refuseDisplay(ctx context.Context) error {
-	var failure protocol.Finish
-	failure.Message = protocol.ErrDisplay.Error()
-	if err := s.Finish(ctx, failure); err != nil {
-		return fmt.Errorf("%w: %w: report the refusal: %w", ErrRefused, protocol.ErrDisplay, err)
-	}
-	return fmt.Errorf("%w: %w", ErrRefused, protocol.ErrDisplay)
 }
 
 // ClaimKey returns the key of the claim that the session runs: its job and
@@ -703,4 +695,13 @@ func (s *Session) noContent(ctx context.Context, what, path string, body any) er
 // number filled in.
 func StepPath(pattern, step string, seq int) string {
 	return strings.NewReplacer("{step}", step, "{seq}", strconv.Itoa(seq)).Replace(pattern)
+}
+
+func (s *Session) refuseDisplay(ctx context.Context) error {
+	var failure protocol.Finish
+	failure.Message = protocol.ErrDisplay.Error()
+	if err := s.Finish(ctx, failure); err != nil {
+		return fmt.Errorf("%w: %w: report the refusal: %w", ErrRefused, protocol.ErrDisplay, err)
+	}
+	return fmt.Errorf("%w: %w", ErrRefused, protocol.ErrDisplay)
 }

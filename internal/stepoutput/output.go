@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+// Pulumi is the only tool that can declare a display from its step.
+const Pulumi = "pulumi"
+
 var stackName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}(/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}){2}$`)
 
 // Preview matches the complete server command and the stack of the assignment.
@@ -93,8 +96,14 @@ func checkSource(fields map[string]json.RawMessage) error {
 		if (path != nil && string(path) != `""`) || args[0] != '[' || len(bytes.TrimSpace(args[1:len(args)-1])) == 0 {
 			return errSource
 		}
-	case path == nil || path[0] != '"' || string(path) == `""`:
-		return errSource
+	default:
+		if !fileSource(path) {
+			return errSource
+		}
 	}
 	return nil
+}
+
+func fileSource(path json.RawMessage) bool {
+	return len(path) > 0 && path[0] == '"' && string(path) != `""`
 }

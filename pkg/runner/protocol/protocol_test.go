@@ -2,6 +2,7 @@ package protocol_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -311,6 +312,7 @@ func roundTripOutput(t *testing.T, needed bool) (bool, protocol.Output) {
 func TestStandardOutputSources(t *testing.T) {
 	t.Parallel()
 	for _, fields := range []string{
+		`"standardOutput":true,"needed":"no"`,
 		`"standardOutput":false`, `"standardOutput":null`, `"standardOutput":true,"path":""`,
 		`"standardOutput":true,"args":[]`, `"standardOutput":true,"args":null`,
 		`"standardOutput":true,"standardOutput":true`, `"ſtandardOutput":true`,
@@ -318,7 +320,13 @@ func TestStandardOutputSources(t *testing.T) {
 		`"args":[]`, `"args":0`, `"path":""`, `"needed":true`,
 	} {
 		var o protocol.Output
-		if err := json.Unmarshal([]byte(`{"kind":"plan-display",`+fields+`}`), &o); err == nil {
+		if err := json.Unmarshal(
+			[]byte(`{"kind":"plan-display",`+fields+`}`),
+			&o,
+		); !errors.Is(
+			err,
+			protocol.ErrDisplay,
+		) {
 			t.Errorf("accepted %s", fields)
 		}
 	}
