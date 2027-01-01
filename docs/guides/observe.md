@@ -179,8 +179,10 @@ is its live copy.
 `dustpan_audit_sink_lag_entries` holds the count of entries a sink has not
 delivered yet, or 0 when the sink is up to date.
 The server sets both lag gauges to 0 when it starts, and sets the measured
-value after each delivery round of the sink. So a sink with undelivered
-entries can show 0 until its first round ends.
+value after each delivery round of the sink. A process that does not ship the
+sink measures it at the same interval. The value is for the whole installation,
+so take the maximum over several processes, not the sum.
+A sink with undelivered entries can show 0 until its first round ends.
 A sink has no series in `dustpan_audit_sink_entries_total` until it accepts its
 first entry.
 Alert when it keeps growing: the sink falls behind.
@@ -197,7 +199,7 @@ groups:
         annotations:
           summary: An OpenDustpan audit sink refused an entry it cannot hold
       - alert: DustpanAuditSinkLagging
-        expr: dustpan_audit_sink_lag_entries > 50
+        expr: max by (sink) (dustpan_audit_sink_lag_entries) > 50
         labels:
           severity: warning
         annotations:
