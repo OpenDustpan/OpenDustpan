@@ -35,7 +35,7 @@ func collectionScope(t *testing.T) (scopeFixture, *collection.Service, deletedRe
 
 	f.authz = authz
 
-	return f, svc, newDeletedReadScope(authz, svc)
+	return f, svc, newDeletedReadScope(authz, svc, nil)
 }
 
 // makeCollection creates the collection name in ns and returns its object with
@@ -154,7 +154,7 @@ func TestDeletedReadScopeCollectionGrant(t *testing.T) {
 		},
 		{
 			name: "no collection port", subject: "carla", ns: "acme",
-			scope: deletedReadScope{authz: f.authz, units: nil}, want: []string{},
+			scope: deletedReadScope{authz: f.authz, units: nil, deleted: nil}, want: []string{},
 		},
 	}
 

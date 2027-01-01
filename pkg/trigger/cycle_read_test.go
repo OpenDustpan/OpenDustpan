@@ -120,6 +120,10 @@ func saveLoopWithReadCheckOf(t *testing.T, id string, fail error) *trigger.Cycle
 		t.Fatalf("Create = %v, want a *CycleError", err)
 	}
 
+	if len(r.authz.refused) != 0 {
+		t.Errorf("refusals = %q, want none for a name that the error hides", r.authz.refused)
+	}
+
 	return cycle
 }
 
@@ -154,5 +158,36 @@ func TestCycleErrorCountsUnreadableUnits(t *testing.T) {
 				t.Errorf("Error() = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// TestAHiddenPartOfAnAnswerIsNoRefusal proves that a question about what to show
+// leaves no refusal, and that the question about what the caller asked for does.
+func TestAHiddenPartOfAnAnswerIsNoRefusal(t *testing.T) {
+	t.Parallel()
+
+	r := newManagerRig(t)
+	hidden := unit("c")
+
+	if ok, err := r.m.ShowsUnit(t.Context(), person(grace), hidden); err != nil || ok ||
+		r.m.ShowsBinding(t.Context(), person(grace), "prn-1") {
+		t.Fatal("a caller with no grant sees the unit or the service")
+	}
+
+	if len(r.authz.refused) != 0 {
+		t.Errorf("refusals = %q, want none for a hidden part", r.authz.refused)
+	}
+
+	if ok, err := r.m.CanRead(t.Context(), person(grace), hidden); err != nil || ok ||
+		r.m.MayBind(t.Context(), person(grace), "prn-1") {
+		t.Fatal("a caller with no grant can use the unit or the service")
+	}
+
+	if len(r.authz.refused) != 2 {
+		t.Errorf("refusals = %q, want two", r.authz.refused)
+	}
+
+	if ok, err := r.m.ShowsUnit(t.Context(), person(ada), hidden); err != nil || !ok {
+		t.Error("a caller with the grant does not see the unit")
 	}
 }

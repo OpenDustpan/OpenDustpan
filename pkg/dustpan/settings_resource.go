@@ -8,7 +8,7 @@ import (
 	"time"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
-	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -55,17 +55,25 @@ func drainPeriodDeclaration(period time.Duration) setting.Declaration {
 // The keys of the bounds of the read of a written state for the state facts
 // of the gates.
 const (
-	stateFactsMaxBytesKey     = "gates.stateFacts.maxBytes"
-	stateFactsMaxDepthKey     = "gates.stateFacts.maxDepth"
-	stateFactsMaxInstancesKey = "gates.stateFacts.maxInstances"
-	stateFactsReadTimeoutKey  = "gates.stateFacts.readTimeout"
+	stateFactsMaxBytesKey           = "gates.stateFacts.maxBytes"
+	stateFactsMaxCheckpointBytesKey = "gates.stateFacts.maxCheckpointBytes"
+	stateFactsMaxDepthKey           = "gates.stateFacts.maxDepth"
+	stateFactsMaxInstancesKey       = "gates.stateFacts.maxInstances"
+	stateFactsMaxRemovedKey         = "gates.stateFacts.maxRemoved"
+	stateFactsMaxRemovedBytesKey    = "gates.stateFacts.maxRemovedBytes"
+	stateFactsReadTimeoutKey        = "gates.stateFacts.readTimeout"
 )
 
 // stateFactsDeclarations returns the bounds of the read of a written state
 // for the state facts of the gates, as read-only settings: each one shows the
 // value that the server runs with. maxStateBytes is the bound of one state
-// version that the server got, and 0 for the default.
-func stateFactsDeclarations(maxStateBytes int64) []setting.Declaration {
+// version that the server got, and maxCheckpointBytes the bound of one
+// checkpoint. Each is 0 for the default.
+func stateFactsDeclarations(maxStateBytes int64, maxCheckpointBytes int) []setting.Declaration {
+	if maxCheckpointBytes <= 0 {
+		maxCheckpointBytes = stack.DefaultMaxCheckpointBytes
+	}
+
 	if maxStateBytes <= 0 {
 		maxStateBytes = workspace.DefaultMaxStateBytes
 	}
@@ -80,15 +88,24 @@ func stateFactsDeclarations(maxStateBytes int64) []setting.Declaration {
 
 	return []setting.Declaration{
 		bound(stateFactsMaxBytesKey, setting.KindInt, strconv.FormatInt(maxStateBytes, 10),
-			"The largest state, in bytes, that the server reads to give the gates the state facts of a write. "+
-				"It is the bound of one state version. A larger state is refused."),
+			"The largest OpenTofu state, in bytes, that the server reads to give the gates the state facts of a "+
+				"write. It is the bound of one state version. A larger state is refused."),
+		bound(stateFactsMaxCheckpointBytesKey, setting.KindInt, strconv.Itoa(maxCheckpointBytes),
+			"The largest Pulumi state, in bytes, that the server reads to give the gates the state facts of a "+
+				"write. It is the bound of one checkpoint. A larger state is refused."),
 		bound(stateFactsMaxDepthKey, setting.KindInt, strconv.Itoa(workspace.MaxStateDepth),
 			"The deepest nesting of a written state that the server reads for the state facts. A deeper "+
 				"state is refused."),
 		bound(stateFactsMaxInstancesKey, setting.KindInt, strconv.Itoa(workspace.MaxRollbackInstances),
-			"The most resource instances in one state that the server counts for the state facts. A state "+
+			"The most resource instances of an OpenTofu state, or resources of a Pulumi state, that the "+
+				"server counts for the state facts. A state "+
 				"with more is refused."),
-		bound(stateFactsReadTimeoutKey, setting.KindString, tofuhttp.StateReadTimeout.String(),
+		bound(stateFactsMaxRemovedKey, setting.KindInt, strconv.Itoa(gate.MaxRemovedAddresses),
+			"The most addresses or URNs that `state.removed` can hold for one write. A write above it is refused."),
+		bound(stateFactsMaxRemovedBytesKey, setting.KindInt, strconv.Itoa(gate.MaxRemovedBytes),
+			"The largest total size, in bytes, of the addresses or URNs in `state.removed` for one write. "+
+				"A write above it is refused."),
+		bound(stateFactsReadTimeoutKey, setting.KindString, stategate.StateReadTimeout.String(),
 			"The longest time that the server reads the body of a written state for the state facts."),
 	}
 }
@@ -209,7 +226,7 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 		out = append(out, sinkLagDeclaration())
 	}
 
-	out = append(out, stateFactsDeclarations(cfg.maxStateBytes)...)
+	out = append(out, stateFactsDeclarations(cfg.maxStateBytes, cfg.maxCheckpointBytes)...)
 
 	out = append(
 		out,

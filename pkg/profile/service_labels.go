@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -30,10 +31,20 @@ func (s *Service) Labels(ctx context.Context, a *Actor, t Target) (Profile, []La
 }
 
 // LabelKeys reads each label key of the live profiles of ns with its values.
-// It needs profile:read on the namespace.
+// It needs profile:read on the namespace. It leaves out the labels of each profile whose
+// read an access limit refuses the caller.
 func (s *Service) LabelKeys(ctx context.Context, a *Actor, ns namespace.Name) ([]LabelKey, error) {
 	if err := s.require(ctx, a, ns, identity.ActionProfileRead); err != nil {
 		return nil, err
+	}
+
+	if gate.LimitsExist(ctx, s.authz) {
+		keys, err := s.unlimitedLabelKeys(ctx, a, ns)
+		if err != nil {
+			return nil, fmt.Errorf("read label keys of %s: %w", ns, err)
+		}
+
+		return keys, nil
 	}
 
 	keys, err := s.store.LabelKeys(ctx, ns)

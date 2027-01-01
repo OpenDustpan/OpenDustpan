@@ -801,9 +801,9 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionProfilePurge,
 	}
 
-	// No built-in role holds these actions: an administrator gives them with a
-	// custom role on purpose.
-	customOnly := []identity.Action{
+	// The site administrator gives these actions with a role of their own, and
+	// does not hold them.
+	breakGate := []identity.Action{
 		identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError,
 	}
 
@@ -823,29 +823,8 @@ func checkSiteAdministratorActions(t *testing.T) {
 				continue
 			}
 
-			if site.Has(a) == slices.Contains(customOnly, a) {
+			if site.Has(a) == slices.Contains(breakGate, a) {
 				t.Errorf("site administrator holds %s = %v, want the opposite", a, site.Has(a))
-			}
-		}
-	}
-}
-
-// TestNoBuiltInRoleBreaksGatesInError proves that a person gets the break-glass
-// of a gate in error only from a custom role.
-func TestNoBuiltInRoleBreaksGatesInError(t *testing.T) {
-	t.Parallel()
-
-	roles := access.BuiltInRoles()
-	if len(roles) == 0 {
-		t.Fatal("no built-in roles")
-	}
-
-	for _, r := range roles {
-		for _, a := range []identity.Action{
-			identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError,
-		} {
-			if r.Has(a) {
-				t.Errorf("the built-in role %q holds %s", r.Name, a)
 			}
 		}
 	}

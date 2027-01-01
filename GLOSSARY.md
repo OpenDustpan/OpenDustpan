@@ -1429,7 +1429,7 @@ A gate in `enforce` mode with `onError` `fail` whose condition gave an error at 
 _Avoid_: Broken gate, failed gate, errored gate
 
 **Break-glass pass**:
-A stored permission for one write of state through a gate in error (ADR 224 decision 13, ADR 373). It has an ID that starts with `bgp-`. It is for one person, one unit and one operation kind, works one time, and expires after 15 minutes. A person gets it with `namespace:break-gate-error`, a reason and a fresh authentication. The write names it in the header `X-Dustpan-Break-Glass-Pass`.
+A stored permission for one write of state through a gate in error (ADR 224 decision 13, ADR 373). It has an ID that starts with `bgp-`. It is for one person, one unit and one operation kind, works one time, and expires after 15 minutes. One refused write gives one pass, in the 24 hours after the refusal. A person gets it with `namespace:break-gate-error`, a reason and a fresh authentication. The write names it in the header `X-Dustpan-Break-Glass-Pass`.
 _Avoid_: Override token, bypass, break-glass token
 
 **Path set**:

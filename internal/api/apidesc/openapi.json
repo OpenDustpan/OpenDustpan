@@ -265,6 +265,9 @@
           "rule": {
             "type": "string"
           },
+          "selfGranted": {
+            "type": "boolean"
+          },
           "source": {
             "type": "string"
           },
@@ -298,6 +301,7 @@
           "revokedAtMs",
           "revokedBy",
           "role",
+          "selfGranted",
           "source",
           "subject",
           "subjectName",
@@ -4191,6 +4195,8 @@
           "gate.not-found",
           "gate.not-in-error",
           "gate.object-exists",
+          "gate.pass-issued",
+          "gate.record-too-old",
           "gate.rule-failed",
           "gate.unavailable",
           "gate.version-conflict",

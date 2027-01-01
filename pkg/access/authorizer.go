@@ -197,7 +197,7 @@ func operatorAdministrationActions() []identity.Action {
 		identity.ActionServerReadTokens, identity.ActionServerManageTokens,
 		// The wire value of a retired action: stored roles keep it.
 		identity.Action("server:manage-service-tokens"),
-		identity.ActionServerRestoreAccess,
+		identity.ActionServerRestoreAccess, identity.ActionInstallationGrantGateBreaker,
 	}
 }
 

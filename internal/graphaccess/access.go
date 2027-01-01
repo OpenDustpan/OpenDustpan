@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -73,6 +74,9 @@ const (
 	// ReasonReview is the reason when the stable identity of the units of
 	// the batch cannot be read.
 	ReasonReview = "graph read refused: the units of the batch cannot be read"
+	// ReasonLimits is the reason when the access limits of a unit of the batch
+	// cannot be read.
+	ReasonLimits = "graph read refused: the access limits of the units cannot be read"
 	// ReasonNoReadPorts is the reason when the reader has no authorizer,
 	// collection port or review store.
 	ReasonNoReadPorts = "graph read refused: the server has no access port"
@@ -106,7 +110,60 @@ func (r Reader) Readable(ctx context.Context, units []graph.Unit) (map[graph.Uni
 		return nil, err
 	}
 
+	if err := r.dropLimited(ctx, allowed); err != nil {
+		return nil, err
+	}
+
 	return allowed, nil
+}
+
+// dropLimited removes from allowed each unit whose read an access limit refuses. The
+// scope of the authorizer holds what the grants give. A unit whose stable identity the
+// store does not confirm goes too, because the limits then cannot be asked for it.
+func (r Reader) dropLimited(ctx context.Context, allowed map[graph.Unit]bool) error {
+	if len(allowed) == 0 || !gate.LimitsExist(ctx, r.authz) {
+		return nil
+	}
+
+	if r.store == nil {
+		return r.refuse(ctx, ReasonNoReadPorts)
+	}
+
+	refs := make([]access.UnitRef, 0, len(allowed))
+	for u := range allowed {
+		refs = append(refs, access.UnitRef{Namespace: u.Namespace, ID: u.ID})
+	}
+
+	states, err := r.store.ReviewUnits(ctx, refs)
+	if err != nil {
+		return r.refuse(ctx, ReasonReview)
+	}
+
+	for u := range allowed {
+		obj := states[access.UnitRef{Namespace: u.Namespace, ID: u.ID}].Object
+		if !isUnit(obj, u) {
+			delete(allowed, u)
+
+			continue
+		}
+
+		err := gate.ProbeLimits(ctx, r.authz, r.caller, identity.ActionUnitRead, obj)
+
+		switch {
+		case errors.Is(err, identity.ErrDenied):
+			delete(allowed, u)
+		case err != nil:
+			return r.refuse(ctx, ReasonLimits)
+		default:
+		}
+	}
+
+	return nil
+}
+
+// isUnit reports whether obj is the unit u, by its full identity.
+func isUnit(obj identity.Object, u graph.Unit) bool {
+	return obj.IsUnit() && obj.Namespace() == u.Namespace && obj.UnitID() == u.ID && obj.Tool() == u.Tool
 }
 
 // refuse writes one denied audit entry with reason and returns the error of
@@ -247,7 +304,7 @@ func (r Reader) addMembers(
 		obj := states[access.UnitRef{Namespace: u.Namespace, ID: u.ID}].Object
 		// Defense in depth: membership gives only IDs. Check the full
 		// identity independently of the store's namespace filter and map key.
-		if obj.IsUnit() && obj.Namespace() == u.Namespace && obj.UnitID() == u.ID && obj.Tool() == u.Tool {
+		if isUnit(obj, u) {
 			allowed[u] = true
 		}
 	}

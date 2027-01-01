@@ -966,6 +966,17 @@ WHERE c.stack_id = ?
 ORDER BY u.version DESC
 LIMIT 1;
 
+-- name: GetLatestOtherCheckpointDigest :one
+-- The digest of the last saved checkpoint of a stack, without the row of the
+-- update that writes now. A write that expects a current state reads it in its
+-- own transaction.
+SELECT c.digest
+FROM checkpoints AS c
+JOIN updates AS u ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE c.stack_id = ? AND c.update_id <> ?
+ORDER BY u.version DESC
+LIMIT 1;
+
 -- name: GetLatestOutputCheckpoint :one
 -- Select the saved version and the running flag in the same snapshot.
 -- Ordinary updates publish every save. A journal must finish successfully.
@@ -5601,13 +5612,16 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND level = 'unit' AND unit_id = sql
 DELETE FROM gate_objects
 WHERE namespace_id = sqlc.arg(namespace_id) AND scope_key = sqlc.arg(scope_key);
 
--- name: InsertGateBreakGlassPass :exec
--- The issue of a break-glass pass. A pass ends 15 minutes after its issue.
+-- name: InsertGateBreakGlassPass :execrows
+-- The issue of a break-glass pass. A pass ends 15 minutes after its issue. The
+-- insert stores no row when a pass of the namespace names the same record. The
+-- unique index decides it, so two inserts at once give one pass.
 INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
                                      issued_at_ms, expires_at_ms, final_gates, unanswered_gates)
 VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(holder), sqlc.arg(unit_id), sqlc.arg(operation_kind),
         sqlc.arg(record_id), sqlc.arg(reason), sqlc.arg(issued_at_ms), sqlc.arg(expires_at_ms),
-        sqlc.arg(final_gates), sqlc.arg(unanswered_gates));
+        sqlc.arg(final_gates), sqlc.arg(unanswered_gates))
+ON CONFLICT (namespace_id, record_id) DO NOTHING;
 
 -- name: UseGateBreakGlassPass :one
 -- The use of a break-glass pass, in one conditional statement: it marks the

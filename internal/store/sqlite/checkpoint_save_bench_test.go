@@ -250,6 +250,7 @@ func (f *benchSaveFixture) benchCheckpoint(
 	key := blob.Key(dir + strconv.FormatInt(seq, 10) + "-" + ident.NewID(""))
 
 	return stack.Checkpoint{
+		Expect:        nil,
 		NamespaceID:   "",
 		StackID:       "",
 		SavedAt:       time.Now().UTC(),
@@ -263,8 +264,8 @@ func (f *benchSaveFixture) benchCheckpoint(
 		Digest:        digest,
 		Invalid:       false,
 		BlobKey:       key,
-		BlobSize:      0,
-		BlobMD5:       [md5.Size]byte{},
+		BlobSize:      0, Size: 0,
+		BlobMD5: [md5.Size]byte{},
 
 		AttemptStartedAt: time.Now().UTC(), Origin: identity.StateOrigin{Job: "", Commit: ""},
 	}

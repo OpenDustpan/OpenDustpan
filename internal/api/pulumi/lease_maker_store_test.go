@@ -201,6 +201,7 @@ func TestLeaseRequestsRefuseATokenWhoseMakerRowIsGone(t *testing.T) {
 			}
 
 			f := newUpdateFixtureWithAuthenticator(t, allowAll(), makerAuthn{}, fixtureOptions{
+				gate:   nil,
 				manual: nil, jobs: nil, checker: svc, limit: 0, cutoff: 0, replayer: nil, guard: nil, placer: nil,
 				placement: nil,
 			})

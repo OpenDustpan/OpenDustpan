@@ -209,6 +209,8 @@ const (
 	ErrorCodeGateNotFound                           ErrorCode = "gate.not-found"
 	ErrorCodeGateNotInError                         ErrorCode = "gate.not-in-error"
 	ErrorCodeGateObjectExists                       ErrorCode = "gate.object-exists"
+	ErrorCodeGatePassIssued                         ErrorCode = "gate.pass-issued"
+	ErrorCodeGateRecordTooOld                       ErrorCode = "gate.record-too-old"
 	ErrorCodeGateRuleFailed                         ErrorCode = "gate.rule-failed"
 	ErrorCodeGateUnavailable                        ErrorCode = "gate.unavailable"
 	ErrorCodeGateVersionConflict                    ErrorCode = "gate.version-conflict"

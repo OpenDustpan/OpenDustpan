@@ -48,6 +48,8 @@ func TestUnitRunPlanBuiltInRoles(t *testing.T) {
 		{role: access.RoleHousekeepingTokenSweep, want: false},
 		{role: access.RoleHousekeepingWriteBackCleanup, want: false},
 		{role: access.RoleFreezeBreaker, want: false},
+		{role: access.RoleGateBreaker, want: false},
+		{role: access.RoleInstallationGateBreaker, want: false},
 		{role: access.RoleAgentToolsRead, want: false},
 		{role: access.RoleAgentTools, want: true},
 	}

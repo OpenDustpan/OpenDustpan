@@ -335,9 +335,12 @@ answers 409 with `settings.static-only`.
 
 | Key | Kind | Default | Apply | Meaning |
 | --- | --- | --- | --- | --- |
-| `gates.stateFacts.maxBytes` | `int` | `33554432` | `restart` | The largest state, in bytes, that the server reads to give the gates the state facts of a write. It is the bound of one state version, so `--max-state-bytes` changes it too. A larger state is refused. |
+| `gates.stateFacts.maxBytes` | `int` | `33554432` | `restart` | The largest state, in bytes, that the server reads of an OpenTofu workspace to give the gates the state facts of a write. It is the bound of one state version, so `--max-state-bytes` changes it too. A larger state is refused. |
+| `gates.stateFacts.maxCheckpointBytes` | `int` | `33554432` | `restart` | The largest Pulumi checkpoint, in bytes, that the server reads for the state facts. It is the bound of one checkpoint. A larger one is refused. |
 | `gates.stateFacts.maxDepth` | `int` | `100` | `restart` | The deepest nesting of a written state that the server reads for the state facts. A deeper state is refused. |
-| `gates.stateFacts.maxInstances` | `int` | `100000` | `restart` | The most resource instances in one state that the server counts for the state facts. A state with more is refused. |
+| `gates.stateFacts.maxInstances` | `int` | `100000` | `restart` | The most resource instances of an OpenTofu state, or resources of a Pulumi state, that the server counts for the state facts. A state with more is refused. |
+| `gates.stateFacts.maxRemoved` | `int` | `10000` | `restart` | The most addresses or URNs that `state.removed` can hold for one write. A write above it is refused. |
+| `gates.stateFacts.maxRemovedBytes` | `int` | `131072` | `restart` | The largest total size, in bytes, of the addresses or URNs in `state.removed` for one write. A write above it is refused. |
 | `gates.stateFacts.readTimeout` | `string` | `30s` | `restart` | The longest time that the server reads the body of a written state for the state facts. |
 
 ### Grace period of item key blobs

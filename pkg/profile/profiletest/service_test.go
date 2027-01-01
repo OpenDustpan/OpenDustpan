@@ -583,6 +583,66 @@ func TestMayOpenChecksTheProfileObject(t *testing.T) {
 	}
 }
 
+// countedAuthz counts each "no" of Authorize, and no "no" of Probe.
+type countedAuthz struct {
+	grantsFunc
+
+	refused *int
+}
+
+func (c countedAuthz) Authorize(
+	ctx context.Context, p identity.Principal, a identity.Action, o identity.Object,
+) error {
+	err := c.Probe(ctx, p, a, o)
+	if err != nil {
+		*c.refused++
+	}
+
+	return err
+}
+
+func (c countedAuthz) Probe(
+	ctx context.Context, p identity.Principal, a identity.Action, o identity.Object,
+) error {
+	return c.grantsFunc.Authorize(ctx, p, a, o)
+}
+
+// TestMayOpenIsNoRefusal shows that a "no" of MayOpen leaves no refusal, also for
+// a profile that does not exist, and that a refused read and a refused open leave one
+// each.
+func TestMayOpenIsNoRefusal(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "app", importDoc())
+
+	refused := 0
+	fx.svc = rebuildOpenService(t, fx, func(cfg *profile.Config) {
+		cfg.Authorizer = countedAuthz{grantsFunc: grantsFunc(fx.grants), refused: &refused}
+	})
+
+	for _, name := range []profile.Name{"app", "absent"} {
+		target := profile.Target{Namespace: fx.ns, Ref: profile.RefByName(name)}
+
+		if got, err := fx.svc.MayOpen(t.Context(), openActor("nobody"), target); got || err != nil || refused != 0 {
+			t.Errorf("MayOpen(%s) = %v, %v with %d refusals, want false and none", name, got, err, refused)
+		}
+	}
+
+	target := profile.Target{Namespace: fx.ns, Ref: profile.RefByName("app")}
+	_, err := fx.svc.Get(t.Context(), openActor("nobody"), target)
+	if !errors.Is(err, identity.ErrDenied) || refused != 1 {
+		t.Errorf("Get = %v with %d refusals, want a denial and one", err, refused)
+	}
+
+	_, err = openAs(t, fx, "nobody", openSpec{
+		ref: target.Ref, paths: nil, consumer: profile.OpenConsumerAPI, duration: 0,
+	})
+	if !errors.Is(err, identity.ErrDenied) || refused != 2 {
+		t.Errorf("Open = %v with %d refusals, want a denial and two", err, refused)
+	}
+}
+
 // TestMayOpenFailsClosed shows that an error of the authorizer that is not a
 // denial is an error of MayOpen, never a yes.
 func TestMayOpenFailsClosed(t *testing.T) {

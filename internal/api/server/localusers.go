@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
@@ -33,6 +34,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/textbody"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -888,7 +890,7 @@ func localUserError(err error) error {
 
 	for _, m := range localUserErrors() {
 		if errors.Is(err, m.err) {
-			return m.answer
+			return codedWithHint(m.answer, err)
 		}
 	}
 
@@ -904,6 +906,20 @@ func shortMessage(minLength int) string {
 type localUserMapping struct {
 	err    error
 	answer *codedError
+}
+
+// codedWithHint returns answer, or a copy whose message also holds the hint of
+// err, which names the grant to revoke first.
+func codedWithHint(answer *codedError, err error) *codedError {
+	hint := access.BreakGlassHint(err)
+	if hint == "" {
+		return answer
+	}
+
+	coded := *answer
+	coded.message = strings.TrimSuffix(answer.message, ".") + ". You can also " + hint + "."
+
+	return &coded
 }
 
 // localUserErrors returns the answers of the local user errors, in the order

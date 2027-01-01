@@ -409,6 +409,10 @@ func TestUnknownExistenceOfLimitsReadsThem(t *testing.T) {
 	if !errors.Is(err, gate.ErrLimited) {
 		t.Fatalf("CheckAccess with an unknown existence = %v, want ErrLimited", err)
 	}
+
+	if !gate.LimitsExist(t.Context(), gate.LimitedAuthorizer(nil, e.svc)) {
+		t.Error("LimitsExist with an unknown existence = false, want true: a list would ask for no limit")
+	}
 }
 
 // refusingSubjects refuses each subject, as the server refuses an agent.
@@ -434,6 +438,7 @@ func TestSubjectIsReadOnlyUnderALimit(t *testing.T) {
 		Units:      swUnits{collections: nil, labels: nil},
 		Subjects:   refusingSubjects{},
 		Fences:     stubFences{},
+		Namespaces: noNamespaces,
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,

@@ -78,9 +78,20 @@ func runsAs(p *principal.Principal, ns namespace.Name, id string) bool {
 // MayBind checks the action before any lookup of the target principal. The
 // handler uses it before reading source and limit information.
 func (m *Manager) MayBind(ctx context.Context, caller identity.Principal, id string) bool {
+	return m.mayBindBy(ctx, m.authorizer.Authorize, caller, id)
+}
+
+// ShowsBinding gives the answer of MayBind for the service ID in an answer. It
+// refuses nothing, so a "no" gets no record.
+func (m *Manager) ShowsBinding(ctx context.Context, caller identity.Principal, id string) bool {
+	return m.mayBindBy(ctx, m.probe, caller, id)
+}
+
+func (m *Manager) mayBindBy(ctx context.Context, may ask, caller identity.Principal, id string) bool {
 	obj, err := identity.ParsePrincipalObject(id)
+
 	return err == nil && checkCaller(caller) == nil &&
-		m.authorizer.Authorize(ctx, caller, identity.ActionPrincipalManageTokens, obj) == nil
+		may(ctx, caller, identity.ActionPrincipalManageTokens, obj) == nil
 }
 
 // CheckBinding checks a selection before a save can probe its source.
@@ -125,7 +136,7 @@ func (m *Manager) put(ctx context.Context, c *saveCall, t Trigger, f namespace.F
 // Defense in depth: the HTTP response checks the action too. Other
 // readers of the manager must not learn a protected service ID.
 func (m *Manager) hideSelection(ctx context.Context, caller identity.Principal, row *Trigger) {
-	if row.RunAsID != "" && !m.MayBind(ctx, caller, row.RunAsID) {
+	if row.RunAsID != "" && !m.ShowsBinding(ctx, caller, row.RunAsID) {
 		row.RunAsID = ""
 	}
 }

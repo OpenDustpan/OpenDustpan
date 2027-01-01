@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -88,5 +89,56 @@ func checkCauseOnTheWire(t *testing.T, got groupListResponse) {
 
 	if got.Groups[1].ProtectedBy != nil {
 		t.Fatalf("cause of grp-b = %+v, want null", got.Groups[1].ProtectedBy)
+	}
+}
+
+// quietAuthorizer refuses each action and counts the refusals that get a record.
+type quietAuthorizer struct {
+	identity.Authorizer
+
+	recorded *int
+}
+
+func (a quietAuthorizer) Authorize(
+	context.Context, identity.Principal, identity.Action, identity.Object,
+) error {
+	*a.recorded++
+
+	return identity.ErrDenied
+}
+
+func (quietAuthorizer) Probe(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return identity.ErrDenied
+}
+
+// TestAHiddenCauseIsNoRefusal proves that a cause that the caller cannot read is
+// left out, and that this leaves no record of a refusal.
+func TestAHiddenCauseIsNoRefusal(t *testing.T) {
+	t.Parallel()
+
+	var (
+		h        Handler
+		caller   identity.Principal
+		recorded int
+	)
+
+	h.authz = quietAuthorizer{Authorizer: nil, recorded: &recorded}
+
+	got, err := h.readableProtection(t.Context(), caller, protection{
+		protected: true,
+		object:    identity.ServerObject(),
+		cause: &protectionCauseResponse{
+			GrantID: "grt-a",
+			Action:  "server:backup",
+			Object:  "@server",
+			ActAs:   []string{}, DisabledPrincipals: nil,
+		},
+	})
+	if err != nil || !got.protected || got.cause != nil {
+		t.Errorf("protection = %+v, %v, want the flag with no cause", got, err)
+	}
+
+	if recorded != 0 {
+		t.Errorf("%d recorded refusals, want none", recorded)
 	}
 }

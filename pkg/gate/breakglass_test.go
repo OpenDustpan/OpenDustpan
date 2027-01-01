@@ -43,6 +43,8 @@ type bgPasses struct {
 	skipCheck bool
 }
 
+var errNoRecords = errors.New("the store of the test keeps no records")
+
 func newBGPasses() *bgPasses {
 	return &bgPasses{
 		inner: nil, mu: sync.Mutex{}, issued: 0, used: 0, calls: atomic.Int64{}, failWith: nil, lie: nil,
@@ -53,6 +55,10 @@ func newBGPasses() *bgPasses {
 func (b *bgPasses) IssueBreakGlassPass(
 	ctx context.Context, p gate.BreakGlassPass, fence namespace.Fence, e audit.Entry,
 ) error {
+	if err := b.putRefusal(ctx, p, fence); err != nil {
+		return err
+	}
+
 	if err := b.inner.IssueBreakGlassPass(ctx, p, fence, e); err != nil {
 		return err
 	}
@@ -100,6 +106,24 @@ func (b *bgPasses) UseBreakGlassPass(
 	}
 
 	return p, nil
+}
+
+// putRefusal stores the decision record that p names, because a store issues a
+// pass only for a record that it holds.
+func (b *bgPasses) putRefusal(ctx context.Context, p gate.BreakGlassPass, fence namespace.Fence) error {
+	store, ok := b.inner.(gate.Store)
+	if !ok {
+		return errNoRecords
+	}
+
+	var rec gate.Record
+
+	at := p.IssuedAt().Add(-time.Minute)
+	rec.ID, rec.Namespace, rec.At, rec.LastAt = p.Record(), p.Key().Namespace, at, at
+	rec.Point, rec.Change.Kind = gate.PointStateWrite, gate.ChangeStateWrite
+	rec.Subject, rec.SubjectID, rec.Count, rec.Result = "alice", p.Key().Holder, 1, gate.ResultError
+
+	return store.Records().Put(ctx, rec, fence)
 }
 
 // unused counts the passes that no Use used.
@@ -171,6 +195,15 @@ func bgUnit(t *testing.T, name, id string) identity.Object {
 	}
 
 	return u.WithUnitID(id)
+}
+
+// records returns the records of acme, without the refusals that putRefusal stored.
+func (e bgEnv) records(t *testing.T) []gate.Record {
+	t.Helper()
+
+	return slices.DeleteFunc(e.swEnv.records(t), func(r gate.Record) bool {
+		return r.Result == gate.ResultError && len(r.Units) == 0
+	})
 }
 
 // bgPass makes a pass and fails the test on an error.
