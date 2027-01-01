@@ -298,7 +298,8 @@ func (j *Job) ChangeBegan() bool {
 // a deliver phase, a step that the job does not have, a recorded delivery and a direct push
 // that began. The commit of a review request does not count: it is only on the branch of the
 // job, and the cleanup of an ended job handles that branch (NeedsAbandon). The open of the
-// review request counts, because a person can merge it at once.
+// review request counts, because a person can merge it at once. The commit of a direct push
+// that made no commit does not count (NoPush).
 func (j *Job) recordedChange() (string, bool) {
 	if j.Delivery != nil || j.pushUnknown() {
 		return WriteBackStepCommit, true
@@ -309,7 +310,7 @@ func (j *Job) recordedChange() (string, bool) {
 
 		for k := range p.Steps {
 			name := p.Steps[k].Name
-			if p.Kind == PhaseDeliver && j.ownBranchStep(name) {
+			if p.Kind == PhaseDeliver && (j.ownBranchStep(name) || j.NoPush != nil && name == WriteBackStepCommit) {
 				continue
 			}
 

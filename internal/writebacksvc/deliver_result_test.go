@@ -41,6 +41,17 @@ func (w *delivery) mustRelease() {
 	}
 }
 
+// mustEndWithoutPush runs one phase of a canceled job and checks that the run said that its push
+// made no commit.
+func (w *delivery) mustEndWithoutPush(cause job.NoPushCause) {
+	w.t.Helper()
+
+	if err := w.runOnce(); err != nil || w.noPush != cause || w.released != 0 || w.outcome != nil || w.writes != 0 {
+		w.t.Fatalf("RunOnce = %v, no push = %q, released = %d, outcome = %+v; want the cause %q", err, w.noPush,
+			w.released, w.outcome, cause)
+	}
+}
+
 // TestDeliverCancelBetweenTries cancels the job after a search found no commit.
 // The next try must not write.
 func TestDeliverCancelBetweenTries(t *testing.T) {
@@ -71,7 +82,7 @@ func TestDeliverCancelBetweenTries(t *testing.T) {
 	// The cancel arrives after the record of the intent.
 	w := newPush(t)
 	w.afterIntent = func() { w.cancel = true }
-	w.mustRelease()
+	w.mustEndWithoutPush(job.NoPushNotSent)
 
 	if w.count("Commit") != 0 {
 		t.Errorf("calls = %v, want no Commit", w.calls)

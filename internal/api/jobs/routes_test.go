@@ -510,17 +510,17 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 		},
 		State: job.StateRunning,
 		Wait:  job.WaitNone, WaitsFor: "",
-		Reason:           "",
-		Current:          1,
-		StartedBy:        "ada",
-		Source:           job.SourceSchedule,
-		Agent:            "",
-		AgentMode:        "",
-		BreakGlass:       nil,
-		Trigger:          nil,
-		Delivery:         nil,
-		Closed:           nil,
-		Intent:           nil,
+		Reason:     "",
+		Current:    1,
+		StartedBy:  "ada",
+		Source:     job.SourceSchedule,
+		Agent:      "",
+		AgentMode:  "",
+		BreakGlass: nil,
+		Trigger:    nil,
+		Delivery:   nil,
+		Closed:     nil,
+		Intent:     nil, NoPush: nil,
 		Cleanup:          nil,
 		Verification:     job.VerificationNone,
 		VerificationNote: nil,
@@ -1444,6 +1444,55 @@ func TestJobDocumentNamesTheCleanup(t *testing.T) {
 
 			if tt.want == "" && strings.Contains(doc, `"cleanup"`) {
 				t.Fatalf("job document = %s, want no cleanup", doc)
+			}
+		})
+	}
+}
+
+// TestJobDocumentNamesThePush checks what the job says about a direct push with no delivery.
+func TestJobDocumentNamesThePush(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
+
+	for name, tt := range map[string]struct {
+		state  job.State
+		noPush *job.NoPush
+		want   string
+	}{
+		"not sent": {
+			job.StateCanceled, &job.NoPush{Cause: job.NoPushNotSent, Token: 1, At: at},
+			`"push":{"result":"not-made","cause":"not-sent","reason":"The job stopped before the server sent the ` +
+				`commit to the Git host.","at":"2026-10-20T09:00:00Z"}`,
+		},
+		"refused": {
+			job.StateCanceled, &job.NoPush{Cause: job.NoPushRefused, Token: 1, At: at},
+			`"push":{"result":"not-made","cause":"refused","reason":"The Git host or its connection refused `,
+		},
+		"not known": {
+			job.StateFailed, nil,
+			`"push":{"result":"not-known","reason":"The server has no record that tells if the commit is on the ` +
+				`branch. Search the branch for the trailer \"Dustpan-Job: ` + string(testJob) + `\"."}`,
+		},
+		"a job that runs": {job.StateRunning, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			j := runningJob(t, testJob)
+			j.State, j.Spec.Delivery, j.NoPush = tt.state, job.DeliveryDirectPush, tt.noPush
+			j.Intent = &job.DeliveryIntent{Branch: "main", Changes: "digest-of-the-changes"}
+
+			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+			doc := rec.Body.String()
+
+			if rec.Code != http.StatusOK || !strings.Contains(doc, tt.want) || strings.Contains(doc, "digest-of") {
+				t.Fatalf("status = %d %s, want %s and no digest", rec.Code, doc, tt.want)
+			}
+
+			if tt.want == "" && strings.Contains(doc, `"push"`) {
+				t.Fatalf("job document = %s, want no push", doc)
 			}
 		})
 	}

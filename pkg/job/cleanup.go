@@ -111,9 +111,9 @@ func (j *Job) NeedsAbandon() bool {
 }
 
 // pushUnknown reports whether a direct push of j began and has no record of its
-// delivery. Nobody can undo a push, so a cancel must not hide it.
+// delivery and no record that it made no commit. Nobody can undo a push, so a cancel must not hide it.
 func (j *Job) pushUnknown() bool {
-	return j.Spec.Delivery == DeliveryDirectPush && j.Intent != nil && j.Delivery == nil
+	return j.Spec.Delivery == DeliveryDirectPush && j.Intent != nil && j.Delivery == nil && j.NoPush == nil
 }
 
 // withPush returns the reason of the end of j, and adds pushUnknownText when
@@ -224,6 +224,10 @@ func jobOfTimedKey(key string, k durable.Kind) (ID, bool) {
 func BeginCommitRecord(j *Job, k StepKey, in DeliveryIntent, now time.Time) (bool, error) {
 	if err := in.Validate(); err != nil {
 		return false, err
+	}
+
+	if j.NoPush != nil {
+		return false, fmt.Errorf("%w: job %s has the record that its push made no commit", ErrInvalid, j.ID)
 	}
 
 	k.Name = WriteBackStepCommit

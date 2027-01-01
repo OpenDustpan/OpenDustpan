@@ -565,6 +565,9 @@ type Job struct {
 	// Intent is what the deliver phase of a write-back job was about to write.
 	// It is set before the commit, and nil when no commit started.
 	Intent *DeliveryIntent
+	// NoPush records that the direct push of Intent made no commit, or is nil when
+	// the server has no such record.
+	NoPush *NoPush
 	// Delivery is the result of the deliver phase of a write-back job.
 	Delivery *DeliveryResult
 	// Restored is the mark of the restore that rolled the job back, or nil for

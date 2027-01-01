@@ -222,7 +222,7 @@ func restoreJob(unit identity.Object) job.Job {
 		Phases:    phases,
 		Current:   0,
 		StartedBy: "al",
-		Intent:    nil, Cleanup: nil,
+		Intent:    nil, NoPush: nil, Cleanup: nil,
 		Source:           job.SourceAPI,
 		Agent:            "",
 		AgentMode:        "",

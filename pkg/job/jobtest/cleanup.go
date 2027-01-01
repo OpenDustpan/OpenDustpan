@@ -19,7 +19,7 @@ const someChanges = "sha256:c0ffee"
 
 // cleanupCases returns the cases of BeginCommit and SetCleanup.
 func cleanupCases() []recorderCase {
-	return []recorderCase{
+	return append(noPushCases(), []recorderCase{
 		{"commit: the begin stores the intent and the step together", testBeginCommit},
 		{"commit: a gate during a wait does not hide a push", testPostponeGate},
 		{"commit: many gates end a job, and the next job runs", testManyGates},
@@ -32,7 +32,7 @@ func cleanupCases() []recorderCase {
 		{"cleanup: the result is stored with its audit entries, one time", testSetCleanup},
 		{"cleanup: a job with nothing to clean up is ErrInvalid", testSetCleanupInvalid},
 		{"cleanup: a stale fence and an entry of another namespace change nothing", testSetCleanupFenced},
-	}
+	}...)
 }
 
 // intentOf returns a valid intent for the job of a.

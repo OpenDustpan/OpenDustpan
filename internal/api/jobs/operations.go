@@ -178,6 +178,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[deliveryResponse]("JobDelivery"),
 	apidesc.Named[writeBackResponse]("JobWriteBack"),
 	apidesc.Named[editFileResponse]("JobEditFile"),
+	apidesc.Named[pushResponse]("JobPush"),
 	apidesc.Named[cleanupResponse]("JobCleanup"),
 	apidesc.Named[closedResponse]("JobClosed"),
 	apidesc.Named[restoredResponse]("JobRestored"),

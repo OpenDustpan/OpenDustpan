@@ -65,7 +65,7 @@ func queuedWriteBackJob(
 	}
 
 	j := job.Job{
-		Intent: nil, Cleanup: nil,
+		Intent: nil, NoPush: nil, Cleanup: nil,
 		ID: job.ID(
 			ident.NewID(job.IDPrefix),
 		),
