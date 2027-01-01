@@ -3,7 +3,8 @@
 ## Layers against a replay
 
 1. The proof window: each instance refuses a proof more than 60 seconds from its
-   own clock.
+   own clock. This layer helps only when the instance has another clock than the
+   database.
 2. The nonce: the primary key of `runner_nonces` lets one use of a nonce in.
 3. The expiry on the clock of the database: a proof whose nonce the store may
    have deleted is refused.
@@ -31,6 +32,7 @@ open to prove this.
 `UseNonce` and `UseNonceIf` take no time of the caller, so no caller can bring the
 clock of an instance back into the decision.
 
-`IssueHandoffToken` returns what the new token replaced. The handler writes the
-entry after the replacement and before the answer. A failed append gives an error
-and no token.
+`IssueHandoffToken` takes the fence of the namespace and a function that returns the
+entries of a replacement, as `Join` does. The store calls the function only when
+there was an earlier token, and appends the entries in the transaction of the
+replacement. A failed append gives an error and changes nothing.

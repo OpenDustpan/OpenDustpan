@@ -10,9 +10,10 @@
 ## 2. Audit
 
 - [x] 2.1 Write a denied entry for a repeated and for a stale proof in `internal/api/runnerapi/enforce.go`.
-- [x] 2.2 Write the entry `handoff-replaced` in `internal/api/runnerapi/handoffaudit.go`.
+- [x] 2.2 Write the entry `handoff-replaced` in the transaction of `IssueHandoffToken`, and check the fence of the namespace there.
+- [x] 2.3 Limit the handoff requests of one claim in `internal/api/runnerapi/limiter.go`.
 
 ## 3. Texts and end-to-end
 
 - [x] 3.1 Describe the refusal and the entries in `docs/reference/runner-api.md`.
-- [ ] 3.2 Run `make e2e` with the runner steps.
+- [x] 3.2 Run the e2e suite with the runner steps. Check: `make e2e`. Confirmed by: CI.

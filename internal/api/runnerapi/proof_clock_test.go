@@ -177,3 +177,38 @@ func TestInstanceBehindRefusesAnOldProof(t *testing.T) {
 		}
 	}
 }
+
+// TestStaleProofHidesNoReplay sends a stale proof and then a replay of one
+// runner in one window of the denial limiter. Each cause has its own entry.
+func TestStaleProofHidesNoReplay(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSessionEnv(t, b)
+			behind, log := s.skewed(-runner.MaxClockSkew - runner.ProofWindow)
+			poll := s.runnerCall(s.runner, protocol.PathPoll,
+				protocol.PollRequest{Wait: 0, AssignmentVersion: runner.AssignmentVersion})
+
+			at := fresh(t).at.Add(-runner.MaxClockSkew - runner.ProofWindow)
+			stale := stamp{nonce: newNonce(t), at: at.Add(-runner.ProofWindow / 2)}
+			good := stamp{nonce: newNonce(t), at: at.Add(runner.ProofWindow / 2)}
+
+			status, body := poll(behind, stale)
+			wantProofRefusal(t, status, body, runner.ErrProofStale)
+
+			if status, body = poll(behind, good); status != http.StatusNoContent {
+				t.Fatalf("poll = %d %s, want 204", status, body)
+			}
+
+			status, body = poll(behind, good)
+			wantProofRefusal(t, status, body, runner.ErrReplay)
+
+			for _, reason := range []string{"proof-stale", "nonce-replay"} {
+				wantProofDenial(t, log, s.runner.id, proofPath{name: "poll", prepare: nil, first: 0}, reason)
+			}
+		})
+	}
+}

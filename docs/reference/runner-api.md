@@ -158,7 +158,7 @@ one denial entry in the installation scope. The action is
 | `runner-retired` | the runner is retired | the runner ID |
 | `key-expired` | the runner key is older than 30 days | the runner ID |
 | `nonce-replay` | the server saw the nonce before | the runner ID |
-| `proof-stale` | the proof expired on the database clock | the runner ID |
+| `proof-stale` | the proof is too old on the clock of the database | the runner ID |
 | `runner-store` | the server could not read the runner or keep the nonce | `unverified-caller`, or the runner ID after the proof verified |
 
 A join that the server refuses after the release check and the decode of the
@@ -193,6 +193,7 @@ the subject:
 | --- | --- | --- |
 | `runner.rotate.refused` | `new-key` | the new key is not valid |
 | `runner.rotate.refused` | `new-key-proof` | the signature of the new key |
+| `runner.handoff.refused` | `rate-limited` | a handoff request above the limit of its claim |
 | `runner.claim.renew.refused` | `wrong-runner` | another runner holds the claim |
 | `runner.claim.release.refused` | `wrong-runner` | another runner holds the claim |
 
@@ -223,20 +224,29 @@ Every path but the join needs the header `Dustpan-Proof`:
 The signature is an Ed25519 signature of the runner key. It covers the
 subject, the method, the path with its query, the SHA-256 of the body, the time
 and the nonce. The server refuses a time more than 60 seconds from its clock.
-On `/rotate`, `/poll` and `/claims/{operation}/handoff`, it keeps the nonce for
-two minutes and refuses a second proof with the same nonce. The exchange of a
-handoff token for a job session (`POST /session`) is the fourth path that needs
-a nonce.
+On `/rotate`, `/poll` and `/claims/{operation}/handoff`, it keeps the nonce until
+two minutes after the time of the proof, not after the time of the request. It
+refuses a second proof with the same nonce. The exchange of a handoff token for a
+job session (`POST /session`) is the fourth path that needs a nonce.
 
 On these four paths, the server also compares the time of the proof with the
 clock of the database. It refuses a proof more than two minutes old on that
 clock with `bad-proof`. So a proof works one time only, also when the clocks of
-the server instances differ. If you get the message `proof of possession is too
-old on the clock of the database`, synchronize the clocks of the server
-instances. A refusal of a repeated nonce or of an old proof writes one denied
-audit entry in the installation scope. Its action is `runner.request.refused` and
-its reason is `nonce-replay` or `proof-stale`. The denial limiter bounds repeated
-entries.
+the server instances differ. This has three limits:
+
+- A failover to an asynchronous replica of the database can lose a nonce that the
+  server kept just before. The proof can then pass again until it is too old.
+- When the clock of the database goes back, an old proof can pass again, if the
+  clock of the server instance also accepts its time.
+- The protection starts when all server instances run this version. An instance
+  of an older version uses its own clock.
+
+If you get the message `proof of possession is too old on the clock of the
+database`, synchronize the clocks of the server instances.
+
+A refusal of a repeated nonce or of an old proof writes one denied audit entry in
+the installation scope. Its action is `runner.request.refused` and its reason is
+`nonce-replay` or `proof-stale`. The denial limiter bounds repeated entries.
 
 A claim has one handoff token of each kind at a time. A second request for the
 token makes the first one void, and writes the audit entry `handoff-replaced`.
@@ -253,7 +263,11 @@ subject. Its changes are `event`, `operation`, `sessionKind`, `replacedState` an
 The exchange of a void token answers `not-found`, because the server keeps no
 record of it. Look for `handoff-replaced` with the operation of the claim to find
 the cause. If the server cannot write the entry, the answer is an error and holds
-no token, and the first token stays void.
+no token. Nothing changes, and the first token stays valid.
+
+Each server instance accepts two handoff requests in one second for one claim and
+one kind of session. The next one gets 429 with the code `rate-limited` and the
+header `Retry-After: 1`. It makes no token, and the current token stays valid.
 
 The server keeps the nonce of the exchange after it checked the proof and
 that the handoff token can open a session, and before the session opens. A
