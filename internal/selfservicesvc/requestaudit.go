@@ -180,8 +180,21 @@ func (c *requestCall) record(ctx context.Context, outcome audit.Outcome, reason 
 // answer to a fault of the call is a denial. Each other error is a failure of the
 // server.
 func refusalOf(err error) (audit.Outcome, string) {
+	if errors.Is(err, errCollectionGone) {
+		return audit.OutcomeDenied, errCollectionGone.Error()
+	}
+
 	if check, ok := errors.AsType[*selfservice.CheckError](err); ok {
 		return audit.OutcomeDenied, "failed checks: " + failureCodes(check.Failures)
+	}
+
+	if denied, ok := errors.AsType[*CollectionDeniedError](err); ok {
+		if denied.missing {
+			return audit.OutcomeDenied, errCollectionGone.Error()
+		}
+
+		return audit.OutcomeDenied, "the requester does not have " + string(denied.Action) +
+			" on the collection of the blueprint"
 	}
 
 	for _, refusal := range []struct {
@@ -342,6 +355,16 @@ func (w *submit) changes() []audit.Change {
 
 	if w.compared {
 		out = append(out, w.changedInputs()...)
+	}
+
+	// The collection tells a person who can read the audit log which grant is
+	// missing, also when the answer to the requester does not name it.
+	if w.collection.id != "" {
+		out = append(out, textChange("collection-id", w.collection.id))
+	}
+
+	if w.collection.name != "" {
+		out = append(out, textChange("collection", w.collection.name.String()))
 	}
 
 	if w.stored.ID != "" {
