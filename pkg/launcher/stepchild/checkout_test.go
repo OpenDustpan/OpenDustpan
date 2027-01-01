@@ -118,7 +118,7 @@ func TestCheckoutInput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := &fake{hardened: 0, umasks: nil, kills: nil, killErr: nil, files: packFiles(t)}
+			f := &fake{unpacker: nil, hardened: 0, umasks: nil, kills: nil, killErr: nil, files: packFiles(t)}
 
 			got := call(f, nil, tc.input(t.TempDir()), "checkout")
 			if got.code != 1 || !strings.Contains(got.stderr, tc.reason) {
@@ -141,7 +141,7 @@ func TestCheckoutInput(t *testing.T) {
 func TestCheckoutArguments(t *testing.T) {
 	t.Parallel()
 
-	f := &fake{hardened: 0, umasks: nil, kills: nil, killErr: nil, files: nil}
+	f := &fake{unpacker: nil, hardened: 0, umasks: nil, kills: nil, killErr: nil, files: nil}
 
 	if got := call(f, nil, "", "checkout", "/x"); got.code != 1 || f.hardened != 0 {
 		t.Errorf("checkout with an argument = %+v, want a refusal of the arguments", got)
@@ -251,7 +251,7 @@ func TestCheckoutChildEndsItself(t *testing.T) {
 		t.Fatalf("encode: %v", err)
 	}
 
-	f := &fake{hardened: 0, umasks: nil, kills: nil, killErr: nil, files: files}
+	f := &fake{unpacker: nil, hardened: 0, umasks: nil, kills: nil, killErr: nil, files: files}
 	if got := call(f, nil, string(raw), "checkout"); !strings.Contains(got.out, "context deadline exceeded") {
 		t.Errorf("answer = %q, want the end of the time", got.out)
 	}

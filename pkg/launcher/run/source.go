@@ -46,27 +46,42 @@ var (
 // noCodeNote is the line in the log of a job with no source.
 const noCodeNote = "the job has no code: the steps run in an empty directory"
 
-// runWork gets the source of the job, then its run variables, and runs its steps. It returns the outcome of
-// the phase and the exit code after the report.
+// runWork gets the source or the file set of the job, then its run variables, and runs its
+// steps. It returns the outcome of the phase and the exit code after the report.
 func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitCode) {
-	src := r.sess.Assignment.Source
-	if src == nil {
+	a := &r.sess.Assignment
+
+	switch {
+	case a.Source != nil:
+		err := r.getCode(ctx, func(limited context.Context, times *sourceTimes) error {
+			return r.writeSource(limited, a.Source, times)
+		})
+		if err != nil {
+			return r.codeFailed(ctx, "source", err), launcher.ExitSource
+		}
+	case a.FileSet != nil:
+		err := r.getCode(ctx, func(limited context.Context, times *sourceTimes) error {
+			return r.writeFileSet(limited, a.FileSet, times)
+		})
+		if err != nil {
+			return r.codeFailed(ctx, "file set", err), launcher.ExitSource
+		}
+	default:
 		r.log.WarnContext(ctx, "the assignment has no source: the steps run in an empty checkout")
 		r.codeNotes = []string{noCodeNote}
-	} else if err := r.getSource(ctx, src); err != nil {
-		return r.sourceFailed(ctx, err), launcher.ExitSource
 	}
 
 	// The variables come last: the launcher holds no value while it reads the code.
 	return r.runWithVariables(ctx), launcher.ExitOK
 }
 
-// sourceFailed returns the outcome of a phase whose source failed with err. It keeps the
-// message for the result after a lost claim, when the claim was live at the failure.
-func (r *phaseRun) sourceFailed(ctx context.Context, err error) protocol.Finish {
-	r.log.WarnContext(ctx, "get the source", slog.Any("error", err))
+// codeFailed returns the outcome of a phase whose code failed with err. What names the
+// kind of the code. It keeps the message for the result after a lost claim, when the claim
+// was live at the failure.
+func (r *phaseRun) codeFailed(ctx context.Context, what string, err error) protocol.Finish {
+	r.log.WarnContext(ctx, "get the "+what, slog.Any("error", err))
 
-	message := "source: " + stepchild.OneReason(r.sourceReason(err))
+	message := what + ": " + stepchild.OneReason(r.sourceReason(err))
 	if !r.isLost() {
 		r.inputFailure = message
 	}
@@ -89,12 +104,16 @@ func (r *phaseRun) sourceReason(err error) string {
 	return r.mask.text(failed.Reason())
 }
 
-// getSource downloads the pack of src and writes the files of its commit to the
-// checkout. After an error, no step may start.
-func (r *phaseRun) getSource(ctx context.Context, src *protocol.Source) error {
+// writeCode downloads the code of a job and writes its files to the checkout. It sets the
+// start of the checkout in times.
+type writeCode func(ctx context.Context, times *sourceTimes) error
+
+// getCode puts the code of the job into the checkout with write. After an error, no step
+// may start.
+func (r *phaseRun) getCode(ctx context.Context, write writeCode) error {
 	work, stop := r.interruptible(ctx)
 
-	err := r.sourceFiles(work, src)
+	err := r.codeInTime(work, write)
 
 	stop()
 
@@ -172,9 +191,9 @@ func (t *sourceTimes) late(now time.Time, limit time.Duration, err error) error 
 		end.Sub(t.download).Round(time.Microsecond), checkoutTime.Round(time.Microsecond), limit, err)
 }
 
-// sourceFiles gets the source src and writes its files. The download and the checkout
-// share one time limit: the platform gives the launcher no more time for a source.
-func (r *phaseRun) sourceFiles(ctx context.Context, src *protocol.Source) error {
+// codeInTime runs write. The download and the checkout share one time limit: the platform
+// gives the launcher no more time for the code.
+func (r *phaseRun) codeInTime(ctx context.Context, write writeCode) error {
 	limit := r.cfg.sourceLimit
 	if limit <= 0 {
 		limit = runner.SourceWait
@@ -185,7 +204,7 @@ func (r *phaseRun) sourceFiles(ctx context.Context, src *protocol.Source) error 
 
 	times := sourceTimes{download: r.now(), checkout: time.Time{}}
 
-	err := r.writeSource(limited, src, &times)
+	err := write(limited, &times)
 	if err != nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
 		return times.late(r.now(), limit, err)
 	}

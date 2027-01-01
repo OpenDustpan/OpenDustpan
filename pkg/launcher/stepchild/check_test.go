@@ -51,7 +51,7 @@ func TestStepChildChecksAnEntry(t *testing.T) {
 			var errOut strings.Builder
 
 			got := stepchild.Main([]string{"check", sdir, "profile", "key"}, &errOut, &stepchild.IO{
-				Stdin: strings.NewReader(""), Stdout: &strings.Builder{}, Environ: nil, Sys: sys,
+				Stdin: strings.NewReader(""), Stdout: &strings.Builder{}, Environ: nil, Sys: sys, Files: nil,
 			})
 			if got != tt.want {
 				t.Fatalf("check = %d %s, want %d", got, errOut.String(), tt.want)

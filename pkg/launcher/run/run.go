@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -89,6 +90,9 @@ type Config struct {
 	// MarkPlan marks the secrets of the profiles in the readable plan. With nil, a
 	// phase that got a secret of a profile stores no readable plan and fails.
 	MarkPlan PlanMarker
+	// FileSets checks and unpacks a file set. A nil value refuses each assignment that has
+	// a file set. The step child of a launcher with a step user has its own one.
+	FileSets stepchild.FileSetUnpacker
 	// sweepSys holds the system calls of the sweep. A test replaces it. Nil
 	// takes the system calls of the platform.
 	sweepSys procSys
@@ -706,7 +710,7 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 		return launcher.ExitInternal
 	}
 
-	if reason, code := unsupported(r.sess.AssignmentVersion, a); reason != "" {
+	if reason, code := unsupported(r.sess.AssignmentVersion, a, r.cfg.FileSets); reason != "" {
 		r.log.WarnContext(ctx, "the launcher cannot run the assignment", slog.String("reason", reason))
 
 		return r.finish(
@@ -774,8 +778,11 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 }
 
 // unsupported returns the reason why this release cannot run the
-// assignment a of version v, and the exit code after the report, or "".
-func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
+// assignment a of version v, and the exit code after the report, or "". The launcher
+// unpacks a file set with files, or not at all when files is nil.
+func unsupported(
+	v int, a *protocol.Assignment, files stepchild.FileSetUnpacker,
+) (string, launcher.ExitCode) {
 	switch {
 	case v > runner.AssignmentVersion:
 		return fmt.Sprintf("the assignment has the version %d, and this launcher release reads up to %d",
@@ -793,12 +800,12 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 		// compares the wire value, because the conversion of a large one can overflow.
 		return "the time limit of the phase is not valid", launcher.ExitOK
 	default:
-		return unsupportedInput(a)
+		return unsupportedInput(a, files)
 	}
 }
 
 // unsupportedInput is unsupported for the code, the files and the variables of a.
-func unsupportedInput(a *protocol.Assignment) (string, launcher.ExitCode) {
+func unsupportedInput(a *protocol.Assignment, files stepchild.FileSetUnpacker) (string, launcher.ExitCode) {
 	variables := unsupportedVariables(a)
 
 	switch {
@@ -806,12 +813,12 @@ func unsupportedInput(a *protocol.Assignment) (string, launcher.ExitCode) {
 		return "the assignment has a source snapshot and a file set", launcher.ExitSource
 	case variables != "":
 		return variables, launcher.ExitOK
-	// Defense in depth: the claim does not give this release an assignment of
-	// the version that has this field, and unsupported refuses that version.
-	// This check stays so that no step runs without its files when the server
-	// sends the wrong version.
-	case a.FileSet != nil:
-		return "this launcher release cannot download a file set", launcher.ExitSource
+	case a.FileSet != nil && files == nil:
+		return "this launcher cannot unpack a file set", launcher.ExitSource
+	case a.FileSet != nil && a.Phase != string(job.PhasePlan):
+		// Defense in depth: the server starts no apply for uploaded files; this check stays
+		// so that a server with a fault cannot start a change with them.
+		return "the assignment has a file set outside a plan phase", launcher.ExitSource
 	case a.Source == nil && job.PhaseKind(a.Phase).Changes():
 		// Defense in depth: the server refuses such a job before a runner claims it; this
 		// check stays so that a server with a fault cannot start a change with no code.
