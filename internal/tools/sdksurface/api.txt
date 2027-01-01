@@ -9117,7 +9117,7 @@ type pkg/tlspolicy.Policy struct{}
 type pkg/trigger.Applied struct{Unit pkg/graph.Unit; Version string}
 type pkg/trigger.AuditAppender interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)}
 type pkg/trigger.Binding struct{}
-type pkg/trigger.Claim struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Slot time.Time}
+type pkg/trigger.Claim struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; RunAsID string; Slot time.Time}
 type pkg/trigger.ClaimedDelivery struct{}
 type pkg/trigger.CycleError struct{Path []pkg/graph.Unit; Names map[pkg/graph.Unit]string; Readable map[pkg/graph.Unit]bool}
 type pkg/trigger.DeliveryClaimRow struct{NamespaceID pkg/namespace.ID; TriggerID pkg/trigger.ID; VersionID string; SourceUnitID string; TargetUnitID string; RunAsID string; Outcome string; PublishedAtMS int64; NextAttemptMS int64; AttemptCount int64; ClaimID string}

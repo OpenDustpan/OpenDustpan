@@ -34,6 +34,7 @@ func claimCases() []suiteCase {
 		{"claim: a replace keeps the slot unless the frequency changes or the trigger was off", caseNextSlotReplace},
 		{"claim: next slot refuses an unknown trigger and an invalid ID", caseNextSlotRefusals},
 		{"claim: a claim takes the slot and moves the next slot", caseClaimTakes},
+		{"claim: a change of run-as principal leaves the slot due", caseClaimBinding},
 		{"claim: a second claim of one slot is not due and appends nothing", caseClaimTwice},
 		{"claim: a claim of an older slot is not due", caseClaimOlder},
 		{"claim: after an outage one claim of the latest slot skips the missed slots", caseClaimCatchUp},
@@ -69,7 +70,7 @@ func claimEntry(now time.Time) audit.Entry { return auditAt("trigger:claim", now
 
 // claimOf returns the claim of the slot of trigger id in acme.
 func claimOf(id trigger.ID, slot time.Time) trigger.Claim {
-	return trigger.Claim{Namespace: acme, Trigger: id, Slot: slot}
+	return trigger.Claim{Namespace: acme, Trigger: id, RunAsID: "", Slot: slot}
 }
 
 // nextSlot returns the next slot that the store keeps for id in acme.
@@ -205,6 +206,59 @@ func caseClaimTakes(t *testing.T, h Harness, _ *Recorder) {
 
 	must(t, "claim of the next slot",
 		h.Store.ClaimDue(t.Context(), claimOf("h1", past[1]), fence, claimEntry(h.Now(t))))
+}
+
+func caseClaimBinding(t *testing.T, h Harness, _ *Recorder) {
+	t.Helper()
+
+	fence := h.Namespace(t, string(acme))
+	tr := hourlyTrigger("h1", unit(acme, "a"))
+	tr.LastSaverID = "prn-ada"
+	must(t, "put", h.Store.Put(t.Context(), tr, fence, auditOf("trigger:put")))
+	checkClaimBinding(t, h, fence, tr)
+
+	if h.StoreRaw != nil {
+		tr.ID = "h2"
+		tr.RunAsID = selectedID
+		h.StoreRaw(t, tr)
+		checkClaimBinding(t, h, fence, tr)
+	}
+}
+
+func checkClaimBinding(t *testing.T, h Harness, fence namespace.Fence, tr trigger.Trigger) {
+	t.Helper()
+
+	slot := h.Now(t).UTC().Truncate(time.Hour).Add(-time.Hour)
+	h.SetNextSlot(t, acme, tr.ID, slot)
+	before := audited(t, h)
+	c := claimOf(tr.ID, slot)
+	take := func() error { return h.Store.ClaimDue(t.Context(), c, fence, claimEntry(h.Now(t))) }
+
+	for _, tc := range []struct {
+		name string
+		id   string
+		want error
+	}{
+		{"no binding at the tick", "", trigger.ErrNotDue},
+		{"replaced principal", "prn-old", trigger.ErrNotDue},
+		{"last saver", tr.LastSaverID, trigger.ErrNotDue},
+		{"invalid principal", "bad id", trigger.ErrInvalid},
+	} {
+		if tc.id == tr.RunAsID {
+			continue
+		}
+		c.RunAsID = tc.id
+		wantErr(t, tc.name, take(), tc.want)
+		if !nextSlot(t, h, tr.ID).Equal(slot) || audited(t, h) != before {
+			t.Fatalf("%s changed the cursor or the audit log", tc.name)
+		}
+	}
+	c.RunAsID = tr.RunAsID
+	must(t, "current binding", take())
+	wantErr(t, "duplicate tick", take(), trigger.ErrNotDue)
+	if !nextSlot(t, h, tr.ID).Equal(slot.Add(time.Hour)) || (h.Audited != nil && audited(t, h) != before+1) {
+		t.Fatal("the current binding must take one slot and append one entry")
+	}
 }
 
 func caseClaimTwice(t *testing.T, h Harness, _ *Recorder) {
