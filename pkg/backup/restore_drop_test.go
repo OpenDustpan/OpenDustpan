@@ -193,28 +193,27 @@ func TestRestoreFailedAfterItsSwapReportsTheRunners(t *testing.T) {
 	}
 }
 
-// TestStoppedRestoreReportsTheRunners proves that a restore whose operation
-// ended after its swap with no end write reports the runners that the swap
-// changed too. A swap record that does not decode keeps the report of the live
+// TestStoppedRestoreReportsTheChanges proves that a restore whose operation
+// ended after its swap with no end write reports the jobs and the runners that
+// the swap changed too. A swap record that does not decode keeps the report of the live
 // data.
-func TestStoppedRestoreReportsTheRunners(t *testing.T) {
+func TestStoppedRestoreReportsTheChanges(t *testing.T) {
 	t.Parallel()
 
 	want := backup.RunnerChanges{
 		RetiredRunners: 0, KeptRunnerKeys: 0, DrainingRunners: 0, EndedJoinTokens: 0,
 		ActiveRunners: 2, OpenJoinTokens: 1,
 	}
-	kept := backup.KeepAccessResult{
-		ExpiredUpdateLeases: 0, HeldUnits: nil,
-		Jobs: backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0}, Runners: want,
-	}
+	jobs := backup.JobChanges{Canceled: 2, Failed: 1, LockedWorkspaces: 1}
+	kept := backup.KeepAccessResult{ExpiredUpdateLeases: 0, HeldUnits: nil, Jobs: jobs, Runners: want}
 
 	for name, tc := range map[string]struct {
 		result []byte
 		want   *backup.RunnerChanges
+		jobs   *backup.JobChanges
 	}{
-		"a swap record":                {backup.EncodeRestoreSwap(kept, backup.PlainSwap(true)), &want},
-		"a record that does not parse": {[]byte(`{"runners":"x"`), nil},
+		"a swap record":                {backup.EncodeRestoreSwap(kept, backup.PlainSwap(true)), &want, &jobs},
+		"a record that does not parse": {[]byte(`{"runners":"x"`), nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -225,22 +224,37 @@ func TestStoppedRestoreReportsTheRunners(t *testing.T) {
 			op.Steps = []durable.StepRecord{{Name: backup.RestoreStepSwap, Result: tc.result, DoneAt: time.Time{}}}
 
 			text, report := backup.StoppedRestoreEnd(op)
-			if !strings.Contains(text, backup.AfterSwapText) || report == nil {
-				t.Fatalf("end = %q, %+v; want the text of the live data and a report", text, report)
-			}
-
-			if report.ErrorCode != backup.CodeDataNotChecked {
-				t.Errorf("error code = %q, want %q", report.ErrorCode, backup.CodeDataNotChecked)
-			}
-
-			if !reflect.DeepEqual(report.Runners, tc.want) {
-				t.Errorf("runners = %+v, want %+v", report.Runners, tc.want)
-			}
-
-			if got := slices.Contains(report.Warnings, backup.WarnRunnersActive); got != (tc.want != nil) {
-				t.Errorf("warning of the active runners = %t, want %t", got, tc.want != nil)
-			}
+			checkStoppedRestoreReport(t, tc.want, tc.jobs, text, report)
 		})
+	}
+}
+
+// checkStoppedRestoreReport checks the report of a restore whose operation ended
+// after its swap.
+func checkStoppedRestoreReport(
+	t *testing.T, wantRunners *backup.RunnerChanges, wantJobs *backup.JobChanges,
+	text string, report *backup.DevStripReport,
+) {
+	t.Helper()
+
+	if !strings.Contains(text, backup.AfterSwapText) || report == nil {
+		t.Fatalf("end = %q, %+v; want the text of the live data and a report", text, report)
+	}
+
+	if report.ErrorCode != backup.CodeDataNotChecked {
+		t.Errorf("error code = %q, want %q", report.ErrorCode, backup.CodeDataNotChecked)
+	}
+
+	if !reflect.DeepEqual(report.Runners, wantRunners) {
+		t.Errorf("runners = %+v, want %+v", report.Runners, wantRunners)
+	}
+
+	if !reflect.DeepEqual(report.Jobs, wantJobs) {
+		t.Errorf("jobs = %+v, want %+v", report.Jobs, wantJobs)
+	}
+
+	if got := slices.Contains(report.Warnings, backup.WarnRunnersActive); got != (wantRunners != nil) {
+		t.Errorf("warning of the active runners = %t, want %t", got, wantRunners != nil)
 	}
 }
 
