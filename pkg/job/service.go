@@ -634,6 +634,9 @@ func (s *service) startRequest(ctx context.Context, a Actor, req StartRequest, f
 	if f != nil {
 		// Keep every decision uncached through creation and its retry.
 		ctx = f.WithoutRequestCache(ctx)
+		if err = s.checkDelivery(ctx, f); err != nil {
+			return Job{}, false, s.followsError(ctx, f, err)
+		}
 	}
 	j, created, err := s.startPlan(ctx, a, &req, kind, f)
 	if err != nil {

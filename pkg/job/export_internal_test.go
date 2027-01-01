@@ -28,3 +28,9 @@ func StartFollows(ctx context.Context, starter Starter, f FollowsAdmission) (Job
 	var req StartRequest
 	return s.startRequest(ctx, a, req, &f)
 }
+
+var (
+	ErrDeliveryProof   = errDeliveryProof
+	ErrDeliveryLost    = errDeliveryLost
+	ErrDeliveryExpired = errDeliveryExpired
+)

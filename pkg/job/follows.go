@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -49,6 +50,12 @@ type followsService struct {
 // canceled start. Any other error is an outage. An error that also wraps
 // ErrCheckUnavailable is never a refusal.
 type followsAdmission struct {
+	// Server composition binds CheckDelivery to the original store receipt
+	// and snapshot. It must compare the selection and check the row and
+	// clock under Fence. Never take a check function from a worker request.
+	Fence         namespace.Fence
+	CheckDelivery func(context.Context, namespace.Fence, followsClaim) error
+	Limiter       *denylimit.Limiter
 	// Server composition must supply access.WithoutRequestCache. The job
 	// service also runs outside HTTP, where no handler clears the cache.
 	WithoutRequestCache func(context.Context) context.Context

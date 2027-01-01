@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
@@ -55,6 +57,17 @@ func newFollows(t *testing.T, opts ...rigOption) *followsFixture {
 		BreakGlass:  false,
 	})
 	x.admission = job.FollowsAdmission{
+		Fence:         namespace.Fence{Namespace: x.unit.Namespace(), FailoverVersion: 3},
+		CheckDelivery: func(context.Context, namespace.Fence, job.FollowsClaim) error { return nil },
+		Limiter: denylimit.New(
+			denylimit.Config{
+				Window:              0,
+				MaxKeys:             0,
+				MaxFlush:            0,
+				MaxKeysPerPrincipal: 0,
+				Now:                 func() time.Time { return x.now },
+			},
+		),
 		WithoutRequestCache: access.WithoutRequestCache,
 		Expected:            x.row,
 		Subject:             x.service.Subject,
