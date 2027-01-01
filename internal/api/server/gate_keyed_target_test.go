@@ -114,6 +114,23 @@ func (g swappingGates) Expect(ctx context.Context, scope gate.Scope) (gate.Scope
 	return out, nil
 }
 
+func TestGateKeyBeforeCollectionExists(t *testing.T) {
+	t.Parallel()
+
+	h := newOwnershipKeyEnv(t)
+	item := gateScopeURLs()["collection"] + "/gates/one"
+	put := gateCall{http.MethodPut, item, freezeGateDoc, ""}
+	keyed := keyedGate{h: h, key: "before"}
+	wantStatus(t, serveGate(t, keyed, put), http.StatusOK)
+	wantStatus(t, serveGate(t, keyed, put), http.StatusOK)
+
+	if err := makeCollection(t.Context(), h.env.store); err != nil {
+		t.Fatalf("make the collection: %v", err)
+	}
+
+	wantStatus(t, serveGate(t, keyed, put), http.StatusUnprocessableEntity)
+}
+
 func TestGateKeyRefusesNewCollection(t *testing.T) {
 	t.Parallel()
 
