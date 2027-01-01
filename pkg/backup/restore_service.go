@@ -912,6 +912,7 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 var storedRestoreSentinels = []error{
 	ErrCleanupDeferralLimit,
 	ErrSwapRollbackLimit,
+	ErrMaintenanceEnded,
 	ErrPreBackupForeign,
 	errNoRecordIDs,
 	ErrPreBackupNotRun,
@@ -1005,8 +1006,8 @@ func typedRestoreText(err error) (string, bool) {
 // in the backup, as the backup check shows it, so that the operator knows
 // which object to look for. A blob whose bytes differ adds its key too. The server log keeps the full error.
 func stableRestoreText(err error) string {
-	if failure, ok := errors.AsType[*restoreFailureError](err); ok && failure != nil {
-		return failure.Text
+	if text, ok := restoreFailureText(err); ok {
+		return text
 	}
 
 	if text, ok := secretRestoreMessage(err); ok {
@@ -1014,6 +1015,10 @@ func stableRestoreText(err error) string {
 	}
 
 	if text, ok := stuckRestoreText(err); ok {
+		return text
+	}
+
+	if text, ok := preBackupRestoreText(err); ok {
 		return text
 	}
 
@@ -1042,6 +1047,24 @@ func stableRestoreText(err error) string {
 	}
 
 	return sentinelRestoreText(err)
+}
+
+// restoreFailureText returns the text of a restore failure error, or no text.
+func restoreFailureText(err error) (string, bool) {
+	if failure, ok := errors.AsType[*restoreFailureError](err); ok && failure != nil {
+		return failure.Text, true
+	}
+
+	return "", false
+}
+
+// preBackupRestoreText returns the text of a stopped pre-backup, or no text.
+func preBackupRestoreText(err error) (string, bool) {
+	if stopped, ok := errors.AsType[*preBackupError](err); ok && stopped != nil {
+		return stopped.restoreText(), true
+	}
+
+	return "", false
 }
 
 // sentinelRestoreText returns the first matching message or a safe fallback.

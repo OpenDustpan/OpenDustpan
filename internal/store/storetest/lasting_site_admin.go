@@ -66,7 +66,49 @@ type lastingCase struct {
 func lastingCases() []lastingCase {
 	return slices.Concat(
 		lastingPersonCases(), lastingModeCases(), lastingBreakGlassCases(), lastingGrantCases(), lastingLocalCases(),
+		lastingDamagedCases(),
 	)
+}
+
+// lastingDamagedCases are the cases of a stored provider with damage. It signs
+// nobody in, and while it is enabled it keeps the password sign-in off.
+func lastingDamagedCases() []lastingCase {
+	zoe := seedOther("corp:zoe", false)
+	password := seeds(seedOther("local:other", false), seedLocalUser("$argon2id$v=19$test"))
+	cases := []lastingCase{}
+
+	for _, mode := range providerKinds() {
+		cases = append(cases, lastingCase{
+			name: "a person of a sound provider of the kind " + string(mode), refused: false,
+			seed: seeds(zoe, seedProviderOf(mode, true)),
+		}, lastingCase{
+			name: "a person of an enabled damaged provider of the kind " + string(mode), refused: true,
+			seed: seeds(zoe, seedProviderOf(mode, true), seedDamage(corp)),
+		})
+	}
+
+	return append(cases, []lastingCase{
+		{
+			name: "a person of a damaged provider beside a sound one", refused: true,
+			seed: seeds(zoe, seedProviderAs("spare", session.ModeOIDC, true), seedProvider(true), seedDamage(corp)),
+		},
+		{
+			name: "a person of a sound provider beside a damaged one", refused: false,
+			seed: seeds(zoe, seedProvider(true), seedDamaged(session.ModeOIDC, true)),
+		},
+		{
+			name: "a local user with a password beside an enabled damaged provider", refused: true,
+			seed: seeds(seedDamaged(session.ModeOIDC, true), password),
+		},
+		{
+			name: "a local user with a password beside a disabled damaged provider", refused: false,
+			seed: seeds(password, seedDamaged(session.ModeOIDC, false)),
+		},
+		{
+			name: "a local user with a passkey beside an enabled damaged provider", refused: false,
+			seed: seeds(password, seedPasskey, seedDamaged(session.ModeOIDC, true)),
+		},
+	}...)
 }
 
 // lastingPersonCases are the cases of a person of an identity provider and of a
@@ -78,7 +120,7 @@ func lastingPersonCases() []lastingCase {
 		{name: "a person of a provider that does not exist", refused: true, seed: seedOther("corp:zoe", false)},
 		{
 			name: "a person of a provider of the configuration", refused: false,
-			seed: seeds(seedOther("corp:zoe", false), seedFacts("", "okta", "corp")),
+			seed: seeds(seedOther("corp:zoe", false), seedFacts("", "okta", corp)),
 		},
 		{
 			name: "a person of a provider whose ID is a part of a configured one", refused: true,
@@ -86,11 +128,11 @@ func lastingPersonCases() []lastingCase {
 		},
 		{
 			name: "a person of the configuration beside a disabled provider with the ID", refused: false,
-			seed: seeds(seedOther("corp:zoe", false), seedFacts("", "corp"), seedProvider(false)),
+			seed: seeds(seedOther("corp:zoe", false), seedFacts("", corp), seedProvider(false)),
 		},
 		{
 			name: "a subject with no provider", refused: true,
-			seed: seeds(seedOther("zoe", false), seedFacts("", "zoe", "corp")),
+			seed: seeds(seedOther("zoe", false), seedFacts("", "zoe", corp)),
 		},
 		{name: "a local subject with no local user", refused: true, seed: seedOther("local:gone", false)},
 		{name: "the person of the dev sign-in", refused: true, seed: seedOther("dev:zoe", false)},
@@ -253,7 +295,7 @@ func lastingLocalCases() []lastingCase {
 		},
 		{
 			name: "a local user with a password beside a provider of the configuration", refused: true,
-			seed: seeds(password, seedFacts("", "corp")),
+			seed: seeds(password, seedFacts("", corp)),
 		},
 		{
 			name: "a local user with a password and the static value false", refused: true,
@@ -656,7 +698,7 @@ func RunSignInFactsInParallel(t *testing.T, newHarness func(t *testing.T) Lastin
 
 	wg.Go(func() {
 		for range rounds {
-			h.SetFacts(signinpath.NewFacts([]string{"corp"}, nil))
+			h.SetFacts(signinpath.NewFacts([]string{corp}, nil))
 			h.SetFacts(signinpath.NewFacts(nil, nil))
 		}
 	})
@@ -675,7 +717,7 @@ func RunSignInFactsInParallel(t *testing.T, newHarness func(t *testing.T) Lastin
 
 	wg.Wait()
 
-	h.SetFacts(signinpath.NewFacts([]string{"corp"}, nil))
+	h.SetFacts(signinpath.NewFacts([]string{corp}, nil))
 
 	if err := disableAdministrator(t, h, keeperID); err != nil {
 		t.Errorf("disable the keeper with the last values: %v, want nil", err)
@@ -692,7 +734,7 @@ func wantLastingWrite(t *testing.T, h LastingAdministratorHarness, w lastingWrit
 		t.Fatalf("with no provider of the second administrator = %v, want access.ErrLastSiteAdministrator", err)
 	}
 
-	seedFacts("", "corp")(t, h)
+	seedFacts("", corp)(t, h)
 
 	if err := w.run(t, h); err != nil {
 		t.Fatalf("with the provider of the second administrator: %v", err)
@@ -850,8 +892,14 @@ func addPasskey(t *testing.T, h LastingAdministratorHarness, id string) {
 		AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := h.Store.AddPasskey(t.Context(), key, storetest.ServerChange(caseTime(), "passkey:pky-"+id)); err != nil {
-		t.Fatalf("add the passkey: %v", err)
+	_, addErr := h.Store.AddPasskey(
+		t.Context(),
+		key,
+		0,
+		storetest.ServerChange(caseTime(), "passkey:pky-"+id),
+	)
+	if addErr != nil {
+		t.Fatalf("add the passkey: %v", addErr)
 	}
 }
 
@@ -925,7 +973,7 @@ func seedProviderIn(
 
 // corpProvider returns the identity provider corp.
 func corpProvider(enabled bool) session.ProviderConfig {
-	const id = "corp"
+	const id = corp
 
 	return session.ProviderConfig{
 		CreatedAt:    caseTime(),
@@ -947,7 +995,7 @@ func corpProvider(enabled bool) session.ProviderConfig {
 		HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version:    1,
 		AutoCreate: true,
-		Enabled:    enabled,
+		Enabled:    enabled, Directory: nil,
 	}
 }
 

@@ -182,7 +182,7 @@ The server SHALL delete the branch of a job that ended without success only when
 
 ### Requirement: A canceled direct push is not hidden
 
-When a person cancels a job with a direct push and its deliver phase began the commit and ends with no record of a delivery, the server SHALL end the job as `failed` with a reason that says that it is not known if the commit is on the branch and that names the trailer of the commit. When the open of a review request began and the job has no record of a delivery, the server SHALL end the canceled job as `failed` with a reason that says that the result is not known and that names the branch of the review request. When the job has a record of its delivery, it SHALL wait for the state version, however the deliver phase ends.
+When a person cancels a job with a direct push and its deliver phase began the commit and ends with no record of a delivery, the server SHALL end the job as `failed` with a reason that says that it is not known if the commit is on the branch and that names the trailer of the commit.
 
 #### Scenario: Cancel after a crash of a direct push
 - **WHEN** the server stops after the direct push and before the record of the delivery, and a person cancels the job
@@ -192,13 +192,37 @@ When a person cancels a job with a direct push and its deliver phase began the c
 - **WHEN** the push gets a timeout, the lookup of the commit fails, and a person cancels the job
 - **THEN** the job is `failed` with the same reason
 
+#### Scenario: Unknown result with no cancel
+- **WHEN** the push gets a timeout and the lookup of the commit fails
+- **THEN** the job is `failed`, and the reason says that the commit can be on the branch and names the trailer
+
+### Requirement: End of a canceled review request and of a recorded delivery
+
+When the open of a review request began and the job has no record of a delivery, the server SHALL end the canceled job as `failed` with a reason that says that the result is not known and that names the branch of the review request. When the executor records the delivery while the cancel is in progress, the job SHALL wait for the state version. A cancel after the executor gives back the claim follows the rules below.
+
+#### Scenario: Cancel while the result of the open is not known
+- **WHEN** the open of the review request gets a timeout, the lookup of the review request fails, and a person cancels the job
+- **THEN** the job is `failed`, and the reason names the branch of the review request
+
 #### Scenario: Cancel after the record of the delivery
 - **WHEN** a person cancels the job, the deliver phase records its delivery, and the executor then stops
 - **THEN** the job is `awaiting-state` and names the commit
 
-#### Scenario: Unknown result with no cancel
-- **WHEN** the push gets a timeout and the lookup of the commit fails
-- **THEN** the job is `failed`, and the reason says that the commit can be on the branch and names the trailer
+### Requirement: Cancel of a job that waits for its next claim
+
+When no claim runs the deliver phase and the job waits for the next claim, the server SHALL decide at the cancel, in the transaction of the cancel: a direct push that began without a recorded delivery, an open of a review request that began, or a recorded review request that has not merged ends the job as `failed`. The server SHALL refuse to cancel a recorded direct push.
+
+#### Scenario: Cancel during the wait after a recorded direct push
+- **WHEN** the executor records a direct push, gives back the claim, and a person cancels the job
+- **THEN** the server refuses the cancel and leaves the job unchanged so the next claim can finish delivery
+
+#### Scenario: Cancel during the wait
+- **WHEN** a person cancels a direct push that waits after its commit step began
+- **THEN** the job ends `failed` with a reason that says that it is not known if the commit is on the branch and names the trailer
+
+#### Scenario: Cancel during the wait after a recorded review request
+- **WHEN** the executor records the review request and gives back its claim before it ends the phase, and a person cancels the job
+- **THEN** the job ends `failed`, and the server starts the cleanup of the review request
 
 ### Requirement: Commit trailer text
 
@@ -319,10 +343,6 @@ When one Git host connection had 5 deliveries in the last minute on an instance,
 #### Scenario: App limit during a delivery
 - **WHEN** the GitHub App has no signed call left during a delivery
 - **THEN** the job waits, a later claim looks for the commit when the commit step began, and the job has at most 1 commit
-
-#### Scenario: Cancel during the wait
-- **WHEN** a person cancels a direct push that waits after its commit step began
-- **THEN** the job ends `canceled` with a reason that says that the commit can be on the branch
 
 ### Requirement: Single commit on retry
 

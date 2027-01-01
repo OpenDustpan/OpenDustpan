@@ -42,7 +42,7 @@ const (
 	SignInSSO SignInMethod = "sso"
 	// SignInNoStep is a start of a session with no step of this sign-in: a
 	// dev sign-in, an SSO sign-in whose provider gave no time, or the
-	// renewal of a session after a password change.
+	// renewal of a session after a change of a credential.
 	SignInNoStep SignInMethod = "none"
 )
 
@@ -108,6 +108,8 @@ func boundTo(c *session.AccessClaims, m *session.Match, now time.Time) bool {
 	case c.SignInID == "" || c.SignInID != m.Session.ID:
 		return false
 	case c.Generation == 0 || c.Generation != m.Session.Generation || c.Generation != m.Generation:
+		// A renewal keeps the ID of the session, so the generation is what
+		// ends the fact of the cookie from before the change.
 		return false
 	case c.SignInAt.IsZero() || !c.SignInAt.Equal(wireMilli(m.Session.CreatedAt)):
 		return false

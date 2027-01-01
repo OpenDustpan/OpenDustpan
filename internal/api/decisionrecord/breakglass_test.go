@@ -236,7 +236,10 @@ func checkDenial(t *testing.T, e *audit.Entry, action identity.Action, storeText
 func TestIssueBreakGlassAnswersEachRefusal(t *testing.T) {
 	t.Parallel()
 
-	const storeText = "text-of-the-store"
+	const (
+		storeText   = "text-of-the-store"
+		serverCause = "the server could not issue the break-glass pass"
+	)
 
 	wrap := func(err error) error { return fmt.Errorf("%s: %w", storeText, err) }
 
@@ -246,19 +249,64 @@ func TestIssueBreakGlassAnswersEachRefusal(t *testing.T) {
 		status int
 		code   string
 		action identity.Action
+		reason string
 	}{
-		{"not a person in a session", gatepasssvc.ErrSignInRequired, 403, "mfa.fresh-step-required", ""},
-		{"an old sign-in", gatepasssvc.ErrStaleSignIn, 401, "mfa.fresh-step-required", ""},
-		{"a write with no gate in error", gatepasssvc.ErrNotInError, 409, "gate.not-in-error", ""},
-		{"no such record", gate.ErrNotFound, 404, "gate.not-found", ""},
-		{"a reason that is not valid", gate.ErrInvalid, 422, "gate.invalid", ""},
-		{"a denied action", identity.ErrDenied, 403, "access.denied", ""},
+		{
+			"not a person in a session",
+			gatepasssvc.ErrSignInRequired,
+			403,
+			"mfa.fresh-step-required",
+			"",
+			gatepasssvc.ErrSignInRequired.Error(),
+		},
+		{
+			"an old sign-in",
+			gatepasssvc.ErrStaleSignIn,
+			401,
+			"mfa.fresh-step-required",
+			"",
+			gatepasssvc.ErrStaleSignIn.Error(),
+		},
+		{
+			"a write with no gate in error",
+			gatepasssvc.ErrNotInError,
+			409,
+			"gate.not-in-error",
+			"",
+			gatepasssvc.ErrNotInError.Error(),
+		},
+		{"a record that has a pass", gate.ErrPassIssued, 409, "gate.pass-issued", "", gate.ErrPassIssued.Error()},
+		{
+			"a record that is too old",
+			gate.ErrRecordTooOld,
+			409,
+			"gate.record-too-old",
+			"",
+			gate.ErrRecordTooOld.Error(),
+		},
+		{
+			"no such record",
+			gate.ErrNotFound,
+			404,
+			"gate.not-found",
+			"",
+			"no state write of the caller has the decision record",
+		},
+		{
+			"a reason that is not valid",
+			gate.ErrInvalid,
+			422,
+			"gate.invalid",
+			"",
+			"the request for a break-glass pass is not valid",
+		},
+		{"a denied action", identity.ErrDenied, 403, "access.denied", "", "the caller may not get a break-glass pass"},
 		{
 			"a final gate of the installation", fmt.Errorf("%w: %w", gatepasssvc.ErrFinalGate, identity.ErrDenied),
-			403, "access.denied", identity.ActionInstallationBreakGateError,
+			403, "access.denied", identity.ActionInstallationBreakGateError, gatepasssvc.ErrFinalGate.Error(),
 		},
-		{"a store that is down", gate.ErrUnavailable, 503, "gate.unavailable", ""},
-		{"an unknown error", errOther, 500, "server.internal", ""},
+		{"a store that is down", gate.ErrUnavailable, 503, "gate.unavailable", "", serverCause},
+		{"an unknown error", errOther, 500, "server.internal", "", serverCause},
 	}
 
 	for _, tc := range cases {
@@ -288,6 +336,11 @@ func TestIssueBreakGlassAnswersEachRefusal(t *testing.T) {
 			}
 
 			checkDenial(t, &sink.entries[0], cmp.Or(tc.action, identity.ActionNamespaceBreakGateError), storeText)
+
+			// The guard adds the method and the route after the reason.
+			if got, _, _ := strings.Cut(sink.entries[0].Reason, " on POST "); got != tc.reason {
+				t.Errorf("reason of the audit entry = %q, want %q", got, tc.reason)
+			}
 		})
 	}
 }

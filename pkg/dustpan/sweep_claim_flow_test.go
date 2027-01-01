@@ -2,6 +2,7 @@ package dustpan_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,18 +39,32 @@ func flowNow() time.Time {
 	return time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
 }
 
-// flowClock returns a clock that stands at the time of the store st. A server
-// and a runner that share it make proofs that the store accepts, because the
-// store compares the time of a proof with its own clock.
+// flowClock returns a clock that reads the time of the store st. A server and a
+// runner that share it make proofs that the store accepts for the whole test,
+// because the store compares the time of a proof with its own clock. After the
+// store closes, the clock stands.
 func flowClock(t *testing.T, st *sqlite.Store) func() time.Time {
 	t.Helper()
 
-	at, err := st.DatabaseNow(t.Context())
+	last, err := st.DatabaseNow(t.Context())
 	if err != nil {
 		t.Fatalf("read the clock of the store: %v", err)
 	}
 
-	return func() time.Time { return at }
+	ctx := context.WithoutCancel(t.Context())
+
+	var mu sync.Mutex
+
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if at, readErr := st.DatabaseNow(ctx); readErr == nil {
+			last = at
+		}
+
+		return last
+	}
 }
 
 // sweepFlowServer is a built-in server over SQLite with the runner stores and
@@ -217,7 +233,7 @@ func (f *flowRunner) poll(waitMillis int64) *protocol.Work {
 	f.tb.Helper()
 
 	st := f.stamp()
-	req := protocol.PollRequest{Wait: protocol.Duration(waitMillis), AssignmentVersion: runner.AssignmentVersion}
+	req := protocol.PollRequest{Wait: protocol.Duration(waitMillis), AssignmentVersion: 1}
 	raw := encodeFlow(f.tb, req)
 	sum := sha256.Sum256(raw)
 	proof := f.proof(protocol.PathPoll, sum[:], st)
@@ -320,6 +336,10 @@ func (f *flowRunner) openSession(handoff string) (string, ed25519.PrivateKey) {
 	var resp protocol.SessionResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		f.tb.Fatalf("decode session response: %v", err)
+	}
+
+	if resp.AssignmentVersion != 1 {
+		f.tb.Fatalf("sweep assignment version = %d, want 1", resp.AssignmentVersion)
 	}
 
 	return resp.Session, priv

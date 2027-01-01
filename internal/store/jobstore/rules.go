@@ -56,6 +56,18 @@ func startDispatch(ctx context.Context, tx Tx, j *job.Job, d *durable.StartReque
 	// from the caller, so the claim of each phase matches the labels of the
 	// job.
 	start := d.WithLabels(j.Spec.RequiredLabels())
+	// Defense in depth: derive the version from the stored phase even when
+	// a caller supplies a lower version than the service would select.
+	version, err := j.Spec.AssignmentVersion(j.Phases[j.Current].Kind)
+	if err != nil {
+		return err
+	}
+	// An older server may request version 2 even without a time limit.
+	// Keep its claim restriction when the assignment fits that version.
+	start.Version = max(start.Version, version)
+	if !job.AssignmentMatches(start.Version, version) {
+		return fmt.Errorf("%w: the assignment version does not match the phase", job.ErrInvalid)
+	}
 
 	op, err := tx.StartOperation(ctx, &start)
 	if err != nil {

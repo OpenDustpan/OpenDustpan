@@ -343,6 +343,23 @@ func (sw *streamWrite) claimID() string {
 	return sw.claim.ClaimID
 }
 
+// prepareStreamClaim checks the parent of a claimed write and stamps the
+// request before the store checks the lease in its transaction.
+func (s *Service) prepareStreamClaim(ctx context.Context, sw *streamWrite) error {
+	if sw.expect != nil && *sw.expect != sw.claim.Expect {
+		return ErrConcurrentModification
+	}
+	if s.registry == nil {
+		return fmt.Errorf("%w: claim registry", ErrMissingDependency)
+	}
+	now, err := s.registry.readClock(ctx)
+	if err != nil {
+		return err
+	}
+	sw.claim.Now = now
+	return nil
+}
+
 // finalizeStream finalizes sv in one store transaction. The transaction runs
 // the namespace fence, the lock checks and the serial and lineage checks of ADR
 // 25. A rejected finalize wrote nothing, so the write is refused. An unknown
@@ -358,10 +375,9 @@ func (s *Service) finalizeStream(ctx context.Context, sw *streamWrite, sv StateV
 	var finErr error
 	switch {
 	case sw.claim != nil:
-		if sw.expect != nil && *sw.expect != sw.claim.Expect {
-			return s.refuseStream(ctx, sw, ErrConcurrentModification)
+		if err := s.prepareStreamClaim(ctx, sw); err != nil {
+			return s.refuseStream(ctx, sw, err)
 		}
-		sw.claim.Now = s.clock()
 		finErr = s.states.FinalizeStateVersionForClaim(ctx, sv, sw.fence, *sw.claim)
 	case sw.expect != nil:
 		finErr = s.states.FinalizeStateVersionExpecting(ctx, sv, sw.fence, *sw.expect)

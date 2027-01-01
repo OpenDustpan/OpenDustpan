@@ -238,28 +238,17 @@ func startBackupTx(
 	return op, nil
 }
 
-// FinishBackup implements backup.Registry: it checks the fence f, records
-// its step and moves the running backup id to state with the error text and
-// the end time, in one transaction. A fence that is not the live claim
-// reports the durable sentinel and changes nothing. When state is
-// StateSucceeded, the transaction compares attempt, the attempt of the
-// manifest that the caller checked, with the attempt that the row records,
-// and refuses the finish when they differ.
-//
-//nolint:revive // argument-limit: the fence, the row and the three fields of its end are one write; a struct would only move the fields.
+// FinishBackup checks the live fence f and records the step and end of
+// the running backup id in one transaction. A failed end also writes its
+// audit entry. A successful end must name the attempt recorded on the row.
+// A missing row returns ErrNotFound, a finished row ErrNotRunning, and
+// a stale fence the durable sentinel. A refusal changes nothing.
 func (s *Store) FinishBackup(
 	ctx context.Context,
 	f durable.StepFence,
 	id backup.ID,
-	state backup.State,
-	errText string,
-	endedAt time.Time,
-	attempt string,
+	end backup.End,
 ) (backup.Record, error) {
-	if state != backup.StateSucceeded && state != backup.StateFailed {
-		return backup.Record{}, backup.ErrNotRunning
-	}
-
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -280,8 +269,18 @@ func (s *Store) FinishBackup(
 			return err
 		}
 
-		rec, err := finishRow(ctx, q, id, state, errText, endedAt, attempt)
+		rec, err := finishRow(ctx, q, id, end)
+		if err != nil {
+			return err
+		}
+
 		out = rec
+
+		if end.State() != backup.StateFailed {
+			return nil
+		}
+
+		_, err = appendAuditEntry(ctx, q, backup.FailedEntry(id, end.EndedAt, end.Failure))
 
 		return err
 	})
@@ -417,29 +416,24 @@ func checkRecordRow(ctx context.Context, q *db.Queries, id backup.ID, attempt st
 	return nil
 }
 
-// finishRow moves the running row id to state in the transaction of q, and
+// finishRow applies end to the running row id in the transaction of q, and
 // returns the finished row with the attempt that it already holds. It reports
 // ErrNotFound for a missing row and ErrNotRunning for a row that is not
-// running. When state is StateSucceeded, the row must record attempt, the
-// attempt of the manifest that the caller checked; a row that names another
+// running. For a successful end the row must record end.Attempt, the
+// attempt of the manifest that the caller checked. A row that names another
 // attempt stays running and reports durable.ErrClaimLost.
-//
-//nolint:revive // argument-limit: the transaction, the row and the three fields of its end are one write; a struct would only move the fields.
 func finishRow(
 	ctx context.Context,
 	q *db.Queries,
 	id backup.ID,
-	state backup.State,
-	errText string,
-	endedAt time.Time,
-	attempt string,
+	end backup.End,
 ) (backup.Record, error) {
 	// Defense in depth: the service checks the attempt of the manifest before
 	// it calls the store, and the attempt compare below refuses an attempt that
 	// the row does not record. This check stays so that a caller that skips the
 	// service and a row with an unparsable attempt never reach a succeeded row.
-	if state == backup.StateSucceeded {
-		if err := backup.ValidAttempt(attempt); err != nil {
+	if end.State() == backup.StateSucceeded {
+		if err := backup.ValidAttempt(end.Attempt); err != nil {
 			return backup.Record{}, err
 		}
 	}
@@ -458,14 +452,14 @@ func finishRow(
 	// claim can change the row attempt. This check stays so that the row can
 	// never read succeeded on an attempt whose manifest the caller did not
 	// check.
-	if state == backup.StateSucceeded && row.Attempt != attempt {
+	if end.State() == backup.StateSucceeded && row.Attempt != end.Attempt {
 		return backup.Record{}, durable.ErrClaimLost
 	}
 
 	n, err := q.FinishBackup(ctx, db.FinishBackupParams{
-		State:     string(state),
-		Error:     errText,
-		EndedAtMs: optionalMillis(endedAt),
+		State:     string(end.State()),
+		Error:     end.Failure.Text(),
+		EndedAtMs: optionalMillis(end.EndedAt),
 		ID:        id.String(),
 	})
 	if err != nil {
@@ -485,31 +479,96 @@ func finishRow(
 }
 
 // FailEndedBackups implements backup.Registry: it marks failed each running
-// row whose operation ended failed or canceled. The error text is the last
-// error of the operation.
-func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error) {
+// row whose operation ended failed or canceled, and appends the audit entry of
+// each in the same transaction. The first read is outside the write, because a
+// caller that waits for a backup asks often and most calls find nothing. The
+// write checks each row again.
+func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) ([]backup.ID, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var n int64
+	ended := db.ListEndedBackupsParams{Prefix: backup.OperationKeyPrefix, Kind: string(backup.OperationKind)}
 
-	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
-		var err error
-
-		n, err = q.FailEndedBackups(ctx, db.FailEndedBackupsParams{
-			Prefix:    backup.OperationKeyPrefix,
-			Fallback:  backup.EndedWithoutFinishText,
-			EndedAtMs: optionalMillis(endedAt),
-			Kind:      string(backup.OperationKind),
-		})
-
-		return err
-	})
+	waiting, err := s.queries.ListEndedBackups(ctx, ended)
 	if err != nil {
-		return 0, fmt.Errorf("fail ended backups: %w", err)
+		return nil, fmt.Errorf("list ended backups: %w", err)
 	}
 
-	return int(n), nil
+	if len(waiting) == 0 {
+		if minErr := s.inMinimumTx(ctx, func(*db.Queries) error { return nil }); minErr != nil {
+			return nil, fmt.Errorf("fail ended backups: %w", minErr)
+		}
+
+		return nil, nil
+	}
+
+	var failed []backup.ID
+
+	err = s.inMinimumTx(ctx, func(q *db.Queries) error {
+		ids, listErr := q.ListEndedBackups(ctx, ended)
+		if listErr != nil {
+			return fmt.Errorf("list ended backups: %w", listErr)
+		}
+
+		var endErr error
+
+		failed, endErr = failEndedRows(ctx, q, ids, endedAt)
+
+		return endErr
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fail ended backups: %w", err)
+	}
+
+	return failed, nil
+}
+
+// failEndedRows ends each running row of ids as failed and appends its audit
+// entry. It returns the IDs of the rows that it changed.
+func failEndedRows(ctx context.Context, q *db.Queries, ids []string, endedAt time.Time) ([]backup.ID, error) {
+	failure := backup.StoppedFailure()
+	failed := make([]backup.ID, 0, len(ids))
+
+	for _, id := range ids {
+		n, err := q.FinishBackup(ctx, db.FinishBackupParams{
+			State: string(backup.StateFailed), Error: failure.Text(), EndedAtMs: optionalMillis(endedAt), ID: id,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("finish backup: %w", err)
+		}
+
+		if n == 0 {
+			continue
+		}
+
+		if _, err := appendAuditEntry(ctx, q, backup.FailedEntry(backup.ID(id), endedAt, failure)); err != nil {
+			return nil, err
+		}
+
+		failed = append(failed, backup.ID(id))
+	}
+
+	return failed, nil
+}
+
+// LastGoodBackup implements backup.Registry.
+func (s *Store) LastGoodBackup(ctx context.Context) (time.Time, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	at, err := s.queries.LastGoodBackup(
+		ctx,
+		db.LastGoodBackupParams{Prefix: backup.OperationKeyPrefix, Kind: string(backup.OperationKind)},
+	)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("select the last good backup: %w", err)
+	}
+
+	if at == 0 {
+		return time.Time{}, nil
+	}
+
+	return codec.FromMillis(at), nil
 }
 
 // backupFromRow converts a backup row into a domain record. Unknown states
@@ -938,7 +997,7 @@ func (s *Store) reopenDatabase(ctx context.Context) error {
 // summary, and compares the schema version and the row counts with the
 // manifest. It returns the summary of what the swap will load.
 func checkRestoreFile(ctx context.Context, path string, check portableCheck) (backup.Summary, error) {
-	want := check.want
+	want := check.want.Summary
 
 	conn, err := openSnapshot(ctx, path)
 	if err != nil {
@@ -1155,40 +1214,6 @@ func checkSealedStateVersions(ctx context.Context, conn *sql.DB) error {
 
 	if unsealed {
 		return fmt.Errorf("import holds an unsealed state version: %w", workspace.ErrUnsealedState)
-	}
-
-	return nil
-}
-
-// checkStagedBlobs compares the blob references of the staged data with the
-// manifest: the staged data must name exactly the keys of the manifest with
-// the same sealed flags. Unsealed entries also match in size and checksum;
-// sealed entries name sealed stored bytes in the manifest, so only the key
-// and the flag match.
-func checkStagedBlobs(staged, want []backup.BlobRef) error {
-	byKey := func(a, b backup.BlobRef) int { return strings.Compare(a.Key, b.Key) }
-
-	ordered := slices.Clone(staged)
-	slices.SortFunc(ordered, byKey)
-
-	wanted := slices.Clone(want)
-	slices.SortFunc(wanted, byKey)
-
-	same := func(a, b backup.BlobRef) bool {
-		if a.Key != b.Key || a.Sealed != b.Sealed {
-			return false
-		}
-
-		return a.Sealed || (a.Size == b.Size && a.MD5 == b.MD5)
-	}
-
-	if !slices.EqualFunc(ordered, wanted, same) {
-		return fmt.Errorf(
-			"staged backup names %d blob references, the manifest names %d: %w",
-			len(ordered),
-			len(wanted),
-			backup.ErrCorrupt,
-		)
 	}
 
 	return nil
@@ -1623,6 +1648,16 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 	}
 
 	if err := checkStagedBreakGlassAndUnmanaged(ctx, conn); err != nil {
+		return err
+	}
+
+	return checkStagedShredsAndForgeLinks(ctx, conn)
+}
+
+// checkStagedShredsAndForgeLinks checks the staged records of the purges and
+// the redactions, and the staged links to a Git host.
+func checkStagedShredsAndForgeLinks(ctx context.Context, conn *sql.DB) error {
+	if err := checkStagedShreds(ctx, conn); err != nil {
 		return err
 	}
 

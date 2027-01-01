@@ -159,6 +159,7 @@ func TestEachStepOfAPrivilegedLauncherHasNoCapability(t *testing.T) {
 			ChangesResources: false,
 			CountResources:   false,
 			Outputs:          nil,
+			TakesValues:      false,
 		})
 	}
 
@@ -202,7 +203,7 @@ func hookStep(name string, args ...string) protocol.Step {
 		AllowFailure:     false,
 		ChangesResources: false,
 		CountResources:   false,
-		Outputs:          nil,
+		Outputs:          nil, TakesValues: false,
 	}
 }
 

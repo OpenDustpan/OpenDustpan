@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -111,5 +112,66 @@ func TestSaveOfAGoneSourceIsADeniedRefusal(t *testing.T) {
 	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied || got[0].Namespace != "acme" ||
 		got[0].Action != string(trigger.SettingsAction) {
 		t.Fatalf("want one denied save, got %+v", got)
+	}
+}
+
+// TestSaveOfARefusedAuthorIsADeniedRefusal checks a save that the store refuses
+// because a rule classified the author after the checks of the manager, or because
+// it cannot read the classification. A classified author gets a 403 with the code of
+// a saver, and a failed read gets the answer of a fault. Each refusal writes one
+// denied entry on both save routes.
+func TestSaveOfARefusedAuthorIsADeniedRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		err                error
+		name, method, path string
+		code, reason       string
+		status             int
+	}{
+		{
+			name: "create classified", method: http.MethodPost, path: basePath, err: trigger.ErrSaverClassified,
+			status: http.StatusForbidden, code: errcode.TriggerSaverDenied, reason: errcode.TriggerSaverDenied,
+		},
+		{
+			name: "replace classified", method: http.MethodPut, path: basePath + "/trg-seed",
+			err: trigger.ErrSaverClassified, status: http.StatusForbidden, code: errcode.TriggerSaverDenied,
+			reason: errcode.TriggerSaverDenied,
+		},
+		{
+			name: "create unread", method: http.MethodPost, path: basePath,
+			err:    fmt.Errorf("%w: %w", trigger.ErrSaverUnread, errStoreDown),
+			status: http.StatusInternalServerError, code: errcode.ServerInternal,
+			reason: "the classification of the author cannot be read",
+		},
+		{
+			name: "replace unread", method: http.MethodPut, path: basePath + "/trg-seed",
+			err:    fmt.Errorf("%w: %w", trigger.ErrSaverUnread, errStoreDown),
+			status: http.StatusInternalServerError, code: errcode.ServerInternal,
+			reason: "the classification of the author cannot be read",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+			r := newRigGuarded(t, newAuthorizer(holdsAll()...), slog.New(slog.DiscardHandler), nil,
+				guardOptions{records: store, limiter: writingLimiter()})
+			seed(r)
+			r.store.mu.Lock()
+			r.store.putErr = fmt.Errorf("put trigger: %w", tc.err)
+			r.store.mu.Unlock()
+
+			code, body, _ := do(t, r, tc.method, tc.path, `{"kind":"schedule","frequency":{"preset":"daily"}}`)
+			if code != tc.status || !strings.Contains(body, tc.code) || strings.Contains(body, errStoreDown.Error()) {
+				t.Fatalf("status = %d %s, want %d %s and no text of the store", code, body, tc.status, tc.code)
+			}
+
+			got := store.denied()
+			if len(got) != 1 || got[0].Action != string(trigger.SettingsAction) || got[0].ObjectID != netID ||
+				!strings.HasPrefix(got[0].Reason, tc.reason) {
+				t.Fatalf("want one denied save with the reason, got %+v", got)
+			}
+		})
 	}
 }

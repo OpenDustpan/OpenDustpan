@@ -320,6 +320,10 @@ func (a *Applier) ApplyGroupClaims(
 	}
 
 	err = a.runner.InTx(ctx, e, func(tx Tx) error {
+		if sourceErr := checkSource(ctx, tx, &c); sourceErr != nil {
+			return sourceErr
+		}
+
 		protected, protectErr := protectedIn(ctx, tx, a.protected, plan.groups)
 		r := &run{
 			tx: tx, e: e, c: c, protected: protected, protectErr: protectErr, check: a.protected, member: member,
@@ -343,6 +347,19 @@ func (a *Applier) ApplyGroupClaims(
 	}
 
 	return res, nil
+}
+
+// checkSource runs the check of the claims c in the transaction of tx, before a change.
+func checkSource(ctx context.Context, tx Tx, c *principal.GroupClaims) error {
+	if c.SourceCheck == nil {
+		return nil
+	}
+
+	if err := tx.RunMemberCheck(ctx, c.SourceCheck); err != nil {
+		return fmt.Errorf("check the source of the group claims: %w", err)
+	}
+
+	return nil
 }
 
 // coverChecks reads the subject of the principal principalID and returns it
@@ -377,6 +394,10 @@ func (a *Applier) noMapping(
 	ctx context.Context, e audit.Entry, c principal.GroupClaims, values []string,
 ) (principal.GroupClaimResult, error) {
 	err := a.runner.InTx(ctx, e, func(tx Tx) error {
+		if err := checkSource(ctx, tx, &c); err != nil {
+			return err
+		}
+
 		if err := checkTarget(ctx, tx, c.PrincipalID); err != nil {
 			return err
 		}

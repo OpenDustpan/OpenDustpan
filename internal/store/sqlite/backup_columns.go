@@ -79,6 +79,9 @@ const (
 
 	backupColPublishedAtMs = "published_at_ms"
 	backupColVersionID     = "version_id"
+	backupColAttempts      = "attempts"
+	backupColDoneAtMs      = "done_at_ms"
+	backupColPurgedAtMs    = "purged_at_ms"
 )
 
 // sqliteBackupTable is the column list of one backup table: the columns of the
@@ -327,8 +330,15 @@ func sqliteBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
-			table:   "gate_references",
-			columns: []string{"ref_kind", "ref_id", backupColNamespaceID, backupColScopeKey, "owner_kind", "owner_id"},
+			table: "gate_references",
+			columns: []string{
+				"ref_kind",
+				"ref_id",
+				backupColNamespaceID,
+				backupColScopeKey,
+				backupColOwnerKind,
+				"owner_id",
+			},
 		},
 		{
 			table: "gate_records",
@@ -366,7 +376,7 @@ func sqliteBackupTables() []sqliteBackupTable {
 				backupColTool,
 				backupColUnitID,
 				backupColNamespaceID,
-				"purged_at_ms",
+				backupColPurgedAtMs,
 			},
 		},
 	}
@@ -587,10 +597,22 @@ func sqliteMFAControlTables() []sqliteBackupTable {
 	return []sqliteBackupTable{{table: backup.TableTOTPAttempts, columns: sqliteTOTPAttemptColumns()}}
 }
 
-// sqliteMFAEmptiedTables lists the column lists of the pending sign-ins and
-// of the recovery codes, which a backup leaves out and a restore empties.
+// sqliteMFAEmptiedTables lists the column lists of the enrollment codes, the
+// pending sign-ins and the recovery codes, which a backup leaves out and a restore empties.
 func sqliteMFAEmptiedTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
+		{
+			table: backup.TableMFAEnrollmentCodes,
+			columns: []string{
+				"id",
+				backupColPersonID,
+				backupColDigest,
+				backupColCreatedBy,
+				backupColReason,
+				backupColCreatedAtMs,
+				backupColExpiresAtMs,
+			},
+		},
 		{
 			table: backup.TableMFAPendingSignIns,
 			columns: []string{
@@ -669,14 +691,21 @@ func sqliteControlTables() []sqliteBackupTable {
 			table: backup.TableRestores,
 			columns: []string{
 				"id", backupColState, "backup_id", "pre_backup_id", "requested_by", backupColStartedAtMs,
-				backupColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
-				"cleanup_deferrals", "cleanup_wait", "swap_tries", "data_unchecked",
+				backupColEndedAtMs, "error", "dev_report", "maintenance_entered", "maintenance_entry",
+				"maintenance_leaves", "audit_events", "cleanup_deferrals", "cleanup_wait", "swap_tries",
+				"data_unchecked",
 			},
 		},
 		{
 			table: backup.TableInstallation,
 			columns: []string{
-				"id", backupColState, "kind", "housekeeping_installed_at_ms", "failover_version_floor",
+				"id",
+				backupColState,
+				"kind",
+				"housekeeping_installed_at_ms",
+				"failover_version_floor",
+				"maintenance_entries",
+				"maintenance_leaves",
 			},
 		},
 	}
@@ -721,7 +750,7 @@ func sqliteDurableControlTables() []sqliteBackupTable {
 		},
 		{
 			table:   backup.TableDurableSteps,
-			columns: []string{backupColOperationID, "name", "seq", "result", "done_at_ms"},
+			columns: []string{backupColOperationID, "name", "seq", "result", backupColDoneAtMs},
 		},
 		{
 			table:   backup.TableDurableSchedules,
@@ -835,6 +864,10 @@ func sqliteSweepTables() []sqliteBackupTable {
 				backupColPurpose,
 				backupColExpiresAtMs,
 			},
+		},
+		{
+			table:   backup.TableRegistrySweepCursor,
+			columns: []string{"id", "after_key", backupColUpdatedAtMs},
 		},
 	}
 }
@@ -1163,6 +1196,8 @@ func sqliteProviderBackupTable() sqliteBackupTable {
 			"header_signer_arn",
 			"header_client_id",
 			"header_trusted_proxies",
+			"directory_url",
+			"directory_settings",
 		},
 	}
 }

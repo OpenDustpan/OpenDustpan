@@ -151,7 +151,7 @@ func checkNamespacesFirst(t *testing.T, end subjectEnd) {
 
 	t.Cleanup(func() { rollbackTestTx(t, tx) })
 
-	if _, err = auditlock.Fence(t.Context(), db.New(tx), held); err != nil {
+	if _, err = auditlock.Fence(t.Context(), auditlock.NewOpen(db.New(tx)), held); err != nil {
 		t.Fatalf("lock the namespace: %v", err)
 	}
 

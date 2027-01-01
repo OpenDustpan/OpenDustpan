@@ -152,7 +152,9 @@ CREATE TABLE installation (
     state TEXT    NOT NULL DEFAULT 'normal' CHECK (state IN ('normal', 'maintenance')),
     kind TEXT CHECK (kind IS NULL OR kind IN ('dev', 'production')),
     housekeeping_installed_at_ms INTEGER,
-    failover_version_floor INTEGER NOT NULL DEFAULT 0 CHECK (failover_version_floor >= 0)
+    failover_version_floor INTEGER NOT NULL DEFAULT 0 CHECK (failover_version_floor >= 0),
+    maintenance_entries INTEGER NOT NULL DEFAULT 0,
+    maintenance_leaves INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 CREATE TABLE restores (
@@ -165,7 +167,9 @@ CREATE TABLE restores (
     ended_at_ms   INTEGER,
     error         TEXT    NOT NULL DEFAULT ''
 , dev_report TEXT NOT NULL DEFAULT '', maintenance_entered INTEGER NOT NULL DEFAULT 0
-    CHECK (maintenance_entered IN (0, 1)), audit_events TEXT NOT NULL DEFAULT '[]',
+    CHECK (maintenance_entered IN (0, 1)),
+    maintenance_entry INTEGER NOT NULL DEFAULT -1,
+    maintenance_leaves INTEGER NOT NULL DEFAULT -1, audit_events TEXT NOT NULL DEFAULT '[]',
     cleanup_deferrals INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_deferrals >= 0),
     cleanup_wait TEXT NOT NULL DEFAULT '',
     swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0),
@@ -721,7 +725,9 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth', 'cas', 'header')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '', cas_server_url TEXT NOT NULL DEFAULT '', cas_subject_attribute TEXT NOT NULL DEFAULT '', header_preset TEXT NOT NULL DEFAULT '', header_name TEXT NOT NULL DEFAULT '', header_issuer TEXT NOT NULL DEFAULT '', header_audience TEXT NOT NULL DEFAULT '', header_key_url TEXT NOT NULL DEFAULT '', header_signer_arn TEXT NOT NULL DEFAULT '', header_client_id TEXT NOT NULL DEFAULT '', header_trusted_proxies TEXT NOT NULL DEFAULT '[]',
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth', 'cas', 'header', 'ldap')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '', cas_server_url TEXT NOT NULL DEFAULT '', cas_subject_attribute TEXT NOT NULL DEFAULT '', header_preset TEXT NOT NULL DEFAULT '', header_name TEXT NOT NULL DEFAULT '', header_issuer TEXT NOT NULL DEFAULT '', header_audience TEXT NOT NULL DEFAULT '', header_key_url TEXT NOT NULL DEFAULT '', header_signer_arn TEXT NOT NULL DEFAULT '', header_client_id TEXT NOT NULL DEFAULT '', header_trusted_proxies TEXT NOT NULL DEFAULT '[]',
+    directory_url TEXT NOT NULL DEFAULT '', directory_settings TEXT NOT NULL DEFAULT '',
+    CONSTRAINT sign_in_providers_directory CHECK ((mode = 'ldap') = (directory_url <> '') AND (mode = 'ldap') = (directory_settings <> '')),
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
@@ -1098,7 +1104,7 @@ CREATE TABLE profile_retractions (
     namespace_id    TEXT    NOT NULL,
     profile_id      TEXT    NOT NULL,
     number          INTEGER NOT NULL,
-    replacement     INTEGER NOT NULL,
+    replacement     INTEGER,
     reason          TEXT    NOT NULL,
     retracted_by    TEXT    NOT NULL,
     retracted_at_ms INTEGER NOT NULL,
@@ -1570,6 +1576,14 @@ CREATE TABLE registry_releases (
     PRIMARY KEY (namespace_id, kind, name, system, version)
 ) STRICT;
 
+-- The place of the walk of the registry sweep: the key of the last blob that it
+-- read. One row exists at most.
+CREATE TABLE registry_sweep_cursor (
+    id            INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    after_key     TEXT    NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE registry_keys (
     namespace_id TEXT NOT NULL REFERENCES namespaces (id),
     fingerprint  TEXT NOT NULL,
@@ -1764,6 +1778,48 @@ CREATE TABLE drift_results (
     checked_at_ms  INTEGER NOT NULL,
     truncated      INTEGER NOT NULL CHECK (truncated IN (0, 1)),
     resources_json TEXT    NOT NULL
+) STRICT;
+
+-- One row for each purged stack or workspace. The purge writes it in its
+-- transaction, and a restore keeps it, so that a backup from before the purge
+-- does not bring the unit back.
+CREATE TABLE tombstones (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'tmb-' AND length(id) BETWEEN 5 AND 100),
+    -- The record outlives the namespace, so the column has no foreign key.
+    namespace_id   TEXT    NOT NULL CHECK (namespace_id <> ''),
+    -- The name of the namespace at the time of the purge, as a label.
+    namespace_name TEXT    NOT NULL CHECK (namespace_name <> ''),
+    -- The kind of the owner, for example unit. The Go code checks it.
+    owner_kind     TEXT    NOT NULL,
+    tool           TEXT    NOT NULL,
+    unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
+    actor_subject  TEXT    NOT NULL CHECK (actor_subject <> ''),
+    actor_token_id TEXT    NOT NULL,
+    actor_job_id   TEXT    NOT NULL,
+    audit_hash     TEXT    NOT NULL,
+    -- The item keys that the purge shredded, as a JSON array of strings.
+    item_key_ids   TEXT    NOT NULL DEFAULT '[]',
+    -- The prefixes of the blob keys of the unit, as a JSON array of strings.
+    prefixes       TEXT    NOT NULL,
+    purged_at_ms   INTEGER NOT NULL,
+    UNIQUE (namespace_id, owner_kind, tool, unit_id),
+    CHECK (owner_kind <> 'unit' OR tool <> '')
+) STRICT;
+
+CREATE TABLE tombstone_targets (
+    tombstone_id   TEXT    NOT NULL REFERENCES tombstones (id),
+    ordinal        INTEGER NOT NULL CHECK (ordinal >= 0),
+    kind           TEXT    NOT NULL CHECK (kind IN ('live', 'backup')),
+    ref            TEXT    NOT NULL CHECK (ref <> ''),
+    state          TEXT    NOT NULL CHECK (state IN ('pending', 'done')),
+    done_at_ms     INTEGER NOT NULL DEFAULT 0 CHECK (done_at_ms >= 0),
+    attempts       INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (last_try_at_ms >= 0),
+    -- A fixed word for the reason, never the text of a driver.
+    last_error     TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (tombstone_id, ordinal),
+    UNIQUE (tombstone_id, ref),
+    CHECK ((kind = 'live') = (ref = '@live'))
 ) STRICT;
 
 CREATE TABLE triggers (
@@ -2051,7 +2107,9 @@ CREATE TABLE quota_requests (
 
 CREATE TABLE redactions (
     id             TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'rdx-' AND length(id) BETWEEN 5 AND 100),
-    namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
+    -- The record outlives the namespace: a restore can bring back data that does
+    -- not hold it. So the column has no foreign key.
+    namespace_id   TEXT    NOT NULL,
     tool           TEXT    NOT NULL CHECK (tool <> ''),
     unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
     kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log', 'file-set', 'unstored-state')),
@@ -2267,7 +2325,9 @@ CREATE TABLE unit_settings (
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
     version       INTEGER NOT NULL CHECK (version >= 1),
     body          TEXT    NOT NULL,
-    updated_at_ms INTEGER NOT NULL
+    updated_at_ms INTEGER NOT NULL,
+    approved_connection TEXT NOT NULL,
+    approved_repository TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE unit_defaults (
@@ -2359,6 +2419,19 @@ CREATE TABLE passkeys (
     created_at_ms   INTEGER NOT NULL,
     last_used_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (last_used_at_ms >= 0),
     suspended_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (suspended_at_ms >= 0)
+) STRICT;
+
+-- The open enrollment code of a person: the proof that lets a person with no
+-- second factor enroll the first one. The row keeps the SHA-256 of the code in
+-- lower-case hex, never the code. A used or revoked code is deleted.
+CREATE TABLE mfa_enrollment_codes (
+    id            TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'enc-' AND length(id) <= 128),
+    person_id     TEXT    NOT NULL UNIQUE REFERENCES principals (id),
+    digest        TEXT    NOT NULL UNIQUE CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+    created_by    TEXT    NOT NULL CHECK (length(created_by) BETWEEN 1 AND 128 AND created_by <> person_id),
+    reason        TEXT    NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+    created_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms - created_at_ms BETWEEN 600000 AND 604800000)
 ) STRICT;
 
 -- A pending sign-in: a person who passed the first method and has not yet
@@ -2691,6 +2764,8 @@ CREATE INDEX audit_entries_ns_time ON audit_entries (namespace, at_ms DESC, sequ
 
 CREATE INDEX inventory_deleted_namespace ON inventory_deleted (namespace, tool, name);
 
+CREATE INDEX inventory_deleted_namespace_unit_id ON inventory_deleted (namespace, unit_id);
+
 CREATE UNIQUE INDEX access_tokens_digest ON access_tokens (digest);
 
 CREATE INDEX access_tokens_created ON access_tokens (created_at_ms DESC, id DESC);
@@ -2717,6 +2792,7 @@ CREATE UNIQUE INDEX sessions_digest ON sessions (digest);
 
 CREATE INDEX sessions_principal ON sessions (principal_id, created_at_ms DESC, id DESC);
 
+CREATE UNIQUE INDEX sign_in_providers_directory_url ON sign_in_providers (directory_url) WHERE directory_url <> '';
 CREATE INDEX blob_purges_age ON blob_purges (purged_at_ms, tool, unit_id);
 
 CREATE INDEX principals_namespace ON principals (namespace_id, subject) WHERE deleted_at_ms IS NULL;
@@ -2750,6 +2826,8 @@ CREATE INDEX inventory_changes_unit ON inventory_changes (namespace_id, tool, un
 CREATE UNIQUE INDEX break_glass_reviews_use ON break_glass_reviews (use_kind, use_ref);
 
 CREATE INDEX break_glass_reviews_due ON break_glass_reviews (state, next_notice_at_ms);
+
+CREATE UNIQUE INDEX gate_break_glass_passes_record ON gate_break_glass_passes (namespace_id, record_id);
 
 CREATE INDEX gate_records_change ON gate_records (namespace_id, change_kind, change_id, at_ms, id);
 
@@ -2929,6 +3007,7 @@ CREATE INDEX passkeys_principal ON passkeys (principal_id, created_at_ms, id);
 CREATE UNIQUE INDEX mfa_totp_factors_active ON mfa_totp_factors (person_id) WHERE pending = 0;
 CREATE UNIQUE INDEX mfa_totp_factors_pending ON mfa_totp_factors (person_id) WHERE pending = 1;
 CREATE INDEX mfa_totp_attempts_totp ON mfa_totp_attempts (totp_id);
+CREATE INDEX mfa_enrollment_codes_expiry ON mfa_enrollment_codes (expires_at_ms);
 CREATE INDEX mfa_pending_sign_ins_expiry ON mfa_pending_sign_ins (expires_at_ms);
 
 CREATE INDEX gate_objects_kind_id ON gate_objects (kind, id);
@@ -2980,6 +3059,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-registry-sweep', 'housekeeping:registry-sweep', 'housekeeping:registry-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-source-sweep', 'housekeeping:source-sweep', 'housekeeping:source-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),

@@ -151,7 +151,7 @@ func NewFencedServiceForTest(target blob.Store, check func(context.Context) erro
 		jobs: nil, exporter: nil, kinds: nil, registry: nil, source: nil, opener: nil,
 		target: fencedStore{Store: target, claimCheck: check}, targetName: "test",
 		now: nil, version: "test", maxSQL: 0, maxUnverified: 0, runner: nil, operations: nil, lease: 0,
-		logger: slog.New(slog.DiscardHandler),
+		logger: slog.New(slog.DiscardHandler), onFailure: nil,
 	}
 }
 

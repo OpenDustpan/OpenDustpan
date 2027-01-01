@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	triggersapi "opendustpan.org/opendustpan/internal/api/triggers"
+	"opendustpan.org/opendustpan/internal/serviceclass"
 	"opendustpan.org/opendustpan/internal/triggersvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -38,6 +39,7 @@ func WithTriggerStore(st trigger.Store, limits trigger.LimitReader) Option {
 type triggerPorts struct {
 	records principal.RecordStore
 	entries audit.Store
+	classes serviceclass.ClassReader
 }
 
 // triggerPortsOf returns the ports that the triggers need, and false when the
@@ -48,13 +50,13 @@ type triggerPorts struct {
 func triggerPortsOf(svc services, cfg *settings) (triggerPorts, bool, error) {
 	entries, err := auditStoreOf(cfg)
 	if err != nil {
-		return triggerPorts{records: nil, entries: nil}, false, err
+		return triggerPorts{records: nil, entries: nil, classes: nil}, false, err
 	}
 
 	// Fail closed: a trigger store with no limit reader is a setup error, and
 	// not a server with no trigger API.
 	if cfg.triggerStore != nil && cfg.triggerLimits == nil {
-		return triggerPorts{records: nil, entries: nil}, false, fmt.Errorf(
+		return triggerPorts{records: nil, entries: nil, classes: nil}, false, fmt.Errorf(
 			"%w: WithTriggerStore needs the trigger limit reader of the store", ErrMissingOption,
 		)
 	}
@@ -64,7 +66,17 @@ func triggerPortsOf(svc services, cfg *settings) (triggerPorts, bool, error) {
 	ok := cfg.triggerStore != nil && hasRecords && cfg.inventoryReader != nil &&
 		svc.namespaces != nil && cfg.authorizer != nil
 
-	return triggerPorts{records: records, entries: entries}, ok, nil
+	// Fail closed: with no reader of the classifications, a saver that is a
+	// service principal now could still start a run.
+	classes, hasClasses := cfg.namespaceStore.(serviceclass.ClassReader)
+	if ok && !hasClasses {
+		return triggerPorts{records: nil, entries: nil, classes: nil}, false, fmt.Errorf(
+			"%w: the triggers need a store that reads the classification of a principal: "+
+				"add the method IsClassified to the store", ErrMissingOption,
+		)
+	}
+
+	return triggerPorts{records: records, entries: entries, classes: classes}, ok, nil
 }
 
 // newTriggersHandler builds the trigger API, or returns nil when the server
@@ -148,9 +160,14 @@ func newTriggerManager(svc services, cfg *settings, ports *triggerPorts, jobs jo
 		return nil, fmt.Errorf("trigger starter: %w", err)
 	}
 
-	savers, err := trigger.NewSaverCheck(trigger.SaverCheckConfig{
+	records, err := trigger.NewSaverCheck(trigger.SaverCheckConfig{
 		Resolver: triggersvc.SaverRecords{Records: ports.records}, Authorizer: cfg.authorizer, Units: units,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("trigger saver check: %w", err)
+	}
+
+	savers, err := triggersvc.RefuseClassified(records, ports.classes)
 	if err != nil {
 		return nil, fmt.Errorf("trigger saver check: %w", err)
 	}

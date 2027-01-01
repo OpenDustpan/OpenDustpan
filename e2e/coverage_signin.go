@@ -275,6 +275,8 @@ func signInRows(handler *serverapi.Handler) []RouteRef {
 		if strings.Contains(ref.Path, "/sign-in/") || strings.HasPrefix(ref.Path, "/api/server/sign-in-providers") ||
 			strings.HasPrefix(ref.Path, "/api/dustpan/v1/local-users") || ref.Path == "/api/dustpan/v1/me/password" ||
 			strings.HasPrefix(ref.Path, "/api/dustpan/v1/me/passkeys") ||
+			strings.Contains(ref.Path, "/enrollment-codes") ||
+			strings.HasPrefix(ref.Path, "/api/dustpan/v1/me/factors") ||
 			ref.Path == "/api/server/session" ||
 			ref.Path == "/api/server/sign-out" {
 			out = append(out, ref)
@@ -310,7 +312,7 @@ func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdm
 		Store: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
 		Logger:    slog.New(slog.DiscardHandler),
 		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil, Directory: nil,
 	})
 	if err != nil {
 		tb.Fatalf("sign-in provider service: %v", err)
@@ -354,12 +356,34 @@ func coveragePasswordProvider() serverapi.PasswordProvider {
 		DisplayName:         "",
 		AutoCreate:          false,
 		SubjectFailureLimit: 0,
+		Stored:              nil,
 		LDAP: serverapi.LDAPSettings{
-			AllowedRanges: nil, URL: "", BindDN: "", BaseDN: "", UserFilter: "", UserNameAttribute: "",
-			EmailAttribute: "", NameAttribute: "", Subject: "", DisabledAttribute: "", Groups: "", GroupBaseDN: "",
-			GroupFilter: "", GroupMemberAttribute: "", GroupMemberOfAttribute: "", GroupNameAttribute: "",
-			StartTLS: false, SubjectFailureLimit: 0, SubjectFailureLimitSource: "",
-			CAFile: "", DisabledMask: "", DisabledValues: nil,
+			AllowedRanges:             nil,
+			AllowedRangesFlag:         "",
+			BindPasswordRef:           "",
+			BindPasswordSet:           false,
+			CABundle:                  "",
+			URL:                       "",
+			BindDN:                    "",
+			BaseDN:                    "",
+			UserFilter:                "",
+			UserNameAttribute:         "",
+			EmailAttribute:            "",
+			NameAttribute:             "",
+			Subject:                   "",
+			DisabledAttribute:         "",
+			Groups:                    "",
+			GroupBaseDN:               "",
+			GroupFilter:               "",
+			GroupMemberAttribute:      "",
+			GroupMemberOfAttribute:    "",
+			GroupNameAttribute:        "",
+			StartTLS:                  false,
+			SubjectFailureLimit:       0,
+			SubjectFailureLimitSource: "",
+			CAFile:                    "",
+			DisabledMask:              "",
+			DisabledValues:            nil,
 		},
 	}
 }
@@ -370,6 +394,8 @@ type coverageBindings struct{}
 
 func (coverageBindings) Bind(context.Context, string) error { return nil }
 
+func (coverageBindings) CheckStored(context.Context, *session.ProviderConfig) error { return nil }
+
 // coverageSignInService returns the sign-in service over st.
 func coverageSignInService(
 	tb testing.TB, st *sqlite.Store, principals *principal.Service, sessions *session.Sessions,
@@ -379,6 +405,7 @@ func coverageSignInService(
 	service, err := signinsvc.New(signinsvc.Config{
 		Bindings:       coverageBindings{},
 		Principals:     principals,
+		Accounts:       st,
 		Disabler:       st,
 		Generations:    st,
 		Sessions:       sessions,
@@ -421,6 +448,7 @@ func coverageSignIn(
 		Sessions:            sessions,
 		Limiter:             nil,
 		Stored:              nil,
+		Directories:         nil,
 		Admin:               admin,
 		Rebind:              nil, // The caller sets it.
 		Providers:           nil,
@@ -433,6 +461,8 @@ func coverageSignIn(
 		PasskeyBeginLimiter: coveragePasswordLimiter{},
 		PasskeyLimiter:      coveragePasswordLimiter{},
 		SecondFactor:        coverageSecondFactor{},
+		EnrollmentCodes:     coverageEnrollmentCodes{EnrollmentCodeService: nil},
+		TOTPEnrollment:      coverageTOTPEnrollment{TOTPEnrollmentService: nil},
 		MFA:                 nil,
 		DevCode:             code,
 		DevAdmin:            identity.Principal{}, //nolint:exhaustruct_v5 // The coverage test calls no route.
@@ -472,6 +502,18 @@ func (coverageSecondFactor) Finish(
 
 func (coverageSecondFactor) HasFactor(context.Context, string) (bool, error) {
 	return false, mfa.ErrUnavailable
+}
+
+// coverageEnrollmentCodes mounts the routes of the enrollment codes. The
+// coverage gate never serves a request.
+type coverageEnrollmentCodes struct {
+	serverapi.EnrollmentCodeService
+}
+
+// coverageTOTPEnrollment mounts the routes of the second factors of a person.
+// The coverage gate never serves a request.
+type coverageTOTPEnrollment struct {
+	serverapi.TOTPEnrollmentService
 }
 
 // coverageSessionPolicyStore holds the default session policy: the route

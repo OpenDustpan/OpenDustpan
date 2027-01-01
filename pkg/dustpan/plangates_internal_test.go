@@ -73,11 +73,12 @@ func plannedJob(t *testing.T) job.Job {
 }
 
 func planGatesOf(evaluate evaluatorFunc) planGates {
-	var ada, bot principal.Principal
+	var ada, bot, svc principal.Principal
 
 	ada.ID, ada.Subject, ada.Kind = "prn-ada", "ada", principal.KindPerson
 	bot.ID, bot.Subject, bot.Kind = "prn-bot", "bot", principal.KindWorkload
-	starters := fakeStarters{"prn-ada": ada, "prn-bot": bot}
+	svc.ID, svc.Subject, svc.Kind = "prn-svc", "svc", principal.KindService
+	starters := fakeStarters{"prn-ada": ada, "prn-bot": bot, "prn-svc": svc}
 
 	return planGates{gates: evaluate, starters: starters, subjects: principalSubjects{principals: starters}}
 }
@@ -180,6 +181,13 @@ func TestPlanGatesChange(t *testing.T) {
 	c, err = planGatesOf(nil).change(t.Context(), &j, fence)
 	if err != nil || c.Subject.Kind != gate.PrincipalService || c.Subject.Credential != gate.CredentialTrustToken {
 		t.Fatalf("subject of a workload = %+v, %v", c.Subject, err)
+	}
+
+	j.StartedBy, j.StartedByID, j.StartedWith = "svc", "prn-svc", identity.CredentialServer
+
+	c, err = planGatesOf(nil).change(t.Context(), &j, fence)
+	if err != nil || c.Subject.Kind != gate.PrincipalService || c.Subject.Credential != gate.CredentialServer {
+		t.Fatalf("subject of a service with the server credential = %+v, %v", c.Subject, err)
 	}
 }
 
@@ -440,10 +448,10 @@ func TestPlanGatesNameTheCause(t *testing.T) {
 		edit func(*job.Job)
 		want error
 	}{
-		"deleted":              {func(j *job.Job) { j.StartedByID = "prn-gone" }, job.ErrPlanStarter},
-		"replaced":             {func(j *job.Job) { j.StartedByID = "" }, job.ErrPlanStarter},
-		"no credential":        {func(j *job.Job) { j.StartedWith = "" }, job.ErrPlanCredential},
-		"credential of server": {func(j *job.Job) { j.StartedWith = identity.CredentialServer }, job.ErrPlanCredential},
+		"deleted":                       {func(j *job.Job) { j.StartedByID = "prn-gone" }, job.ErrPlanStarter},
+		"replaced":                      {func(j *job.Job) { j.StartedByID = "" }, job.ErrPlanStarter},
+		"no credential":                 {func(j *job.Job) { j.StartedWith = "" }, job.ErrPlanCredential},
+		"server credential of a person": {func(j *job.Job) { j.StartedWith = identity.CredentialServer }, job.ErrPlanStarter},
 	} {
 		j := plannedJob(t)
 		tc.edit(&j)

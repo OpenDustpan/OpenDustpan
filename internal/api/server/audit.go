@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -210,7 +211,22 @@ func (h *Handler) appendServerChange(r *http.Request, p identity.Principal, c se
 func (h *Handler) appendServerChangeReason(
 	r *http.Request, p identity.Principal, c serverChange, reason string,
 ) {
+	h.appendServerChangeWith(r, p, c, reason, nil)
+}
+
+// appendServerChangeWith is appendServerChangeReason with facts of the refused
+// request, for example its URL. A fact is safe text with no secret.
+func (h *Handler) appendServerChangeWith(
+	r *http.Request, p identity.Principal, c serverChange, reason string, facts []audit.Change,
+) {
+	// Defense in depth: the watch of the body has the entry of a refused caller
+	// written. This check stays so that the failed read leaves no second entry.
+	if c.outcome != audit.OutcomeSuccess && recheck.Recorded(r.Context()) {
+		return
+	}
+
 	entry := callerEntry(r, p, c.action)
+	entry.Changes = append(entry.Changes, facts...)
 	entry.At = c.at
 	entry.Namespace = audit.ServerScope
 	entry.Kind = audit.KindChange
@@ -242,6 +258,12 @@ func (h *Handler) appendObjectChange(r *http.Request, p identity.Principal, obj 
 func (h *Handler) appendObjectChangeReason(
 	r *http.Request, p identity.Principal, obj identity.Object, c serverChange, reason string,
 ) {
+	// Defense in depth: the watch of the body has the entry of a refused caller
+	// written. This check stays so that the failed read leaves no second entry.
+	if c.outcome != audit.OutcomeSuccess && recheck.Recorded(r.Context()) {
+		return
+	}
+
 	entries, ok := h.audit.(namespaceAppender)
 	if !ok || obj.Namespace() == "" {
 		h.appendServerChangeReason(r, p, c, reason)

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/serviceclass/serviceclasstest"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
@@ -34,6 +35,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -391,10 +393,36 @@ func (d *jobDomain) AuditEntries(ctx context.Context, ns namespace.Name) ([]audi
 	return out, nil
 }
 
+// CreateProfile implements jobtest.Domain. It writes the row only, so that the
+// audit log of the case holds the entries of the jobs alone.
+func (d *jobDomain) CreateProfile(ctx context.Context, ns namespace.Name, id string) error {
+	return d.s.ExecForTest(ctx, `INSERT INTO profiles (namespace_id, id, name, latest, created_by, created_at_ms,
+		updated_at_ms, deleted_at_ms, purge_after_ms, deletion_protection)
+		SELECT id, $1, $2, 1, 'al', 1, 1, 0, 0, false FROM namespaces WHERE name = $3`, id, id, ns.String())
+}
+
+// DeleteProfile implements jobtest.Domain.
+func (d *jobDomain) DeleteProfile(ctx context.Context, fence namespace.Fence, id string, e audit.Entry) error {
+	return d.s.Profiles().Delete(ctx, profile.Deletion{
+		Namespace: fence.Namespace, ID: profile.ID(id), Latest: 0, PurgeAfter: e.At.Add(profile.DeletedRetention),
+	}, fence, []audit.Entry{e})
+}
+
 // DamageJobBody implements jobtest.Domain. It writes a body that no decoder
 // reads, as a restore or another version of the server leaves one.
 func (d *jobDomain) DamageJobBody(ctx context.Context, id job.ID) error {
 	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = '{' WHERE id = $1`, string(id))
+}
+
+// CutJobBody implements jobtest.Domain.
+func (d *jobDomain) CutJobBody(ctx context.Context, id job.ID) error {
+	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = left(body, -1) WHERE id = $1`, string(id))
+}
+
+// ReplaceInJobBody implements jobtest.Domain.
+func (d *jobDomain) ReplaceInJobBody(ctx context.Context, id job.ID, old, text string) error {
+	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = replace(body, $1, $2) WHERE id = $3`,
+		old, text, string(id))
 }
 
 // SetJobUnitID implements jobtest.Domain. It writes the unit ID with no
@@ -584,6 +612,20 @@ func allowApplyClaimer(
 	return c
 }
 
+// classifyStarter returns the function that gives a stored person of s a
+// classification.
+func classifyStarter(s *postgres.Store) func(t *testing.T, principalID string) {
+	return func(t *testing.T, principalID string) {
+		t.Helper()
+
+		for _, statement := range serviceclasstest.ClassifySQL(principalID) {
+			if err := s.ExecForTest(t.Context(), statement); err != nil {
+				t.Fatalf("classify %s: %v", principalID, err)
+			}
+		}
+	}
+}
+
 // jobHarness returns the harness of the suite of job.Store over s.
 func jobHarness(t *testing.T, s *postgres.Store) jobtest.Harness {
 	t.Helper()
@@ -595,6 +637,7 @@ func jobHarness(t *testing.T, s *postgres.Store) jobtest.Harness {
 	d := &jobDomain{s: s}
 
 	return jobtest.Harness{
+		Classes: s, Classify: classifyStarter(s), Tokens: s.JobTokens(),
 		Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 		Claimer: allowApplyClaimer(t, j, ops, s),
 		Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
@@ -669,7 +712,7 @@ func TestJobMaintenanceRace(t *testing.T) {
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: allowApplyClaimer(t, j, ops, s),
 			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
-			FailAudit: nil, AgeJob: nil, KeyRecords: nil,
+			FailAudit: nil, AgeJob: nil, KeyRecords: nil, Classes: nil, Classify: nil, Tokens: nil,
 		}
 
 		entering := other.Jobs()
@@ -702,10 +745,21 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 
 		return jobtest.UnitReadFailure{
 			Harness: jobtest.Harness{
-				Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
-				Claimer: allowApplyClaimer(t, j, ops, s),
-				Domain:  d, WriteState: d.WriteState(),
-				FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil, KeyRecords: nil,
+				Jobs:       j,
+				Durable:    ops,
+				Freezes:    j,
+				Namespaces: s,
+				Claimer:    allowApplyClaimer(t, j, ops, s),
+				Domain:     d,
+				WriteState: d.WriteState(),
+				FailAudit:  nil,
+				Claims:     nil,
+				AgeJob:     nil,
+				Outbox:     nil,
+				KeyRecords: nil,
+				Classes:    nil,
+				Classify:   nil,
+				Tokens:     nil,
 			},
 			Denials: s,
 			FailUnitRead: func(t *testing.T) string {
@@ -912,10 +966,21 @@ func newRecorderHarnessOf(
 
 	h := build(t, jobtest.RecorderParts{
 		Harness: jobtest.Harness{
-			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
-			Claimer: allowApplyClaimer(t, j, ops, s),
-			Domain:  d, WriteState: d.WriteState(),
-			FailAudit: nil, Claims: nil, AgeJob: nil, Outbox: nil, KeyRecords: nil,
+			Jobs:       j,
+			Durable:    ops,
+			Freezes:    j,
+			Namespaces: s,
+			Claimer:    allowApplyClaimer(t, j, ops, s),
+			Domain:     d,
+			WriteState: d.WriteState(),
+			FailAudit:  nil,
+			Claims:     nil,
+			AgeJob:     nil,
+			Outbox:     nil,
+			KeyRecords: nil,
+			Classes:    nil,
+			Classify:   nil,
+			Tokens:     nil,
 		},
 		Records:  j,
 		ItemKeys: s,
@@ -939,7 +1004,13 @@ func TestJobBackupKeepsTheDefaultedValues(t *testing.T) {
 
 		s := open(t, base)
 
-		return storetest.JobBackup{Store: s, Jobs: s.Jobs(), Domain: &jobDomain{s: s}, Namespaces: s}
+		return storetest.JobBackup{
+			Store:            s,
+			Jobs:             s.Jobs(),
+			Domain:           &jobDomain{s: s},
+			Namespaces:       s,
+			BeforeSwapCommit: s.BeforeSwapCommitForTest,
+		}
 	})
 }
 
@@ -970,8 +1041,20 @@ func TestJobRestoreIsReconciled(t *testing.T) {
 		src := open(t, base)
 		dst := open(t, base)
 
-		return storetest.JobBackup{Store: src, Jobs: src.Jobs(), Domain: &jobDomain{s: src}, Namespaces: src},
-			storetest.JobBackup{Store: dst, Jobs: dst.Jobs(), Domain: &jobDomain{s: dst}, Namespaces: dst}
+		return storetest.JobBackup{
+				Store:            src,
+				Jobs:             src.Jobs(),
+				Domain:           &jobDomain{s: src},
+				Namespaces:       src,
+				BeforeSwapCommit: src.BeforeSwapCommitForTest,
+			},
+			storetest.JobBackup{
+				Store:            dst,
+				Jobs:             dst.Jobs(),
+				Domain:           &jobDomain{s: dst},
+				Namespaces:       dst,
+				BeforeSwapCommit: dst.BeforeSwapCommitForTest,
+			}
 	})
 }
 
@@ -991,10 +1074,11 @@ func TestJobRestoreEnds(t *testing.T) {
 		s := open(t, base)
 
 		return storetest.JobBackup{
-			Store:      &backupStore{Store: s, url: "", t: t},
-			Jobs:       s.Jobs(),
-			Domain:     &jobDomain{s: s},
-			Namespaces: s,
+			Store:            &backupStore{Store: s, url: "", t: t},
+			Jobs:             s.Jobs(),
+			Domain:           &jobDomain{s: s},
+			Namespaces:       s,
+			BeforeSwapCommit: s.BeforeSwapCommitForTest,
 		}
 	})
 }

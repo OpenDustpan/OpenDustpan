@@ -61,7 +61,7 @@ func requireRefusedLookup(t *testing.T, warm int) {
 	_, err := f.admin.Create(t.Context(), adminEntry(), session.ProviderInput{
 		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta",
 		ClientID: "dustpan", ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true,
-		OAuth: session.OAuthSettings{
+		Directory: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",

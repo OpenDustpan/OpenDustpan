@@ -86,7 +86,7 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 		Workspaces: s, Versions: s, Deleted: s, Manual: nil,
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
-		Store:         s, Now: nil, Lease: 0,
+		Store:         s, Clock: nil, Now: time.Now, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

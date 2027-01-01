@@ -39,6 +39,7 @@ type Store interface {
 	session.ProviderStore
 	session.ProviderConfigStore
 	session.ProviderSessionStore
+	session.PrincipalStateStore
 	principal.RecordStore
 	accesstoken.Store
 }
@@ -71,6 +72,9 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a stored provider in the OAuth mode round trips", test: testProviderOAuthRoundTrip},
 		{name: "a stored provider in the CAS mode round trips", test: testProviderCASRoundTrip},
 		{name: "a stored provider in the header mode round trips", test: testProviderHeaderRoundTrip},
+		{name: "a stored LDAP provider round trips", test: testProviderDirectoryRoundTrip},
+		{name: "two stored providers never have one directory URL", test: testProviderDirectoryUnique},
+		{name: "one of two parallel creates with one directory URL wins", test: testProviderDirectoryRace},
 		{name: "an invalid sign-in provider is refused", test: testProviderRefusesInvalid},
 		{name: "an update of a provider checks its version", test: testProviderUpdate},
 		{name: "a provider with principals is not deleted", test: testProviderDelete},
@@ -79,7 +83,16 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a provider write keeps the bound issuer", test: testProviderWriteKeepsIssuer},
 		{name: "a disable of a provider ends its sessions", test: testProviderDisableEndsSessions},
 		{name: "a session of a stored provider needs the provider enabled", test: testProviderSessionNeedsEnabled},
+		{
+			name: "a session of a stored provider needs the provider that the sign-in read",
+			test: testProviderSessionNeedsTheReadProvider,
+		},
+		{name: "a session needs the directory that the sign-in read", test: testProviderSessionNeedsTheReadDirectory},
 		{name: "end sets the end time and the reason once", test: testEnd},
+		{name: "a renewal changes the secret and the generation only", test: testRenew},
+		{name: "a renewal that no change made is refused", test: testRenewRefusals},
+		{name: "a renewal does not bring back an ended session", test: testRenewEnded},
+		{name: "a renewal does not bring back the session of a disabled person", test: testRenewDisabled},
 		{name: "a change appends its audit entry in @server", test: testChangeAppendsEntry},
 		{name: "an entry that the audit log refuses changes nothing", test: testRefusedEntryChangesNothing},
 		{name: "a sign-in counts as activity for the inactivity disable", test: testSignInIsActivity},
@@ -611,14 +624,19 @@ func testChangeAppendsEntry(t *testing.T, s Store) {
 
 	ctx := t.Context()
 
-	mustPerson(t, s, "prn-1")
-	mustSession(t, s, newSession("ses-1", "prn-1", at(5)), digest(1))
+	renewableSession(t, s)
 
-	if err := s.TouchSession(ctx, "ses-1", at(6), time.Minute, noLimits()); err != nil {
+	e := entry("ses-1", at(7))
+	e.Action = session.ActionRenew
+	if err := renew(ctx, s, renewalOf(2), 2, e); err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+
+	if err := s.TouchSession(ctx, "ses-1", at(8), time.Minute, noLimits()); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
 
-	if err := s.EndSession(ctx, "ses-1", session.ReasonSignOut, entry("ses-1", at(7))); err != nil {
+	if err := s.EndSession(ctx, "ses-1", session.ReasonSignOut, entry("ses-1", at(9))); err != nil {
 		t.Fatalf("end: %v", err)
 	}
 
@@ -635,9 +653,9 @@ func testChangeAppendsEntry(t *testing.T, s Store) {
 		}
 	}
 
-	want := []string{session.FullRef("prn-1", "ses-1"), session.FullRef("prn-1", "ses-1")}
+	want := []string{e.Object, e.Object, e.Object}
 	if !slices.Equal(objects, want) {
-		t.Fatalf("session entries = %v, want one for the create and one for the end, and none for the touch: %v",
+		t.Fatalf("session entries = %v, want one each for create, renew and end, and none for touch: %v",
 			objects, want)
 	}
 }

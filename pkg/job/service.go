@@ -18,10 +18,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/source"
 )
 
-// PhaseVersion is the version of the durable kinds of the phases that the
-// service dispatches, and the version of the assignment of a runner. A field of
-// the assignment that an old launcher must not ignore raises it.
-const PhaseVersion = 2
+// PhaseVersion is the first version that honors attached profiles.
+const PhaseVersion = 3
 
 // MaxIdempotencyKey is the longest idempotency key of a start, in bytes.
 const MaxIdempotencyKey = 255
@@ -251,6 +249,9 @@ type ServiceConfig struct {
 	// snapshot.
 	SourceFilter func(ctx context.Context, ns namespace.Name) (source.Filter, error)
 
+	// Profiles finds the attached profiles of a unit. It is required: a service
+	// with no port would start a job without the profiles that cover its unit.
+	Profiles  profileFixer
 	Executors []Executor
 	Decider   Decider
 	// Authorizer decides the start actions. The server gives it the access
@@ -393,6 +394,7 @@ type service struct {
 	fresh          freshstep.Guard
 	execution      executionResolver
 	dispatchQueued func(id ID) error
+	profiles       profileFixer
 }
 
 // Starter is a Service that tells a retry from a first start. The REST API
@@ -427,6 +429,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		commitOf:     cfg.ResolveCommit,
 		sourceFilter: cfg.SourceFilter,
 		sourceLimit:  cfg.SourceLimit,
+		profiles:     cfg.Profiles,
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,
@@ -495,7 +498,8 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 
 // fixServerFacts sets the facts of the spec that the server decides, so a
 // planner can neither hide nor invent them: the required labels, the list of
-// defaulted values, the source of the location and the protected flag. An
+// defaulted values, the source of the location, the profile pins and the
+// protected flag. An
 // unreadable source filter refuses the start with a *SourceFilterError.
 func fixServerFacts(
 	ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec,
@@ -513,6 +517,12 @@ func fixServerFacts(
 	// default nor invent one.
 	spec.Defaulted = DefaultedValues(req, spec)
 	spec.LocationSource = locationSource(req, spec)
+
+	// A planner reads no attachment, so it cannot pin a profile. Refuse the
+	// start: a dropped pin would hide a fault of the planner.
+	if len(spec.Profiles) != 0 {
+		return startRefusal(spec, fmt.Errorf("%w: the planner gave a profile", ErrInvalid))
+	}
 
 	err = fixRefProtected(ctx, port, unit, req, spec)
 	if err != nil {
@@ -696,7 +706,7 @@ func (s *service) startPlanned(ctx context.Context, origin startOrigin, start pl
 	// Fail closed on the gates that this version cannot evaluate. The caller
 	// holds the start actions, so the answer names the gate. From here on a
 	// refusal names the start action of the planned job.
-	if err := s.checkGates(ctx, start.spec.Unit, start.spec); err != nil {
+	if err := s.checkUnitRules(ctx, start.spec.Unit, start.req, start.spec); err != nil {
 		return Job{}, false, startRefusal(start.spec, err)
 	}
 

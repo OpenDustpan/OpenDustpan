@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -320,38 +321,19 @@ func (s *Service) List(ctx context.Context, p identity.Principal, q changeorder.
 		}
 	}
 
-	scope, err := s.authz.ListObjects(ctx, p, identity.ActionChangeOrderRead)
-	if err != nil {
-		return empty, fmt.Errorf("list the scope of %s: %w", identity.ActionChangeOrderRead, err)
-	}
-
 	page, err := s.store.ListChangeOrders(ctx, q)
 	if err != nil {
 		return empty, fmt.Errorf("list change orders: %w", err)
 	}
 
-	out := ListResult{
-		Orders:        make([]changeorder.Order, 0, len(page.Orders)),
-		NextPageToken: page.NextPageToken,
-		LeftOut:       0,
+	orders, err := s.readableOrders(ctx, p, n.Name, page.Orders)
+	if err != nil {
+		return empty, err
 	}
 
-	for i := range page.Orders {
-		o := page.Orders[i]
-
-		// Defense in depth: the store lists the namespace of the filter.
-		// This check stays so that a change order of another namespace never
-		// answers under this one, whatever a store gives back.
-		if o.Namespace() != n.Name || !inScope(scope, o) {
-			out.LeftOut++
-
-			continue
-		}
-
-		out.Orders = append(out.Orders, o)
-	}
-
-	return out, nil
+	return ListResult{
+		Orders: orders, NextPageToken: page.NextPageToken, LeftOut: len(page.Orders) - len(orders),
+	}, nil
 }
 
 // Close ends the change order id of the namespace ns closed for p with the
@@ -632,6 +614,67 @@ func (s *Service) unitFilterReadable(
 		s.denials.Undecided(ctx, p, identity.ActionChangeOrderRead, obj, err)
 
 		return false, fmt.Errorf("authorize %s: %w", identity.ActionChangeOrderRead, err)
+	}
+
+	return true, nil
+}
+
+// readableOrders returns the change orders of orders that p can read with
+// changeorder:read on each unit, under the grants and the access limits.
+func (s *Service) readableOrders(
+	ctx context.Context, p identity.Principal, ns namespace.Name, orders []changeorder.Order,
+) ([]changeorder.Order, error) {
+	scope, err := s.authz.ListObjects(ctx, p, identity.ActionChangeOrderRead)
+	if err != nil {
+		return nil, fmt.Errorf("list the scope of %s: %w", identity.ActionChangeOrderRead, err)
+	}
+
+	out := make([]changeorder.Order, 0, len(orders))
+
+	for i := range orders {
+		// Defense in depth: the store lists the namespace of the filter.
+		// This check stays so that a change order of another namespace never
+		// answers under this one, whatever a store gives back.
+		if orders[i].Namespace() != ns || !inScope(scope, orders[i]) {
+			continue
+		}
+
+		free, err := s.unlimited(ctx, p, orders[i])
+		if err != nil {
+			return nil, err
+		}
+
+		if free {
+			out = append(out, orders[i])
+		}
+	}
+
+	return out, nil
+}
+
+// unlimited reports whether no access limit refuses p the read of a unit of o. The
+// scope of the authorizer holds what the grants give, so the list asks for the limits of
+// each unit. A limit that the server cannot read is an error, never an allow. A change
+// order outlives the purge of its unit. The server has no facts of that unit, so it
+// cannot answer a limit for it, and the list leaves out this change order only.
+func (s *Service) unlimited(ctx context.Context, p identity.Principal, o changeorder.Order) (bool, error) {
+	units := o.Current().Units()
+	for i := range units {
+		err := gate.ProbeLimits(ctx, s.authz, p, identity.ActionChangeOrderRead, units[i])
+		if errors.Is(err, identity.ErrDenied) {
+			return false, nil
+		}
+
+		if errors.Is(err, coreinventory.ErrNotFound) {
+			s.logger.WarnContext(ctx, "the list leaves out a change order: a unit of it no longer exists",
+				slog.String("change_order", string(o.ID())), slog.String("unit_id", units[i].UnitID()))
+
+			return false, nil
+		}
+
+		if err != nil {
+			return false, fmt.Errorf("the access limits of a change order: %w", err)
+		}
 	}
 
 	return true, nil

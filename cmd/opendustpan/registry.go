@@ -14,5 +14,6 @@ func registryCommands() cli.Table {
 			"Remove a version from the index and keep downloads.",
 		),
 		cli.RegistryCommand("release revoke", "revokeRegistryRelease", "Block downloads of a version."),
+		cli.RegistryPluginInstallCommand(),
 	}
 }

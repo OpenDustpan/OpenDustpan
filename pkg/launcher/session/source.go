@@ -118,18 +118,52 @@ func (s *sinkWriter) Write(p []byte) (int, error) {
 // failed, and the
 // errors of the other calls. After an error, w can have a part of the pack.
 func (s *Session) GetSource(ctx context.Context, w io.Writer, limit int64) (Source, error) {
-	var none Source
-
-	down, ok := s.client.Transport.(Downloader)
-	if !ok {
-		return none, fmt.Errorf("%w: the transport cannot stream a source", ErrInvalid)
+	got, err := s.download(ctx, protocol.PathSessionSource, w, limit)
+	if err != nil {
+		return Source{}, err
 	}
 
-	req := &Request{Method: methodGet, Path: protocol.PathSessionSource, Body: nil, Header: nil, NewConn: false}
+	return Source{
+		Commit: got.Header(protocol.HeaderCommit), PackSHA256: got.Header(protocol.HeaderPackSHA256),
+		Size: got.Written,
+	}, nil
+}
+
+// GetFileSetManifest writes the manifest of the file set of the job to w and returns its
+// size. Nothing checked its content yet. It returns ErrInvalid when the manifest has more
+// than limit bytes or the transport cannot stream, ErrWrite when w failed, and the errors
+// of the other calls. After an error, w can have a part of the manifest.
+func (s *Session) GetFileSetManifest(ctx context.Context, w io.Writer, limit int64) (int64, error) {
+	return s.downloadFiles(ctx, protocol.PathSessionFilesManifest, w, limit)
+}
+
+// GetFileSetTar is GetFileSetManifest for the tar file of the file set.
+func (s *Session) GetFileSetTar(ctx context.Context, w io.Writer, limit int64) (int64, error) {
+	return s.downloadFiles(ctx, protocol.PathSessionFilesTar, w, limit)
+}
+
+// downloadFiles writes one part of the file set of the job to w and returns its size.
+func (s *Session) downloadFiles(ctx context.Context, path string, w io.Writer, limit int64) (int64, error) {
+	got, err := s.download(ctx, path, w, limit)
+	if err != nil {
+		return 0, err
+	}
+
+	return got.Written, nil
+}
+
+// download streams the answer of the session route path to w.
+func (s *Session) download(ctx context.Context, path string, w io.Writer, limit int64) (*Download, error) {
+	down, ok := s.client.Transport.(Downloader)
+	if !ok {
+		return nil, fmt.Errorf("%w: the transport cannot stream a source", ErrInvalid)
+	}
+
+	req := &Request{Method: methodGet, Path: path, Body: nil, Header: nil, NewConn: false}
 
 	header, err := s.client.signedHeader(s.key, s.ID, req, nil)
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 
 	req.Header = header
@@ -138,23 +172,20 @@ func (s *Session) GetSource(ctx context.Context, w io.Writer, limit int64) (Sour
 
 	got, err := down.Download(ctx, s.client.released(req), sink, limit)
 	if sink.err != nil {
-		return none, fmt.Errorf("%w: %w", ErrWrite, sink.err)
+		return nil, fmt.Errorf("%w: %w", ErrWrite, sink.err)
 	}
 
 	if err != nil {
-		return none, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, failedCall(err))
+		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, failedCall(err))
 	}
 
 	if err = check(&got.Response, statusOK); err != nil {
-		return none, fmt.Errorf("get the source: %w", sourceRefusal(&got.Response, err))
+		return nil, fmt.Errorf("get the source: %w", sourceRefusal(&got.Response, err))
 	}
 
 	if got.Written > limit {
-		return none, fmt.Errorf("%w: the source has more than %d bytes", ErrInvalid, limit)
+		return nil, fmt.Errorf("%w: the source has more than %d bytes", ErrInvalid, limit)
 	}
 
-	return Source{
-		Commit: got.Header(protocol.HeaderCommit), PackSHA256: got.Header(protocol.HeaderPackSHA256),
-		Size: got.Written,
-	}, nil
+	return got, nil
 }

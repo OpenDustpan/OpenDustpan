@@ -917,7 +917,7 @@ func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol
 		Session:           sess.ID,
 		ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
 		Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
-		AssignmentVersion: runner.AssignmentVersion,
+		AssignmentVersion: sp.op.Version,
 		Assignment: protocol.Assignment{
 			Namespace:      sp.pool.Namespace.String(),
 			Unit:           "",
@@ -935,7 +935,20 @@ func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol
 			GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper:      sp.pool.GitCredentials.Helper,
 			Profile:        "",
+			Profiles:       nil,
 		},
+	}
+}
+
+// assignedFiles returns the file metadata for the claimed job.
+func assignedFiles(files *job.FileSet) *protocol.FileSet {
+	if files == nil {
+		return nil
+	}
+
+	return &protocol.FileSet{
+		Digest: files.Digest, ManifestSize: files.ManifestSize, TarSize: files.TarSize,
+		Limits: protocol.FileSetLimits(files.Limits),
 	}
 }
 
@@ -969,6 +982,13 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		return none, fmt.Errorf("assignment: %w", err)
 	}
 	kind := j.Phases[sp.claim.Phase].Kind
+	// Defense in depth: a restored operation and job may disagree. Never
+	// give a launcher inputs outside the version it claimed.
+	version, err := j.Spec.AssignmentVersion(kind)
+	if err != nil || !job.AssignmentMatches(sp.op.Version, version) {
+		return none, fmt.Errorf("%w: job inputs do not match the claimed assignment", runner.ErrInvalid)
+	}
+	files, names := j.Spec.RunInputs()
 	unit := j.Spec.Unit
 
 	if kind == job.PhaseApply {
@@ -984,16 +1004,19 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 
 	resp := protocol.SessionResponse{
 		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
-		AssignmentVersion: runner.AssignmentVersion,
+		AssignmentVersion: sp.op.Version,
 		Assignment: protocol.Assignment{
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
-			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: code, FileSet: nil, Variables: false,
+			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: code,
+			FileSet: assignedFiles(files), Variables: len(names) != 0,
 			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			TimeLimit: protocol.FromStd(phaseTimeLimit(&j, sp.claim.Phase)),
-			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
+			GitHelper: sp.pool.GitCredentials.Helper, Profile: "", Profiles: assignmentProfiles(j.Spec.Profiles),
 		},
 	}
+
+	markValueSteps(&resp.Assignment)
 
 	if planErr := h.fillPlan(r, &j, &sp, sess, &resp.Assignment); planErr != nil {
 		return none, planErr
@@ -1040,7 +1063,7 @@ func stepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current i
 		out = append(out, protocol.Step{
 			Name: s.Name, Role: string(s.Role), Args: s.Args, Env: s.Env, Dir: s.Dir,
 			Timeout: protocol.FromStd(s.Timeout), AllowFailure: s.AllowFailure, ChangesResources: s.ChangesResources,
-			CountResources: false, Outputs: outputs,
+			CountResources: false, Outputs: outputs, TakesValues: false,
 		})
 	}
 

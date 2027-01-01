@@ -175,7 +175,7 @@ While a restore swap on PostgreSQL waits for the swap lock, the server SHALL log
 
 ### Requirement: A restore locks a workspace whose apply gave no result
 
-When a restore ends a job whose change of an OpenTofu workspace began, it SHALL lock the workspace in the same transaction. The lock SHALL name the restore and the job. Only a force-unlock SHALL end the lock. A later restore SHALL keep it. It SHALL NOT stop an operator who enters maintenance mode without force.
+When a restore ends a job whose change of an OpenTofu workspace began, it SHALL lock the workspace in the same transaction. The change can have begun in the backup, or in the live data that the restore replaces. When the live record of the job does not decode, the restore SHALL lock the workspace too. A write-back SHALL get no lock. The lock SHALL name its cause, the restore and the job. Only a force-unlock SHALL end the lock. A later restore SHALL keep it. It SHALL NOT stop an operator who enters maintenance mode without force.
 
 #### Scenario: Apply after the restore
 
@@ -183,10 +183,27 @@ When a restore ends a job whose change of an OpenTofu workspace began, it SHALL 
 - **WHEN** an operator restores it and a second person runs `tofu apply`
 - **THEN** the command fails because the workspace is locked, and it passes after a force-unlock
 
+#### Scenario: Change that began only on the live server
+
+- **GIVEN** a backup with a queued apply whose step `apply` began after the backup
+- **WHEN** an operator restores the backup
+- **THEN** the workspace is locked, the reason of the lock says that the job had begun a change on the live server, and the counts and the audit log have the lock
+
+#### Scenario: Live record that nobody can read
+
+- **GIVEN** a queued apply in the backup, and a live record of that job that does not decode
+- **WHEN** an operator restores the backup
+- **THEN** the workspace is locked, and the reason of the lock says that the live state could not be read
+
 #### Scenario: Unlock without the right
 
 - **WHEN** a caller without `unit:write-forced` unlocks the workspace
 - **THEN** the server refuses the unlock and the lock stays
+
+#### Scenario: Force-unlock by a job
+
+- **WHEN** a job token asks for a force-unlock of a workspace with the lock of a restore, and the check of the route does not stop it
+- **THEN** the workspace service refuses the request, the lock stays, and the audit log has one entry with the outcome denied
 
 ### Requirement: The restore answer counts the jobs and the locks
 
@@ -196,3 +213,15 @@ The answer of a restore SHALL give the count of the jobs that it ended `canceled
 
 - **WHEN** a restore ends 1 queued apply and 1 apply whose change began
 - **THEN** the answer holds `jobs` with 1 canceled, 1 failed and 1 locked workspace
+
+### Requirement: A restore that stops at its backup of the live data says why
+
+When the backup of the live data fails, the restore SHALL end as failed with a text that names this step, gives the text of that backup, and says that the live data did not change. The server SHALL say that the live data did not change only for a stop before the first change of the live data.
+
+#### Scenario: The backup of the live data fails
+- **WHEN** a restore stops because its backup of the live data fails
+- **THEN** the API and the CLI show the step, the cause and that the live data did not change, and the live data is equal to the data before the restore
+
+#### Scenario: A stop after the swap
+- **WHEN** a restore fails after the swap
+- **THEN** no text says that the live data did not change

@@ -57,7 +57,7 @@ func newLastAccessToken(id, principalID string, used time.Time) accesstoken.Toke
 		ID:          id,
 		PrincipalID: principalID,
 		Name:        "token " + id,
-		Kind:        accesstoken.KindService,
+		Kind:        accesstoken.KindPersonal,
 		ReplacedBy:  "",
 		CreatedBy:   "admin",
 		MakerID:     "",

@@ -555,7 +555,7 @@ func newJobPerson(h *rtHarness, subject string) jobPerson {
 		SourceIP:    "192.0.2.1",
 		UserAgent:   "test",
 		Generation:  0,
-		Stored:      false, Reason: "",
+		Stored:      nil, Reason: "",
 		Alert: nil,
 	})
 	if err != nil {

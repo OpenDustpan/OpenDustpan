@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/pgtest"
 	"opendustpan.org/opendustpan/internal/store/migrate"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
@@ -140,7 +141,8 @@ func TestKeepControlTablesKeepsTheLiveRows(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 
-	if keepErr := new(Store).keepControlTables(ctx, tx, serverAuditTx{q: db.New(tx)}, live, previous); keepErr != nil {
+	srv := serverAuditTx{q: db.New(tx), open: auditlock.Open{}}
+	if keepErr := new(Store).keepControlTables(ctx, tx, srv, live, previous); keepErr != nil {
 		_ = tx.Rollback(ctx) //nolint:errcheck // The test fails on the keep error.
 		t.Fatalf("keep control tables: %v", keepErr)
 	}

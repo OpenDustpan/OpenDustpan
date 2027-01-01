@@ -501,7 +501,7 @@ func testExpiryReplayMissingID(t *testing.T, s RevocationStore) {
 		t.Fatal(err)
 	}
 	before := disableRows(t, s, notify.ServerScope())
-	if _, err := s.StagePortable(ctx, x.sink.read, x.sum, x.files, StageAs(t, s)); err != nil {
+	if _, err := s.StagePortable(ctx, x.sink.read, backup.WantOf(x.sum), x.files, StageAs(t, s)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ApplyStaging(ctx); !errors.Is(err, principal.ErrBreakGlassNoticeFailed) {

@@ -43,13 +43,15 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 	// profile:read, so the answer names no part of the document.
 	named, textErr := old.doc.checkNewText(p.Namespace)
 	if textErr != nil {
-		s.recordStored(ctx, a, p, to, textErr)
-
-		return Profile{}, Revision{}, fmt.Errorf(
+		answer := fmt.Errorf(
 			"%w: the document of revision %d breaks a rule for new documents: save a corrected document",
 			ErrInvalid,
 			to,
 		)
+
+		return Profile{}, Revision{}, s.recordStored(ctx, a, storedRefusal{
+			profile: p, number: to, err: textErr, answer: answer,
+		})
 	}
 
 	reads, err := s.resolveReads(

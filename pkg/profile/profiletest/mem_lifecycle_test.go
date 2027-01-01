@@ -48,7 +48,10 @@ func (m *mem) Delete(ctx context.Context, d profile.Deletion, f namespace.Fence,
 	attached, count := m.attachedTo(d.ID)
 
 	if len(refs) > 0 || count > 0 {
-		return &profile.InUseError{Profile: p.Name, Referrers: refs, Attached: attached, AttachedCount: count}
+		return &profile.InUseError{
+			Profile: p.Name, Referrers: refs, Attached: attached, AttachedCount: count,
+			Jobs: nil, JobsCount: 0, JobsUnchecked: false,
+		}
 	}
 
 	var none profile.Written

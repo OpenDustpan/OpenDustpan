@@ -850,7 +850,7 @@ func (r *recoveryRun) lostPasskey(t *testing.T) {
 	t.Helper()
 
 	c, alice := r.firstAdministrator(t)
-	addPasskey(t, c, alice, webauthntest.New("localhost", r.env.PasskeyOrigin(t)), r.credential(t, alice.principal))
+	addPasskey(t, c, &alice, webauthntest.New("localhost", r.env.PasskeyOrigin(t)), r.credential(t, alice.principal))
 
 	r.enableFreshStep(t)
 
@@ -878,7 +878,7 @@ func (r *recoveryRun) lostPasskey(t *testing.T) {
 	r.refused(t, "alice", "local-user.sign-in-failed")
 
 	next, csrf := r.signsIn(t, recoveryAdmin, e2ePassword, person.Subject)
-	addPasskey(t, next, signedInPerson{principal: person.Principal, subject: person.Subject, csrf: csrf},
+	addPasskey(t, next, &signedInPerson{principal: person.Principal, subject: person.Subject, csrf: csrf},
 		webauthntest.New("localhost", r.env.PasskeyOrigin(t)), r.credential(t, person.Principal))
 }
 

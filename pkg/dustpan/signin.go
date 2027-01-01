@@ -168,6 +168,7 @@ func newSignInServer(
 	cfg *settings, sessions *session.Sessions, providers []serverapi.SignInProvider, origin string,
 ) *serverapi.SignIn {
 	return &serverapi.SignIn{
+		Directories:              nil,
 		Rebind:                   nil,
 		Service:                  nil,
 		Sessions:                 sessions,
@@ -192,23 +193,31 @@ func newSignInServer(
 		OnDevRefused:             devRefusalAudit(cfg),
 		Sealer:                   nil, StateSealer: nil, OnExchangeLimit: exchangeLimitHook(cfg),
 		ChallengeSealer: nil,
-		Switch:          cfg.providerBinds,
+		Switch:          cfg.providerBinds, EnrollmentCodes: nil, TOTPEnrollment: nil,
 	}
 }
 
 // setStoredProviders gives in the management of the providers of the API,
 // with the rebind of a directory.
 func setStoredProviders(cfg *settings, stores providerStores, base string, in *serverapi.SignIn) error {
-	admin, err := newProviderAdmin(cfg, stores, base)
+	dirs, err := newDirectories(cfg)
 	if err != nil {
 		return err
 	}
+
+	admin, err := newProviderAdmin(cfg, stores, base, dirs.check)
+	if err != nil {
+		return err
+	}
+
+	dirs.admin = admin
 
 	rebind, err := dirrebind.NewService(stores, cfg.now)
 	if err != nil {
 		return fmt.Errorf("sign-in provider rebind service: %w", err)
 	}
 
+	in.Directories = dirs
 	in.Admin, in.Rebind = admin, rebind
 	in.Stored = storedProvidersOf(cfg, admin, base)
 
@@ -231,9 +240,10 @@ func newSignInSessions(
 		inactivity = tokenInactivity{}
 	}
 
-	var providers session.ProviderSessionStore
-	if ps, isProviderStore := store.(session.ProviderSessionStore); isProviderStore {
-		providers = ps
+	// A store with no sessions of the stored providers refuses each of them.
+	providers, ok := cfg.namespaceStore.(session.ProviderSessionStore)
+	if !ok {
+		providers = nil
 	}
 
 	sessions, err := session.NewSessions(session.SessionsConfig{
@@ -369,16 +379,38 @@ func staticBinding(cfg *settings) providerBinding {
 	providers := make([]session.Provider, 0, len(cfg.oidcProviders))
 	for _, p := range cfg.oidcProviders {
 		providers = append(providers, session.Provider{
-			ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
-			HeaderIssuer: "", HeaderKeySource: "",
+			ID:                  p.ID,
+			Issuer:              p.Issuer,
+			UserinfoURL:         "",
+			DirectoryURL:        "",
+			DirectorySubject:    "",
+			CASServerURL:        "",
+			CASSubjectAttribute: "",
+			HeaderIssuer:        "",
+			HeaderKeySource:     "",
 		})
 	}
 
 	for i := range cfg.ldapProviders {
 		p := &cfg.ldapProviders[i]
+
+		// The setup of the method refused an attribute that is not valid. With
+		// an error the attribute is empty, and BindProviders refuses the start.
+		subject, err := ldapSubject(p)
+		if err != nil {
+			subject = ""
+		}
+
 		providers = append(providers, session.Provider{
-			ID: p.ID, Issuer: "", UserinfoURL: "", DirectoryURL: p.URL, CASServerURL: "", CASSubjectAttribute: "",
-			HeaderIssuer: "", HeaderKeySource: "",
+			ID:                  p.ID,
+			Issuer:              "",
+			UserinfoURL:         "",
+			DirectoryURL:        p.URL,
+			DirectorySubject:    string(subject),
+			CASServerURL:        "",
+			CASSubjectAttribute: "",
+			HeaderIssuer:        "",
+			HeaderKeySource:     "",
 		})
 	}
 
@@ -386,9 +418,11 @@ func staticBinding(cfg *settings) providerBinding {
 }
 
 // signInBindings implements signinsvc.Bindings over the providers of the
-// configuration.
+// configuration and the stored providers.
 type signInBindings struct {
-	now     func() time.Time
+	now func() time.Time
+	// stored compares the providers that the API keeps. Nil refuses each one.
+	stored  session.ProviderSessionStore
 	binding providerBinding
 }
 
@@ -410,6 +444,16 @@ func (b signInBindings) Bind(ctx context.Context, id string) error {
 	return fmt.Errorf("%w: %q is not in the configuration", session.ErrProviderNotFound, id)
 }
 
+// CheckStored implements signinsvc.Bindings. A store that keeps no providers gets
+// session.ErrProviderNotFound.
+func (b signInBindings) CheckStored(ctx context.Context, used *session.ProviderConfig) error {
+	if b.stored == nil {
+		return fmt.Errorf("%w: the store keeps no sign-in providers", session.ErrProviderNotFound)
+	}
+
+	return b.stored.CheckStoredProvider(ctx, used)
+}
+
 // tokenInactivity applies the account inactivity rule of the access token
 // policy to the owner of a console session, so that a session does not
 // keep an account alive that the token lookup and the sweep would end. The
@@ -423,7 +467,7 @@ func (tokenInactivity) AccountInactive(o session.Owner, p session.AccountPolicy,
 
 	return policy.AccountInactiveAt(accesstoken.Owner{
 		ActiveAt: o.ActiveAt, DisabledAt: o.DisabledAt, ID: o.ID, Subject: o.Subject, DisplayName: o.DisplayName,
-		Kind: o.Kind, BreakGlass: o.BreakGlass,
+		Kind: o.Kind, BreakGlass: o.BreakGlass, External: false,
 	}, now)
 }
 
@@ -435,7 +479,7 @@ const usedTicketPruneEvery = session.RequestLifetime
 // signInPruneEvery, until ctx is done. A failed run logs no error
 // text, which may hold driver detail, and the next run tries again.
 func (s *Server) pruneUsedTickets(ctx context.Context) {
-	if s.usedTickets == nil {
+	if s.usedTickets == nil && s.enrollmentCodes == nil {
 		return
 	}
 
@@ -459,6 +503,7 @@ func (s *Server) pruneUsedTickets(ctx context.Context) {
 
 // pruneUsedTicketsOnce deletes expired records of used CAS tickets and passkey responses.
 func (s *Server) pruneUsedTicketsOnce(ctx context.Context) {
+	s.pruneEnrollmentCodesOnce(ctx)
 	if s.usedTickets == nil {
 		return
 	}
@@ -470,6 +515,24 @@ func (s *Server) pruneUsedTicketsOnce(ctx context.Context) {
 		s.logger.WarnContext(ctx, "prune of the used sign-in responses failed")
 	case n > 0:
 		s.logger.InfoContext(ctx, "pruned the used sign-in responses", slog.Int64("tickets", n))
+	default:
+	}
+}
+
+// pruneEnrollmentCodesOnce deletes the enrollment codes that expired, and
+// writes the entry of the end of each one.
+func (s *Server) pruneEnrollmentCodesOnce(ctx context.Context) {
+	if s.enrollmentCodes == nil {
+		return
+	}
+
+	n, err := s.enrollmentCodes.Prune(ctx)
+
+	switch {
+	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
+		s.logger.WarnContext(ctx, "prune of the expired enrollment codes failed")
+	case n > 0:
+		s.logger.InfoContext(ctx, "pruned the expired enrollment codes", slog.Int64("codes", n))
 	default:
 	}
 }
@@ -585,7 +648,7 @@ func signInProvider(
 
 	return serverapi.SignInProvider{
 		Method: method, Header: nil, ID: p.ID, DisplayName: displayName, Issuer: p.Issuer, ClientID: p.ClientID,
-		Scopes: slices.Clone(p.Scopes), AutoCreate: p.AutoCreate, Stored: false,
+		Scopes: slices.Clone(p.Scopes), AutoCreate: p.AutoCreate, Stored: nil,
 	}, nil
 }
 

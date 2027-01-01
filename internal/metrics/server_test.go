@@ -328,6 +328,42 @@ func TestServerSignInExchangeLimit(t *testing.T) {
 	}
 }
 
+// TestServerRegistrySweep proves the series of the registry sweep: both kinds
+// start at zero, the runs add up, and the last run has its time.
+func TestServerRegistrySweep(t *testing.T) {
+	t.Parallel()
+
+	at := time.Unix(1_800_000_000, 0)
+	m := metrics.NewServerMetrics("dev", at)
+
+	expect := func(lines ...string) {
+		t.Helper()
+
+		got := scrapeServer(t, m)
+		for _, want := range lines {
+			if !strings.Contains(got, want+"\n") {
+				t.Errorf("output misses %q:\n%s", want, got)
+			}
+		}
+	}
+
+	expect(`dustpan_registry_sweep_deleted_total{kind="staged"} 0`,
+		`dustpan_registry_sweep_deleted_total{kind="content"} 0`)
+
+	m.ObserveRegistrySweep(2, 0, at)
+	m.ObserveRegistrySweep(1, 3, at.Add(time.Hour))
+	// A run that did not complete adds its deletes and keeps the time.
+	m.ObserveRegistrySweep(0, 2, time.Time{})
+
+	expect("# TYPE dustpan_registry_sweep_deleted_total counter",
+		`dustpan_registry_sweep_deleted_total{kind="staged"} 3`,
+		`dustpan_registry_sweep_deleted_total{kind="content"} 5`)
+
+	if got := scrapeServer(t, m); !strings.Contains(got, "dustpan_registry_sweep_last_run_time_seconds 1.8000036e+09") {
+		t.Errorf("output misses the time of the last run:\n%s", got)
+	}
+}
+
 func TestServerSignInCounterErrors(t *testing.T) {
 	t.Parallel()
 

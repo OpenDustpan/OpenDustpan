@@ -38,9 +38,8 @@ type Staged struct {
 
 // Stage stores body under a new staging key of ns and returns its token. The
 // file is not readable through the registry: only a publish moves it to its
-// content key, after every check. A staged file that no publish moved is
-// removed after StagingGrace, when a later stage in the namespace sweeps the
-// staging directory.
+// content key, after every check. The registry sweep
+// deletes a staged file that no publish moved after registry.UnusedFileAge.
 func (s *Service) Stage(ctx context.Context, c *Caller, ns namespace.Name, body io.Reader) (Staged, error) {
 	if err := c.check(); err != nil {
 		return Staged{}, err
@@ -65,8 +64,6 @@ func (s *Service) Stage(ctx context.Context, c *Caller, ns namespace.Name, body 
 	if err != nil {
 		return Staged{}, fmt.Errorf("make the staging key: %w", err)
 	}
-
-	s.sweepStaging(ctx, view, rec.ID)
 
 	m := newMeasure(body, s.RequestBytes())
 
@@ -105,39 +102,6 @@ func (s *Service) dropStaged(ctx context.Context, view *blob.Scoped, key blob.Ke
 	// Delete of a missing key is not an error. A failed delete leaves the file to
 	// the sweep after the grace period.
 	_ = view.Delete(cleanup, key) //nolint:errcheck // Best effort: the sweep removes what stays.
-}
-
-// sweepStaging removes the staged files of the namespace that are older than
-// StagingGrace. It is best effort and bounded.
-func (s *Service) sweepStaging(ctx context.Context, view *blob.Scoped, id namespace.ID) {
-	dir, err := registry.StagingKey(id, "aaaaaaaaaaaaaaaaaaaa")
-	if err != nil {
-		return
-	}
-
-	prefix := dir.String()[:len(dir.String())-len("aaaaaaaaaaaaaaaaaaaa")]
-
-	cutoff := s.now().Add(-StagingGrace)
-	seen := 0
-
-	// The walk stops after maxStagedPerSweep files, so a sweep stays bounded.
-	err = blob.Walk(ctx, view, prefix, func(o blob.Object) error {
-		if seen >= maxStagedPerSweep {
-			return errSweepBound
-		}
-
-		seen++
-
-		if o.ModifiedAt.Before(cutoff) {
-			s.dropStaged(ctx, view, o.Key)
-		}
-
-		return nil
-	})
-	if err != nil && !errors.Is(err, errSweepBound) {
-		// A failed listing leaves the rest to the next sweep.
-		return
-	}
 }
 
 // FileRole says what a staged file is in a release.

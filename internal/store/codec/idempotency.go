@@ -318,12 +318,7 @@ func (k *IdempotencyKeys) reset(
 // open unwraps row. A row of another wrapper is a decrypt failure without a
 // call to the wrapper.
 func (k *IdempotencyKeys) open(ctx context.Context, row IdempotencyKeyRow) ([]byte, error) {
-	if row.WrapperID != k.wrapper.ID() {
-		return nil, fmt.Errorf("%w: the server key is sealed by wrapper %q, this process has %q",
-			secret.ErrDecrypt, row.WrapperID, k.wrapper.ID())
-	}
-
-	key, err := k.wrapper.Unwrap(ctx, row.WrappedKey, []byte(idempotencyKeyAAD))
+	key, err := secret.UnwrapStored(ctx, k.wrapper, row.WrapperID, row.WrappedKey, []byte(idempotencyKeyAAD))
 	if err != nil {
 		return nil, fmt.Errorf("unwrap idempotency server key: %w", err)
 	}

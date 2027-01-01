@@ -144,8 +144,15 @@ func (e plannedEnv) change(t *testing.T, units ...string) gate.Change {
 	return gate.Change{
 		Point: gate.PointChangePlanned, Namespace: "acme", Ref: gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-1"},
 		Subject: gate.Subject{
-			ID: "alice", PrincipalID: "", GroupIDs: nil, Kind: gate.PrincipalPerson,
-			Credential: gate.CredentialAccessToken, AuthAt: plannedNow(), BreakGlassAccount: false, Job: nil,
+			ID:                "alice",
+			PrincipalID:       "",
+			GroupIDs:          nil,
+			Kind:              gate.PrincipalPerson,
+			Credential:        gate.CredentialAccessToken,
+			AuthAt:            plannedNow(),
+			BreakGlassAccount: false,
+			Housekeeping:      false,
+			Job:               nil,
 		},
 		Source: gate.SourceFacts{
 			Kind: gate.SourceForge, Ref: "refs/heads/main", Protected: true, Commit: "abc123", UpstreamUnit: "",
@@ -940,6 +947,16 @@ func TestChangePlannedHostileChange(t *testing.T) {
 		"an unknown principal": {
 			want: gate.ErrInvalid,
 			edit: func(_ *testing.T, c *gate.Change) { c.Subject.Kind = "root" },
+		},
+		"person with the server credential": {
+			want: gate.ErrInvalid,
+			edit: func(_ *testing.T, c *gate.Change) { c.Subject.Credential = gate.CredentialServer },
+		},
+		"agent with the server credential": {
+			want: gate.ErrInvalid, edit: func(_ *testing.T, c *gate.Change) {
+				c.Subject.Kind = gate.PrincipalAgent
+				c.Subject.Credential = gate.CredentialServer
+			},
 		},
 		"an unknown credential": {
 			want: gate.ErrInvalid, edit: func(_ *testing.T, c *gate.Change) { c.Subject.Credential = "" },

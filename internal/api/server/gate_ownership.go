@@ -227,6 +227,7 @@ func (h *Handler) writeOwnershipRule(
 	enforced := h.freshRequired(r.Context())
 
 	serveGateSet(h, w, r, p, gateSet[gate.OwnershipRule]{
+		object: obj,
 		put: func(w http.ResponseWriter, r *http.Request) (gate.OwnershipRule, error) {
 			return h.putOwnershipRule(w, r, p, obj)
 		},
@@ -332,10 +333,11 @@ func (h *Handler) removeOwnershipRule(
 ) {
 	h.noteOwnershipRule(r, obj)
 
-	h.serveGateRemove(w, r, p,
-		func(r *http.Request) error { return h.deleteOwnershipRule(r, p, obj) },
-		func(w http.ResponseWriter, r *http.Request, err error) { h.refuseOwnership(w, r, obj, err) },
-	)
+	h.serveGateRemove(w, r, p, gateRemove{
+		object: obj,
+		remove: func(r *http.Request) error { return h.deleteOwnershipRule(r, p, obj) },
+		refuse: func(w http.ResponseWriter, r *http.Request, err error) { h.refuseOwnership(w, r, obj, err) },
+	})
 }
 
 // deleteOwnershipRule deletes the rule of the request r.

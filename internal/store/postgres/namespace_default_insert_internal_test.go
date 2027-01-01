@@ -61,7 +61,7 @@ func TestInsertNamespaceDefaultRefusesAnotherNamespace(t *testing.T) {
 			tc.change(d)
 
 			err := s.inTx(ctx, func(q *db.Queries) error {
-				locked, err := auditlock.Existing(ctx, q, "acme")
+				locked, err := auditlock.Existing(ctx, auditlock.NewOpen(q), "acme")
 				if err != nil {
 					return err
 				}

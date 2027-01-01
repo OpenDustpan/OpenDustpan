@@ -53,7 +53,7 @@ func TestRestoreReportsTheJobs(t *testing.T) {
 		{
 			"jobs and locks",
 			backup.JobChanges{Canceled: 1, Failed: 2, LockedWorkspaces: 2},
-			"ended 3 jobs of backup",
+			"2 of them as failed: a person starts a new job to make a new plan; workspaces locked by a restore: 2",
 		},
 		{"an earlier lock only", backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 1}, ""},
 	} {

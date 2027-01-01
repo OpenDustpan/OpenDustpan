@@ -120,9 +120,10 @@ type SignInProvider struct {
 	ClientID   string
 	Scopes     []string
 	AutoCreate bool
-	// Stored reports a provider that the API keeps. Its session is created
-	// in the same write as a check that the provider is still enabled.
-	Stored bool
+	// Stored is what the method uses of a provider that the API keeps, or nil for a
+	// provider of the configuration. The sign-in compares it with the stored
+	// provider before it reaches the person and when it creates the session.
+	Stored *session.ProviderConfig
 }
 
 // SignIn configures the console sign-in. Sessions is required. A nil
@@ -141,7 +142,10 @@ type SignIn struct {
 	Service *signinsvc.Service
 	Limiter CallbackLimiter
 	Stored  StoredProviders
-	Admin   *session.ProviderAdmin
+	// Directories finds the LDAP providers that the API keeps. Nil means that
+	// the API keeps none.
+	Directories StoredDirectories
+	Admin       *session.ProviderAdmin
 	// Rebind binds an LDAP provider to another directory. It is required with
 	// Admin.
 	Rebind    *dirrebind.Service
@@ -184,6 +188,12 @@ type SignIn struct {
 	// SecondFactor turns a pending sign-in into a session. Nil mounts no
 	// second-factor route: the server has no built-in MFA.
 	SecondFactor SecondFactorService
+	// EnrollmentCodes issues the codes that let a person with no factor enroll
+	// the first one. Nil mounts no enrollment code route.
+	EnrollmentCodes EnrollmentCodeService
+	// TOTPEnrollment adds the TOTP factor of a person. Nil mounts no route of
+	// the factor.
+	TOTPEnrollment TOTPEnrollmentService
 	// MFA reads the policy of built-in MFA for the fresh step. Nil means the
 	// default policy.
 	MFA mfa.PolicySource
@@ -247,11 +257,13 @@ type StoredProviders interface {
 
 // signInState is the sign-in of a handler.
 type signInState struct {
-	service   *signinsvc.Service
-	sessions  *session.Sessions
-	limiter   CallbackLimiter
-	passwords SignInLimiter
-	passkeys  PasskeyService
+	service         *signinsvc.Service
+	sessions        *session.Sessions
+	limiter         CallbackLimiter
+	passwords       SignInLimiter
+	passkeys        PasskeyService
+	enrollmentCodes EnrollmentCodeService
+	totpEnrollment  TOTPEnrollmentService
 	// passkeySignIn, passkeyBegins and passkeyFailures are the passkey
 	// sign-in and its two budgets.
 	passkeySignIn   PasskeySignInService
@@ -273,6 +285,7 @@ type signInState struct {
 	// headerAllowedRanges are the ranges that the answer of a header provider shows.
 	headerAllowedRanges []string
 	providers           map[string]SignInProvider
+	directories         StoredDirectories
 	// passwordProviders are the password providers of the configuration,
 	// by ID.
 	passwordProviders map[string]PasswordProvider
@@ -325,7 +338,7 @@ func (s *signInState) provider(ctx context.Context, id string) (SignInProvider, 
 			ClientID:    "",
 			Scopes:      nil,
 			AutoCreate:  false,
-			Stored:      false,
+			Stored:      nil,
 		}, false, nil
 	}
 
@@ -402,6 +415,9 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		methods:            cfg.StepMethod,
 		devCode:            cfg.DevCode,
 		devAdmin:           cfg.DevAdmin,
+		directories:        cfg.Directories,
+		enrollmentCodes:    cfg.EnrollmentCodes,
+		totpEnrollment:     cfg.TOTPEnrollment,
 	}, nil
 }
 
@@ -517,7 +533,7 @@ func (h *Handler) startableProvider(r *http.Request) (SignInProvider, error) {
 	// the callback, and refuses too. This check stays so that the answer tells
 	// that this server keeps the provider off, and it does not rely on the
 	// method.
-	if !provider.Stored && h.signIn.offReason(provider.ID) != ProviderOn {
+	if provider.Stored == nil && h.signIn.offReason(provider.ID) != ProviderOn {
 		return provider, errProviderOff
 	}
 
@@ -787,7 +803,11 @@ func (h *Handler) completeSignIn(
 	res, err := h.signIn.service.Complete(ctx, &signinsvc.Request{
 		MethodErr: out.err, Entry: signInEntry(r, "", session.ActionSignIn), Peer: out.peer,
 		Provider: signinsvc.Provider{
-			ID: provider.ID, Kind: provider.Kind(), AutoCreate: provider.AutoCreate, Stored: provider.Stored,
+			ID:             provider.ID,
+			Kind:           provider.Kind(),
+			AutoCreate:     provider.AutoCreate,
+			Stored:         provider.Stored,
+			AddressSetting: "",
 		},
 		Assertion: out.assertion,
 	})

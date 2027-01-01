@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -51,7 +52,7 @@ func testRestoreKeepsUsedTickets(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("use of ticket B: %v", err)
 	}
 
-	if _, err := ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+	if _, err := ps.dst.StagePortable(ctx, sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst)); err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}
 

@@ -513,6 +513,10 @@ type memTx struct {
 	// set, is the error of SourceLive.
 	gone    map[graph.Unit]bool
 	liveErr error
+	// classified holds the principals with a classification. classErr, when set,
+	// is the error of Classified.
+	classified map[string]bool
+	classErr   error
 }
 
 func newMemTx(triggers ...trigger.Trigger) *memTx {
@@ -521,7 +525,7 @@ func newMemTx(triggers ...trigger.Trigger) *memTx {
 		rows:     map[string]triggerstore.Row{}, upserts: 0, removes: 0, moves: 0,
 		clock: time.UnixMilli(1_700_000_000_000).UTC(), stale: false,
 		limitsErr: nil, unitErr: nil, followErr: nil,
-		gone: map[graph.Unit]bool{}, liveErr: nil,
+		gone: map[graph.Unit]bool{}, liveErr: nil, classified: map[string]bool{}, classErr: nil,
 	}
 	for i := range triggers {
 		m.rows[string(triggers[i].ID)] = triggerstore.RowOf(triggers[i], 1)
@@ -878,6 +882,43 @@ func TestApplyPutChecksTheSource(t *testing.T) {
 	})
 }
 
+// TestApplyPutRefusesAClassifiedAuthor sends the author straight to the step of
+// the transaction, for each kind of trigger and with and without a run-as
+// principal.
+func TestApplyPutRefusesAClassifiedAuthor(t *testing.T) {
+	t.Parallel()
+
+	at := time.UnixMilli(5_000)
+	bound := follows("f2", unitA(), unitC())
+	bound.RunAsID = "prn-robot"
+
+	for name, tr := range map[string]trigger.Trigger{
+		"a schedule": hourly(), "a review": review("r1", unitA()), "a follower": follows("f1", unitA(), unitC()),
+		"a trigger with a run-as principal": bound,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tx := newMemTx()
+			tx.classified[tr.LastSaverID] = true
+
+			err := triggerstore.ApplyPut(t.Context(), tx, tr, at, nil)
+			if !errors.Is(err, trigger.ErrSaverClassified) || !errors.Is(err, trigger.ErrSaverDenied) ||
+				tx.upserts != 0 {
+				t.Errorf("put = %v after %d upserts, want ErrSaverClassified and no write", err, tx.upserts)
+			}
+
+			tx = newMemTx()
+			tx.classErr = errTxRead
+
+			err = triggerstore.ApplyPut(t.Context(), tx, tr, at, nil)
+			if !errors.Is(err, errTxRead) || !errors.Is(err, trigger.ErrSaverUnread) || tx.upserts != 0 {
+				t.Errorf("put = %v after %d upserts, want the read error and no write", err, tx.upserts)
+			}
+		})
+	}
+}
+
 func TestApplyPutBesideARowThatFailsItsChecks(t *testing.T) {
 	t.Parallel()
 
@@ -1067,6 +1108,10 @@ func (m *memTx) CountUnit(_ context.Context, u graph.Unit) (int64, error) {
 		}
 	}
 	return n, nil
+}
+
+func (m *memTx) Classified(_ context.Context, principalID string) (bool, error) {
+	return m.classified[principalID], m.classErr
 }
 
 func (m *memTx) SourceLive(_ context.Context, u graph.Unit) (bool, error) {

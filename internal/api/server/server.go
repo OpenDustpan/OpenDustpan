@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/localusersvc"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/storecheck"
@@ -327,9 +328,13 @@ type Handler struct {
 	firstAdmin    FirstAdministratorService
 	// passkeys is the passkey service of the console sign-in. With no
 	// sign-in there is no service.
-	passkeys      PasskeyService
-	passkeyBegins *beginLimiter
-	settings      *setting.Service
+	passkeys PasskeyService
+	// enrollmentCodes is the service of the enrollment codes, or nil.
+	enrollmentCodes EnrollmentCodeService
+	// totpEnrollment adds the TOTP factor of a person, or nil.
+	totpEnrollment TOTPEnrollmentService
+	passkeyBegins  *beginLimiter
+	settings       *setting.Service
 	// protection is what the settings of the installation show about the
 	// limits for callers who have not signed in, or nil.
 	protection  *SignInProtection
@@ -440,8 +445,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		preferences:      cfg.Preferences,
 		localUsers:       cfg.LocalUsers,
 		firstAdmin:       cfg.FirstAdministrator,
-		passkeys:         nil,
-		passkeyBegins:    newBeginLimiter(),
+		passkeys:         nil, passkeyBegins: newBeginLimiter(), enrollmentCodes: nil, totpEnrollment: nil,
 
 		lockRecorder:      cfg.LockRecorder,
 		namespaceRecorder: cfg.NamespaceRecorder,
@@ -464,6 +468,8 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 
 	if signIn != nil {
 		h.passkeys = signIn.passkeys
+		h.enrollmentCodes = signIn.enrollmentCodes
+		h.totpEnrollment = signIn.totpEnrollment
 	}
 
 	return h
@@ -556,6 +562,8 @@ func (h *Handler) Restores() *backup.RestoreService {
 // answers 404 as a JSON error, so callers can tell it reached this adapter
 // and not the Pulumi adapter behind /api/.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	recheck.AnswerWith(r.Context(), h.writeError)
+
 	catch := &notFoundWriter{ResponseWriter: w, notFound: false}
 
 	h.mux.ServeHTTP(catch, r)
@@ -787,7 +795,7 @@ func keepDenied(err error) (problem.Problem, bool) {
 		// when a grant of a move target gives more than the caller holds. The
 		// check of a member add wraps it too, and its text names the disabled
 		// principals that count.
-		return keptForbidden(err, access.RefusalText(err)), true
+		return keptForbidden(err, withBreakGlassHint(access.RefusalText(err), err)), true
 	case errors.Is(err, access.ErrProtectionUnreadable):
 		// The refusal wraps the failed read, which may hold driver detail. The
 		// text is the text of the sentinel.
@@ -796,7 +804,7 @@ func keepDenied(err error) (problem.Problem, bool) {
 		// The token service wraps this refusal in identity.ErrDenied. Its text
 		// names the principal and the actions of the principal that the caller
 		// does not hold. The refusal never holds a cause.
-		return keptForbidden(err, err.Error()), true
+		return keptForbidden(err, withBreakGlassHint(err.Error(), err)), true
 	case errors.Is(err, errSignInRefused):
 		// The reason names no code, token or state: the sign-in handler adds it
 		// on purpose, as a signInRefusalError.
@@ -809,6 +817,16 @@ func keepDenied(err error) (problem.Problem, bool) {
 	default:
 		return problem.Internal(), false
 	}
+}
+
+// withBreakGlassHint returns text with the hint of err, which names the grant
+// to revoke first. It returns text as it is when err has no hint.
+func withBreakGlassHint(text string, err error) string {
+	if hint := access.BreakGlassHint(err); hint != "" {
+		return text + ": " + hint
+	}
+
+	return text
 }
 
 // keptForbidden returns the 403 of a kept class with text.

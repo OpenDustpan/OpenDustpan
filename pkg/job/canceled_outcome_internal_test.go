@@ -1,6 +1,7 @@
 package job
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -263,6 +264,54 @@ func TestDeliveryUnknown(t *testing.T) {
 			got != "" && !strings.Contains(got, "It is not known") {
 			t.Errorf("%s: deliveryUnknown() = %q, want a text with %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestNoPushHidesOnlyTheCommit checks what the record of a push with no commit leaves as a change.
+func TestNoPushHidesOnlyTheCommit(t *testing.T) {
+	t.Parallel()
+
+	for step, want := range map[string]bool{WriteBackStepCommit: false, WriteBackStepReview: true, "other": true} {
+		var (
+			j  Job
+			ph Phase
+			r  StepRecord
+		)
+
+		r.Name = step
+		ph.Kind, ph.Steps = PhaseDeliver, []StepRecord{r}
+		j.State, j.Phases, j.Spec.Delivery = StateCanceling, []Phase{ph}, DeliveryDirectPush
+		j.Intent, j.NoPush = new(DeliveryIntent), new(NoPush)
+
+		if _, got := j.recordedChange(); got != want {
+			t.Errorf("recordedChange with the step %q = %t, want %t", step, got, want)
+		}
+	}
+}
+
+// TestBeginCommitRefusesAJobWithNoPush checks that no commit begins on a job whose record says that its
+// push made none.
+func TestBeginCommitRefusesAJobWithNoPush(t *testing.T) {
+	t.Parallel()
+
+	var (
+		j  Job
+		ph Phase
+	)
+
+	ph.Kind = PhaseDeliver
+	j.State, j.Phases, j.Spec.Executor = StateRunning, []Phase{ph}, ExecutorWriteBack
+	key := StepKey{Phase: 0, Token: 1, Name: WriteBackStepCommit, LateAt: time.Time{}}
+	in := DeliveryIntent{Branch: "main", Changes: "sha256:aa"}
+	refused := j
+	refused.Phases, refused.NoPush = []Phase{ph}, new(NoPush)
+
+	if _, err := BeginCommitRecord(&refused, key, in, time.Unix(1, 0)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("BeginCommitRecord with a record of no push = %v, want ErrInvalid", err)
+	}
+
+	if ok, err := BeginCommitRecord(&j, key, in, time.Unix(1, 0)); err != nil || !ok {
+		t.Errorf("BeginCommitRecord = %t, %v, want a begin", ok, err)
 	}
 }
 

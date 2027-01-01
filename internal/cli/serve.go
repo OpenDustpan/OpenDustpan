@@ -115,6 +115,8 @@ func ldapServeFlags() []string {
 		"ldap-group-member-of-attribute",
 		"ldap-group-name-attribute",
 		"ldap-no-auto-create",
+		"stored-ldap-allowed-ranges",
+		"stored-ldap-password-refs",
 	}
 }
 

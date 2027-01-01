@@ -7,9 +7,9 @@ of the subject, the lockout, and the groups.
 
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
-You set one LDAP provider in the configuration of the server: flags,
-environment variables or keys of the configuration file. The API cannot add
-or change an LDAP provider yet.
+This guide sets one LDAP provider in the configuration of the server: flags,
+environment variables or keys of the configuration file. To add LDAP providers
+through the API, see [LDAP sign-in providers in the API](ldap-sign-in-providers.md).
 
 ## Set up a provider
 
@@ -86,7 +86,7 @@ curl -X POST "$SERVER/api/dustpan/v1/sign-in/providers/corp-ldap/password" \
 | `403` `sign-in.other-site` | The request comes from another site. Open the server at its public URL. |
 | `415` `request.content-type-unsupported` | The media type of the request is not `application/json`. |
 | `429` | The source address has too many failed sign-ins. Try again later. |
-| `503` `sign-in.unavailable` | The directory does not answer. Try again later. |
+| `503` `sign-in.unavailable` | The provider is not available: for example, the directory does not answer, the server cannot read the provider, or the connection has no TLS. The text names no cause. The audit log has the cause. |
 
 Each of these refusals gets the same `401` answer: a wrong password, an
 unknown user, a locked name or person, a disabled person and an unknown
@@ -184,7 +184,7 @@ minutes for the first lock, and longer for a lock that follows.
 | Bind password | (none) | (no default) | Only from `DUSTPAN_LDAP_BIND_PASSWORD` or `DUSTPAN_LDAP_BIND_PASSWORD_FILE`. |
 | Base DN | `--ldap-base-dn` | `ou=people,dc=example,dc=com` | The base of the user search. |
 | User filter | `--ldap-user-filter` | `(&(objectClass=person)(uid={user}))` | Holds `{user}` at least once. |
-| User name attribute | `--ldap-user-name-attribute` | `uid` | Optional. Empty uses the typed user name. |
+| User name attribute | `--ldap-user-name-attribute` | `uid` | Optional. Empty gives no user name. The server never uses the typed name as the user name of the directory. |
 | Email attribute | `--ldap-email-attribute` | `mail` | Optional. |
 | Name attribute | `--ldap-name-attribute` | `cn` | Optional. |
 | Subject | `--ldap-subject` | `entryUUID` | `entryUUID` or `objectGUID`. See "Subject". |
@@ -215,7 +215,7 @@ the URL. It requires TLS 1.3 by default. For an older directory, see
 
 The server refuses a connection with no TLS, unless the setting in
 [Plain connections](#plain-connections) is on. A sign-in then answers 503
-with a text that names `ldaps://` and StartTLS. A loopback address does not
+with a text that names no cause. The audit entry names the cause and the setting. A loopback address does not
 change this: the server always refuses a connection to a loopback address
 (see [Network](#network)).
 
@@ -234,7 +234,9 @@ reach an address that these rules refuse.
 ## Plain connections
 
 The setting `egress.allowPlainConnections` allows a connection with no TLS
-to a directory. It is off by default. The same
+to a directory. It is off by default. It applies
+to the provider of the `--ldap-*` settings and to the
+[providers of the API](ldap-sign-in-providers.md). The same
 setting allows an SMTP connection with no TLS.
 
 Read the revision from the `ETag` header of `GET /api/dustpan/v1/settings`.
@@ -254,7 +256,11 @@ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH "$SERVER/api/dustpa
 An LDAP bind then sends the password of the service account and the
 password of each person over the network with no encryption. Set the
 setting only in a trusted network. The change makes the installation less
-secure, so it needs a fresh authentication.
+secure, so it needs a fresh authentication. With this setting on, a site administrator can
+make a stored provider send its bind password in clear text.
+
+To lock the setting off, the operator sets `DUSTPAN_ALLOW_PLAIN_CONNECTIONS=false` and
+restarts the server.
 
 OpenDustpan Cloud locks the setting off. It sets the variable
 `DUSTPAN_ALLOW_PLAIN_CONNECTIONS` to `false`, so the API refuses a change
@@ -302,9 +308,11 @@ The server refuses the sign-in when the entry has no value or two values of
 the subject attribute, when the value has the wrong form, or when the value has
 only zeros.
 
-Do not change the subject attribute after the first sign-in. Each person then
-gets a new subject. With automatic creation on, that is a new principal with no
-grant and no group.
+You cannot change the subject attribute of a provider ID. Each person would get a
+new subject, which is a new principal with no grant and no group. The server
+records the attribute at its first start with the ID, and a start with another
+one stops with an error. Set `--ldap-subject` back, or use a new
+`--ldap-provider`.
 
 ## Directory binding
 
@@ -356,6 +364,15 @@ same people, use the procedure of the next section.
 The server also stops at the start when people signed in with the provider ID
 before and the database has no recorded URL for it. The record was lost, for
 example by a manual change of the database. The same procedure writes it again.
+Add the subject attribute that the provider had to the body of the rebind, for
+example `"subject":"entryUUID"`. With another attribute, each person gets a new
+principal.
+
+The attribute of this rebind is final: a later rebind cannot change it. Find the
+correct value in the old configuration before you send the rebind. If a rebind
+wrote the wrong attribute, do not set `--ldap-subject` to it. Restore a backup
+from before the rebind.
+
 When an administrator made each of these people before their first sign-in, no
 principal shows that the ID belongs to a directory. A rebind then answers 409.
 It also answers 409 when one of these people came from another kind of provider.
@@ -405,13 +422,23 @@ The answer shows what changed:
   "id": "corp-ldap",
   "url": "ldaps://ldap.new.example",
   "previousURL": "ldaps://ldap.example.org",
+  "subject": "entryUUID",
   "endedSessions": 3,
-  "principals": 120
+  "principals": 120,
+  "keptMemberships": 45
 }
 ```
 
-`previousURL` is empty when the record was lost. `principals` is the number of
-principals that sign in through the new directory from now on.
+`previousURL` is empty when the record was lost. `subject` is the subject
+attribute of the provider. `principals` is the number of
+principals that sign in through the new directory from now on. `keptMemberships` is
+the number of group memberships that sign-ins through the provider gave and that stay,
+also the suspended ones.
+
+A kept membership comes from the old directory. It stays until the next sign-in of the
+person through the new directory that returns groups. The server then computes the
+groups of the person again. If `groups` is `off`, or if the person does not sign in
+again, the membership stays. To remove it before that, remove the person from the group.
 
 The rules:
 
@@ -421,11 +448,15 @@ The rules:
   administrator can enable the person again. Whoever controls the new directory can
   sign in as each of these people. Else the answer is 403, and the audit entry
   names the missing actions.
+- The audit entry of another refused rebind has the error code and the new URL. A URL
+  with a user name, a password, a path or a query is not in the entry.
 - When fresh authentication is on, the server refuses an access token. Send the
   rebind from a console session with a new sign-in.
 - The host of the URL is an IP address or a DNS name of ASCII letters, digits,
   hyphens and underscores. Write an international name in its `xn--` form, here
   and in `--ldap-url`.
+- A rebind keeps the subject attribute. The server refuses another one with 409,
+  and a lost record with no `subject` in the body with 400.
 - The reason is required. The audit entry has the reason, the old URL, the new
   URL and the number of ended sessions.
 - The rebind ends each console session of the people of the provider. It does

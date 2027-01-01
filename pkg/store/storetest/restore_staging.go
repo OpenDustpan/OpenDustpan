@@ -51,6 +51,18 @@ type stagedRestore struct {
 	held    durable.Operation
 }
 
+// enterForSwap enters maintenance mode and records the stay of the restore
+// under the enter step of claim.
+func (r *stagedRestore) enterForSwap(t *testing.T, claim durable.Claim) {
+	t.Helper()
+
+	if err := r.dst.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter maintenance mode: %v", err)
+	}
+
+	confirmFoundStay(t, r.ops, claim.Step(backup.RestoreStepSwap), r.id)
+}
+
 // newStagedRestore exports a seeded source store and starts a restore with
 // a claim on a fresh destination store.
 func newStagedRestore(t *testing.T, newStore RestoreFactory) *stagedRestore {
@@ -88,7 +100,7 @@ func (r *stagedRestore) input(t *testing.T) backup.RestoreStageInput {
 	t.Helper()
 
 	return backup.RestoreStageInput{
-		Open: r.sink.read, Want: r.sum, Files: r.files, Options: StageAs(t, r.dst), Strip: false,
+		Open: r.sink.read, Want: backup.WantOf(r.sum), Files: r.files, Options: StageAs(t, r.dst), Strip: false,
 		StripMode: backup.DevStripDetect,
 	}
 }
@@ -259,9 +271,7 @@ func testRestoreAreaSwapFenced(t *testing.T, newStore RestoreFactory) {
 
 	mustLackStep(t, durableOps, taken.ID, backup.RestoreStepSwap)
 
-	if err := r.dst.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	r.enterForSwap(t, taken.Claim)
 
 	if _, err := r.staging.ApplyRestoreArea(t.Context(), swap, area, backup.PlainSwap(false)); err != nil {
 		t.Fatalf("swap by the live holder: %v", err)
@@ -501,9 +511,7 @@ func runIssuerDropCase(t *testing.T, newStore RestoreFactory, tc *issuerDropCase
 		}
 	}
 
-	if err = r.dst.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
-		t.Fatalf("%s: enter maintenance mode: %v", tc.name, err)
-	}
+	r.enterForSwap(t, r.held.Claim)
 
 	swap := r.held.Claim.Step(backup.RestoreStepSwap)
 	if _, err = r.staging.ApplyRestoreArea(t.Context(), swap, area, backup.PlainSwap(false)); err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	inventoryapi "opendustpan.org/opendustpan/internal/api/inventory"
@@ -13,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -234,11 +236,79 @@ func lifecycleError(err, notFound, taken error) error {
 type deletedReadScope struct {
 	authz identity.Authorizer
 	units access.CollectionUnits
+	// deleted lists the deleted units, to ask for the access limits of each one.
+	deleted inventory.DeletedReader
 }
 
-var _ inventoryapi.DeletedReadScope = deletedReadScope{authz: nil, units: nil}
+var _ inventoryapi.DeletedReadScope = deletedReadScope{authz: nil, units: nil, deleted: nil}
 
-// ReadableUnits implements inventoryapi.DeletedReadScope. A grant of
+// ReadableUnits implements inventoryapi.DeletedReadScope: the units that the grants
+// give, without each unit whose read an access limit refuses.
+func (s deletedReadScope) ReadableUnits(
+	ctx context.Context, p identity.Principal, ns namespace.Name,
+) (bool, []string, error) {
+	all, granted, err := s.grantedUnits(ctx, p, ns)
+	if err != nil || !gate.LimitsExist(ctx, s.authz) || (!all && len(granted) == 0) {
+		return all, granted, err
+	}
+
+	// Defense in depth: newDeletedReadScope always gets the reader. A scope without
+	// it must not answer a list that no limit was asked for.
+	if s.deleted == nil {
+		return false, nil, errNoDeletedReader
+	}
+
+	entries, err := s.deleted.ListDeletedUnits(ctx, ns)
+	if err != nil {
+		return false, nil, fmt.Errorf("the deleted units of the access limits: %w", err)
+	}
+
+	ids := make([]string, 0, len(entries))
+
+	for i := range entries {
+		if !all && !slices.Contains(granted, entries[i].UnitID) {
+			continue
+		}
+
+		free, err := s.unlimited(ctx, p, &entries[i])
+		if err != nil {
+			return false, nil, err
+		}
+
+		if free {
+			ids = append(ids, entries[i].UnitID)
+		}
+	}
+
+	return false, ids, nil
+}
+
+// errNoDeletedReader reports a read scope that cannot ask for the access limits.
+var errNoDeletedReader = errors.New("the read scope of the deleted units has no reader")
+
+// unlimited reports whether no access limit refuses p the read of the deleted unit e.
+func (s deletedReadScope) unlimited(
+	ctx context.Context, p identity.Principal, e *inventory.DeletedEntry,
+) (bool, error) {
+	obj, err := identity.UnitObject(e.Tool, e.Namespace, e.Name)
+	if err != nil {
+		return false, fmt.Errorf("the deleted unit %s: %w", e.UnitID, err)
+	}
+
+	err = gate.ProbeLimits(ctx, s.authz, p, identity.ActionUnitRead, obj.WithUnitID(e.UnitID))
+	// A unit that a purge removed after the read of the list is no deleted unit.
+	if errors.Is(err, identity.ErrDenied) || errors.Is(err, inventory.ErrNotFound) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("the access limits of the deleted unit %s: %w", e.UnitID, err)
+	}
+
+	return true, nil
+}
+
+// grantedUnits returns the deleted units of ns that the grants give. A grant of
 // unit:read on the installation or on ns covers every deleted unit of ns,
 // unless the scope leaves ns out. A
 // grant on a unit covers that unit while it exists, so it gives nothing on a
@@ -247,7 +317,7 @@ var _ inventoryapi.DeletedReadScope = deletedReadScope{authz: nil, units: nil}
 // collection it was: the membership of a deleted unit stays until the
 // collection is deleted. A grant on a collection of another namespace
 // covers nothing here.
-func (s deletedReadScope) ReadableUnits(
+func (s deletedReadScope) grantedUnits(
 	ctx context.Context, p identity.Principal, ns namespace.Name,
 ) (bool, []string, error) {
 	scope, err := s.authz.ListObjects(ctx, p, identity.ActionUnitRead)
@@ -339,10 +409,12 @@ func (s deletedReadScope) collectionUnits(
 // newDeletedReadScope returns the read scope of the deleted-units list. A nil
 // collection service gives a scope with no collection port, not an interface
 // that holds a nil pointer, so that a grant on a collection covers nothing.
-func newDeletedReadScope(authz identity.Authorizer, collections *collection.Service) deletedReadScope {
+func newDeletedReadScope(
+	authz identity.Authorizer, collections *collection.Service, deleted inventory.DeletedReader,
+) deletedReadScope {
 	if collections == nil {
-		return deletedReadScope{authz: authz, units: nil}
+		return deletedReadScope{authz: authz, units: nil, deleted: deleted}
 	}
 
-	return deletedReadScope{authz: authz, units: collections}
+	return deletedReadScope{authz: authz, units: collections, deleted: deleted}
 }

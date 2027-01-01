@@ -146,6 +146,8 @@ See [Database settings for a failover](several-instances.md#database-settings-fo
 The failover time of the database depends on your service and its settings.
 OpenDustpan makes no claim about it.
 
+With synchronous replication, each commit waits for the standby. When the standby does not answer, a write waits at its commit and keeps its namespace. The limit of 20 seconds for a write does not include this wait. Later writes of that namespace wait too, until the standby answers or you change `synchronous_standby_names`.
+
 ## When the object store does not answer
 
 A request that needs a blob fails while the store does not answer.

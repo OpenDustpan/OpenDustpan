@@ -448,14 +448,21 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   "gate_references",
-			OrderBy: []string{"ref_kind", "ref_id", portColNamespaceID, portColScopeKey, "owner_kind", portColOwnerID},
+			Table: "gate_references",
+			OrderBy: []string{
+				"ref_kind",
+				"ref_id",
+				portColNamespaceID,
+				portColScopeKey,
+				portColOwnerKind,
+				portColOwnerID,
+			},
 			Columns: []Column{
 				{Name: "ref_kind", Kind: KindText},
 				{Name: "ref_id", Kind: KindText},
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: portColScopeKey, Kind: KindText},
-				{Name: "owner_kind", Kind: KindText},
+				{Name: portColOwnerKind, Kind: KindText},
 				{Name: portColOwnerID, Kind: KindText},
 			},
 		},
@@ -482,7 +489,7 @@ func portableSpec() []PortableTable {
 				{Name: portColTool, Kind: KindText},
 				{Name: portColUnitID, Kind: KindText},
 				{Name: portColNamespaceID, Kind: KindText},
-				{Name: "purged_at_ms", Kind: KindTime},
+				{Name: portColPurgedAtMs, Kind: KindTime},
 			},
 		},
 		{
@@ -831,6 +838,8 @@ func portableSpec() []PortableTable {
 				{Name: "header_signer_arn", Kind: KindText},
 				{Name: "header_client_id", Kind: KindText},
 				{Name: "header_trusted_proxies", Kind: KindText},
+				{Name: "directory_url", Kind: KindText},
+				{Name: "directory_settings", Kind: KindText},
 			},
 		},
 		{
@@ -991,9 +1000,18 @@ func portableProxyRuleTables() []PortableTable {
 	}
 }
 
-// portableRedactionTables returns the tables of the redaction log: one row for
-// each redaction and one row for each shred target of it. A row of a target
-// that is not done keeps a zero done time.
+// The columns that the tables of the redactions and the tombstones share with
+// other tables.
+const (
+	portColOwnerKind  = "owner_kind"
+	portColPurgedAtMs = "purged_at_ms"
+	portColAttempts   = "attempts"
+	portColLastError  = "last_error"
+)
+
+// portableRedactionTables returns the tables of the redaction log and of the
+// tombstones: one row for each redaction or purge and one row for each shred
+// target of it.
 func portableRedactionTables() []PortableTable {
 	return []PortableTable{
 		{
@@ -1036,6 +1054,46 @@ func portableRedactionTables() []PortableTable {
 				{Name: "erased_count", Kind: KindInteger},
 				{Name: "try_id", Kind: KindText},
 			},
+		},
+		{
+			Table:   "tombstones",
+			OrderBy: []string{"id"},
+			Columns: []Column{
+				{Name: "id", Kind: KindText},
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: "namespace_name", Kind: KindText},
+				{Name: portColOwnerKind, Kind: KindText},
+				{Name: portColTool, Kind: KindText},
+				{Name: portColUnitID, Kind: KindText},
+				{Name: "actor_subject", Kind: KindText},
+				{Name: "actor_token_id", Kind: KindText},
+				{Name: "actor_job_id", Kind: KindText},
+				{Name: "audit_hash", Kind: KindText},
+				{Name: "item_key_ids", Kind: KindText},
+				{Name: "prefixes", Kind: KindText},
+				{Name: portColPurgedAtMs, Kind: KindTime},
+			},
+		},
+		portableTargetTable("tombstone_targets", "tombstone_id"),
+	}
+}
+
+// portableTargetTable returns the table of the shred targets of a record, which
+// the column parent names. A target that is not done keeps a zero done time.
+func portableTargetTable(table, parent string) PortableTable {
+	return PortableTable{
+		Table:   table,
+		OrderBy: []string{parent, portColOrdinal},
+		Columns: []Column{
+			{Name: parent, Kind: KindText},
+			{Name: portColOrdinal, Kind: KindInteger},
+			{Name: portColKind, Kind: KindText},
+			{Name: portColRef, Kind: KindText},
+			{Name: portColState, Kind: KindText},
+			{Name: "done_at_ms", Kind: KindTime},
+			{Name: portColAttempts, Kind: KindInteger},
+			{Name: "last_try_at_ms", Kind: KindTime},
+			{Name: portColLastError, Kind: KindText},
 		},
 	}
 }

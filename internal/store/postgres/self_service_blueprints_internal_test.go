@@ -21,8 +21,7 @@ func selfServiceTestBlueprint(name string) selfservice.Blueprint {
 	}
 
 	return selfservice.Blueprint{
-		CollectionID: "",
-		Program:      selfservice.Program{Module: &module, Component: nil},
+		Program: selfservice.Program{Module: &module, Component: nil},
 		Platform: selfservice.Platform{
 			Values: map[string]json.RawMessage{"backup_retention_days": json.RawMessage(`14`)}, Profile: "", Pool: "",
 		},
@@ -30,7 +29,7 @@ func selfServiceTestBlueprint(name string) selfservice.Blueprint {
 			Git: nil, Default: selfservice.HomeOpenDustpan, Homes: []selfservice.HomeKind{selfservice.HomeOpenDustpan},
 		},
 		Name: name, Title: "PostgreSQL", Description: "", Tool: "opentofu", ExprVersion: "v1.17.8",
-		UnitName: "'databases/' + request.name", SourcePrincipal: "",
+		UnitName: "'databases/' + request.name", SourcePrincipal: "", CollectionID: "col-databases",
 		Inputs: []selfservice.Input{{
 			Choice: nil, Name: "size", Title: "", Description: "", Type: selfservice.TypeString, Maps: "instance_size",
 			Default: json.RawMessage(`"small"`), Validate: nil, Required: false,

@@ -444,13 +444,13 @@ func newServiceBackedHandlerAt(
 					ClientID:    "",
 					Scopes:      nil,
 					AutoCreate:  true,
-					Stored:      false,
+					Stored:      nil,
 				},
 			},
 			DevCode:      devCode,
 			DevAdmin:     bootstrapAdmin,
 			SecondFactor: nil,
-			MFA:          nil,
+			MFA:          nil, Directories: nil, EnrollmentCodes: nil, TOTPEnrollment: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   fakeEpochs{},
 		DenialLimiter:      nil,
@@ -1960,9 +1960,8 @@ type stubBackupRegistry struct{}
 
 func (stubBackupRegistry) CreateBackup(_ context.Context, _ backup.Record) error { return nil }
 
-//nolint:revive // argument-limit: the stub has the signature of the port.
 func (stubBackupRegistry) FinishBackup(
-	_ context.Context, _ durable.StepFence, _ backup.ID, _ backup.State, _ string, _ time.Time, _ string,
+	_ context.Context, _ durable.StepFence, _ backup.ID, _ backup.End,
 ) (backup.Record, error) {
 	return backup.Record{
 		StartedAt: time.Time{},
@@ -2003,8 +2002,12 @@ func (stubBackupRegistry) StartBackupClaimed(
 	return none, nil
 }
 
-func (stubBackupRegistry) FailEndedBackups(_ context.Context, _ time.Time) (int, error) {
-	return 0, nil
+func (stubBackupRegistry) FailEndedBackups(_ context.Context, _ time.Time) ([]backup.ID, error) {
+	return nil, nil
+}
+
+func (stubBackupRegistry) LastGoodBackup(_ context.Context) (time.Time, error) {
+	return time.Time{}, nil
 }
 
 // TestNewHandlerKeepsBackupService proves the backup service passes through

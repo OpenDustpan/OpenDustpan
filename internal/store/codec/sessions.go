@@ -56,7 +56,10 @@ func ToSessionPolicyRow(p session.Policy) SessionPolicyRow {
 // Scopes and HeaderTrustedProxies are JSON lists. The CAS fields and the Header
 // fields are empty for a provider of another mode, and ClientSecret is empty,
 // never nil, for a provider with no client.
+// DirectorySettings holds the LDAP settings as JSON for a directory provider.
 type ProviderConfigRow struct {
+	DirectoryURL         string
+	DirectorySettings    string
 	ProviderID           string
 	Mode                 string
 	Issuer               string
@@ -110,7 +113,13 @@ func ToProviderConfigRow(p session.ProviderConfig) (ProviderConfigRow, error) {
 		clientSecret = []byte{}
 	}
 
+	directory, err := toDirectoryColumns(p.Directory)
+	if err != nil {
+		return ProviderConfigRow{}, fmt.Errorf("encode the directory of sign-in provider %s: %w", p.ID, err)
+	}
+
 	return ProviderConfigRow{
+		DirectoryURL: directory.url, DirectorySettings: directory.settings,
 		ProviderID: p.ID, Mode: string(p.Mode), Issuer: p.Issuer, DisplayName: p.DisplayName, ClientID: p.ClientID,
 		Scopes: string(data), ClientSecret: clientSecret, OAuth: p.OAuth, CASServerURL: p.CASServerURL,
 		CASSubjectAttribute: p.CASSubjectAttribute,
@@ -138,9 +147,18 @@ func FromProviderConfigRow(row ProviderConfigRow) session.ProviderConfig {
 		proxies, unreadable = nil, append(unreadable, session.SettingTrustedProxies)
 	}
 
+	// One LDAP provider whose settings this version cannot read must not stop the
+	// read of the others, or its own disable. It has no settings then, and
+	// session.ProviderConfig.SettingsRefused reports it.
+	directory, err := fromDirectoryColumns(row.DirectoryURL, row.DirectorySettings)
+	if err != nil {
+		unreadable = append(unreadable, session.SettingDirectory)
+	}
+
 	return session.ProviderConfig{
 		CreatedAt: FromMillis(row.CreatedAtMs), UpdatedAt: FromMillis(row.UpdatedAtMs), ID: row.ProviderID,
 		Mode: session.ProviderMode(row.Mode), Issuer: row.Issuer, DisplayName: row.DisplayName, ClientID: row.ClientID,
+		Directory:    directory,
 		SealedSecret: bytes.Clone(row.ClientSecret), Scopes: scopes, OAuth: row.OAuth, CASServerURL: row.CASServerURL,
 		CASSubjectAttribute: row.CASSubjectAttribute,
 		HeaderPreset:        row.HeaderPreset, HeaderName: row.HeaderName, HeaderIssuer: row.HeaderIssuer,

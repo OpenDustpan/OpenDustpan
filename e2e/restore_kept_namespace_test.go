@@ -26,6 +26,7 @@ type keptRestoreDoc struct {
 	State       string `json:"state"`
 	Error       string `json:"error"`
 	PreBackupID string `json:"preBackupID"`
+	ErrorCode   string `json:"errorCode"`
 }
 
 // TestRestoreKeptNamespaceID proves that a restore that keeps the access

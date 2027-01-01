@@ -187,6 +187,7 @@ func guardedFixture(t *testing.T, guard stategate.Guard) updateFixture {
 	t.Helper()
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), tokenAuthenticator{}, fixtureOptions{
+		gate:      nil,
 		manual:    nil,
 		jobs:      nil,
 		checker:   nil,
@@ -332,8 +333,8 @@ type pulumiError struct {
 }
 
 // TestStateWriteGuardAllows proves that each guarded route asks the guard once,
-// with the operation kind, the action, the unit and the source of the route
-// and with no state change, and that the write goes on when the guard allows
+// with the operation kind, the action, the unit and the source of the route,
+// and with a state change only for a route that holds a new state, and that the write goes on when the guard allows
 // it.
 func TestStateWriteGuardAllows(t *testing.T) {
 	t.Parallel()
@@ -355,7 +356,8 @@ func TestStateWriteGuardAllows(t *testing.T) {
 }
 
 // checkGuardSaw checks that the guard saw one check, with the operation kind,
-// the action, the unit and the source of rt, and with no state change.
+// the action, the unit and the source of rt, and a state change only for an
+// import and a restore.
 func checkGuardSaw(t *testing.T, rt guardedRoute, seen []gate.StateWrite) {
 	t.Helper()
 
@@ -374,10 +376,16 @@ func checkGuardSaw(t *testing.T, rt guardedRoute, seen []gate.StateWrite) {
 		t.Errorf("check pass = %q, want the pass of the header", c.BreakGlass)
 	}
 
-	// The server does not read a Pulumi state for the gates: the state facts
-	// stay not available, and no fact is invented.
-	if c.State != nil || c.PlanLock {
-		t.Errorf("check state = %+v, plan lock %v, want no state change and no plan lock", c.State, c.PlanLock)
+	// Only an import and a restore hold a new state. For each other write the
+	// state facts stay not available, and no fact is invented.
+	holdsState := rt.op == gate.OperationStateImport || rt.op == gate.OperationRollback
+	if (c.State != nil) != holdsState || c.PlanLock {
+		t.Errorf(
+			"check state = %+v, plan lock %v, want a state change %v and no plan lock",
+			c.State,
+			c.PlanLock,
+			holdsState,
+		)
 	}
 }
 
@@ -692,6 +700,7 @@ func claimFixture(t *testing.T, guard stategate.Guard, credential identity.Crede
 	auth := jobAuthenticator{tokenAuthenticator: tokenAuthenticator{}, credential: credential, job: job}
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), auth, fixtureOptions{
+		gate:      nil,
 		manual:    nil,
 		jobs:      anyJob{},
 		checker:   nil,

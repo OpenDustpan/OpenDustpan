@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -107,7 +108,7 @@ func TestFiftyFirstSessionRequestGets429(t *testing.T) {
 			requireRateAudit(t, log, sessionRefusedAction, s.runner.id)
 			status, body = l.do(l.upload(logPath(0), []byte("chunk")))
 			requireLimited(t, s.env, status, body)
-			s.startOperationAt(s.pool, "another/0", 0)
+			s.startOperationAt(s.pool, "another/0", job.PhaseVersion)
 			s.work = s.runner.poll(time.Second)
 			if s.work == nil {
 				t.Fatal("no second claim")

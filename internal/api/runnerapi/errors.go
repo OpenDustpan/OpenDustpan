@@ -235,18 +235,8 @@ func classifyProtocol(err error) (int, protocol.Error) {
 		return mk(http.StatusServiceUnavailable, protocol.ErrorUnavailable, namespace.ErrUnavailable)
 	}
 
-	// A plan that read an old state version failed its phase. The runner does
-	// not try the plan again.
-	if errors.Is(err, job.ErrPlanStale) {
-		return mk(http.StatusConflict, protocol.ErrorPlanStale, job.ErrPlanStale)
-	}
-
-	// The starter of the job lost its grant or is disabled: the fixed text
-	// only, so the answer names no principal and no grant.
-	if errors.Is(err, errGrantLost) {
-		return http.StatusForbidden, protocol.Error{
-			Code: protocol.ErrorGrantLost, Message: grantLostMessage, Supported: "",
-		}
+	if status, body, refused := classifyJob(err, mk); refused {
+		return status, body
 	}
 
 	switch {
@@ -282,6 +272,30 @@ func versionUnsupported(
 	}
 
 	return status, body
+}
+
+// classifyJob maps the errors of the job itself, and not of its runner. The bool
+// is false for any other error.
+func classifyJob(
+	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
+) (int, protocol.Error, bool) {
+	// A plan that read an old state version failed its phase. The runner does
+	// not try the plan again.
+	if errors.Is(err, job.ErrPlanStale) {
+		status, body := mk(http.StatusConflict, protocol.ErrorPlanStale, job.ErrPlanStale)
+
+		return status, body, true
+	}
+
+	// The starter of the job lost its grant or is disabled: the fixed text
+	// only, so the answer names no principal and no grant.
+	if errors.Is(err, errGrantLost) {
+		return http.StatusForbidden, protocol.Error{
+			Code: protocol.ErrorGrantLost, Message: grantLostMessage, Supported: "",
+		}, true
+	}
+
+	return classifyProfile(err)
 }
 
 // classifyProxy maps the errors of the paths of the job proxy, and passes any

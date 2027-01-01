@@ -96,7 +96,7 @@ func (s *Updates) stageHeldJournal(
 	}
 	return s.stageBuiltCheckpoint(
 		ctx,
-		builtSave{ref: ref, id: u.ID, stackID: id, fence: fence, built: built, origin: u.Origin(), blobs: bl},
+		&builtSave{ref: ref, id: u.ID, stackID: id, fence: fence, built: built, origin: u.Origin(), blobs: bl},
 		publish,
 	)
 }

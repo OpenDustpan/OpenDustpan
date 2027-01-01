@@ -22,7 +22,7 @@ Errors the person may hit:
 ## What changes
 
 - The start seals the request with `session.StateSealer`, and the callback opens it. `SignIn` gets the required field `StateSealer`.
-- The table `sign_in_requests`, its three store methods, its backup and dev-data code and the schedule `signin-prune` go away.
+- The table `sign_in_requests`, its three store methods, and its backup and dev-data code go away. The schedule `signin-prune` stays. It now deletes the ended records of used sign-in responses (`used_tickets`), which had no prune.
 - A return path has at most 1024 bytes. The limit was 2048, and a sealed value that long does not fit in a cookie.
 
 Out of scope: the refresh key of ADR 297 decision 3. The field `RefreshKey` of the cookie stays empty until the refresh route exists.
@@ -47,4 +47,4 @@ Considered and answered:
 
 - Is a copy of the cookie and of the callback URL a way in? No. The same server refuses the state, and the provider accepts a code once. CAS records each used ticket, and SAML gets a record of used assertions.
 - Does a row of the old table need a conversion? No. No tag shipped the table.
-- What replaces the prune? Nothing, because nothing is stored.
+- What replaces the prune of the requests? Nothing, because no request is stored. The schedule keeps its name and prunes the used sign-in responses.

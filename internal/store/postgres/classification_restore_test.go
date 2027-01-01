@@ -86,7 +86,7 @@ func TestRestoreRefusesClassifiedPerson(t *testing.T) {
 		t.Fatalf("export: %v", err)
 	}
 
-	_, err = s.StagePortable(t.Context(), sink.read, sum, files, storetest.StageAs(t, s))
+	_, err = s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s))
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Errorf("stage = %v, want backup.ErrCorrupt", err)
 	}

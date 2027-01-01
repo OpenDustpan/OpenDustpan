@@ -252,8 +252,8 @@ func AddPasskey(ctx context.Context, tx Tx, p mfa.Passkey) error {
 		return err
 	}
 
-	// Defense in depth: the service refuses a passkey of the demo person
-	// too. This check stays so that a new caller cannot add one.
+	// Defense in depth: the service refuses a passkey of the demo person too.
+	// This check does not rely on it.
 	if found && u.Demo {
 		return localuser.ErrDemoFixed
 	}

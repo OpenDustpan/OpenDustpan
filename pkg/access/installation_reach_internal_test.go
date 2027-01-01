@@ -108,7 +108,7 @@ func TestInstallationReachActionScopes(t *testing.T) {
 		identity.ActionServerCreateNamespace, identity.ActionServerDisableAuditChain,
 		identity.ActionServerReadTokens, identity.ActionServerManageTokens,
 		identity.Action("server:manage-service-tokens"),
-		identity.ActionServerRestoreAccess,
+		identity.ActionServerRestoreAccess, identity.ActionInstallationGrantGateBreaker,
 	}
 
 	families := []Family{FamilyOperator, FamilyAdministration, FamilyData, FamilyDelegation}

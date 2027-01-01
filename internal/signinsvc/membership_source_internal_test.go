@@ -82,8 +82,13 @@ func TestApplyGroupsRefusesAKindWithNoSource(t *testing.T) {
 
 		var e audit.Entry
 
-		_, err := s.applyGroups(t.Context(), e, &Provider{ID: "corp", Kind: kind, AutoCreate: false, Stored: false}, &a,
-			"prn-1")
+		_, err := s.applyGroups(
+			t.Context(),
+			e,
+			&Provider{AddressSetting: "", ID: "corp", Kind: kind, AutoCreate: false, Stored: nil},
+			&a,
+			"prn-1",
+		)
 		if !errors.Is(err, ErrNoMembershipSource) || applier.calls != 0 {
 			t.Errorf("applyGroups with kind %q = %v and %d calls, want ErrNoMembershipSource and no call",
 				kind, err, applier.calls)
@@ -138,7 +143,7 @@ func TestGroupsFailedAuditsANoSourceRefusal(t *testing.T) {
 	s := &Service{cfg: cfg}
 
 	var req Request
-	req.Provider = Provider{ID: "corp", Kind: "", AutoCreate: false, Stored: false}
+	req.Provider = Provider{AddressSetting: "", ID: "corp", Kind: "", AutoCreate: false, Stored: nil}
 
 	err := s.groupsFailed(t.Context(), &req, "alice", errNoSourceCase)
 
@@ -187,7 +192,7 @@ func TestRefusalNamesNoReservedSubject(t *testing.T) {
 		s := &Service{cfg: cfg}
 
 		var req Request
-		req.Provider = Provider{ID: tc.id, Kind: session.MethodOIDC, AutoCreate: false, Stored: false}
+		req.Provider = Provider{AddressSetting: "", ID: tc.id, Kind: session.MethodOIDC, AutoCreate: false, Stored: nil}
 
 		s.record(t.Context(), &req, &refusal{
 			cause: tc.cause, reason: ReasonSubject, idpSubject: "token-sweep", answer: AnswerRefused,

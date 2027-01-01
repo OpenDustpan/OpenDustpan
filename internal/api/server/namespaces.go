@@ -33,6 +33,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
@@ -264,11 +265,12 @@ var errNamespaceCursor = errors.New("invalid cursor: provide the nextCursor of t
 // closed with this error, so it never answers an unsealed cursor.
 var errNoCursorSealer = errors.New("namespace cursor sealer is not configured")
 
-// namespaceCursorWire is the opaque cursor of the namespace list: the name of
-// the last namespace of the page before, and a fingerprint of the filter.
+// namespaceCursorWire is the opaque cursor of the namespace list: the sealed
+// fingerprint of the filter and name of the last namespace of the page before. The
+// fingerprint must stay in the seal: it is a digest with no key over the left-out
+// names, so a caller who reads it can test a guess of a hidden name.
 type namespaceCursorWire struct {
-	After       string `json:"a"`
-	Fingerprint string `json:"f"`
+	After string `json:"a"`
 }
 
 // listNamespacesResponse is one page of GET /api/server/namespaces.
@@ -311,7 +313,7 @@ func (h *Handler) listNamespaces(w http.ResponseWriter, r *http.Request, p ident
 
 	fingerprint := namespaceListFingerprint(filter)
 
-	query, err := parseNamespaceList(r, fingerprint)
+	query, err := parseNamespaceList(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -363,7 +365,7 @@ func namespaceListFingerprint(filter namespace.Filter) string {
 
 // parseNamespaceList reads the limit and the cursor of a list request: the
 // page size and the sealed cursor of the page before.
-func parseNamespaceList(r *http.Request, fingerprint string) (namespaceListQuery, error) {
+func parseNamespaceList(r *http.Request) (namespaceListQuery, error) {
 	var none namespaceListQuery
 
 	req, err := pageRequest(r)
@@ -380,7 +382,7 @@ func parseNamespaceList(r *http.Request, fingerprint string) (namespaceListQuery
 		return none, errPageQuery
 	}
 
-	cursor, first, err := parseNamespaceCursor(req.Cursor, fingerprint)
+	cursor, first, err := parseNamespaceCursor(req.Cursor)
 	if err != nil {
 		return none, err
 	}
@@ -391,19 +393,13 @@ func parseNamespaceList(r *http.Request, fingerprint string) (namespaceListQuery
 // parseNamespaceCursor reads a cursor of listNamespaces: empty means the
 // first page, otherwise the sealed cursor of the last namespace of the page
 // before. It answers whether the request asks for the first page.
-func parseNamespaceCursor(raw, fingerprint string) (string, bool, error) {
+func parseNamespaceCursor(raw string) (string, bool, error) {
 	if raw == "" {
 		return "", true, nil
 	}
 
 	var wire namespaceCursorWire
 	if err := pagetoken.Decode(raw, &wire); err != nil || wire.After == "" {
-		return "", false, errNamespaceCursor
-	}
-
-	// Defense in depth: the AAD of the seal refuses a cursor of another query
-	// too, and this check stays so that a change to the seal cannot skip it.
-	if !pagetoken.SameFingerprint(wire.Fingerprint, fingerprint) {
 		return "", false, errNamespaceCursor
 	}
 
@@ -432,7 +428,7 @@ func (h *Handler) readNamespacePage(
 			return listNamespacesResponse{}, err
 		}
 
-		token, err := pagetoken.Encode(namespaceCursorWire{After: cursor, Fingerprint: fingerprint})
+		token, err := pagetoken.Encode(namespaceCursorWire{After: cursor})
 		if err != nil {
 			return listNamespacesResponse{}, fmt.Errorf("encode namespace cursor: %w", err)
 		}
@@ -483,7 +479,7 @@ func (h *Handler) sealNamespaceCursor(
 		return "", errNoCursorSealer
 	}
 
-	sealed, err := h.cursors.Wrap(ctx, []byte(after), namespaceCursorAAD(fingerprint))
+	sealed, err := h.cursors.Wrap(ctx, []byte(fingerprint+"\n"+after.String()), namespaceCursorAAD(fingerprint))
 	if err != nil {
 		return "", fmt.Errorf("seal namespace cursor: %w", err)
 	}
@@ -513,7 +509,14 @@ func (h *Handler) openNamespaceCursor(
 		return "", errNamespaceCursor
 	}
 
-	name, err := namespace.ParseName(string(plain))
+	// Defense in depth: the AAD of the seal refuses a cursor of another query
+	// too, and this check stays so that a change to the seal cannot skip it.
+	sealedFor, after, found := strings.Cut(string(plain), "\n")
+	if !found || !pagetoken.SameFingerprint(sealedFor, fingerprint) {
+		return "", errNamespaceCursor
+	}
+
+	name, err := namespace.ParseName(after)
 	if err != nil {
 		return "", errNamespaceCursor
 	}

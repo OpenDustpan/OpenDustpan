@@ -109,7 +109,44 @@ func (s *Store) SetStateIf(ctx context.Context, expected, next maintenance.State
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.setStateIfWithin(ctx, expected, next, nil)
+	_, err := s.setStateIfWithin(ctx, expected, next, nil)
+
+	return err
+}
+
+// EnterMaintenance implements maintenance.Store.
+func (s *Store) EnterMaintenance(ctx context.Context) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.setStateIfWithin(ctx, maintenance.StateNormal, maintenance.StateMaintenance, nil)
+}
+
+// MoveBack implements maintenance.Store. It compares the count of the entries
+// in the transaction of the write, so an entry that comes at the same time
+// either commits first and stops this move back, or finds normal.
+func (s *Store) MoveBack(ctx context.Context, entry int64) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	_, err := s.setStateIfWithin(
+		ctx, maintenance.StateMaintenance, maintenance.StateNormal, func(q *db.Queries) error {
+			last, err := q.GetMaintenanceEntries(ctx)
+			if err != nil {
+				return fmt.Errorf("read the entries of maintenance mode sqlite database: %w",
+					storeerr.Sentinel(maintenance.ErrUnavailable, err))
+			}
+
+			if last != entry {
+				return fmt.Errorf("entry %d of maintenance mode is not the last one, %d: %w", entry, last,
+					maintenance.ErrStateChanged)
+			}
+
+			return nil
+		},
+	)
+
+	return err
 }
 
 // LeaveMaintenance implements maintenance.Store.
@@ -123,7 +160,7 @@ func (s *Store) LeaveMaintenance(ctx context.Context) error {
 // leaveWithin runs LeaveMaintenance, and runs within in its transaction as
 // setStateIfWithin does. The caller holds the read lock of the store.
 func (s *Store) leaveWithin(ctx context.Context, within func(q *db.Queries) error) error {
-	return s.setStateIfWithin(
+	_, err := s.setStateIfWithin(
 		ctx, maintenance.StateMaintenance, maintenance.StateNormal, func(q *db.Queries) error {
 			if within != nil {
 				if err := within(q); err != nil {
@@ -134,6 +171,8 @@ func (s *Store) leaveWithin(ctx context.Context, within func(q *db.Queries) erro
 			return checkNoChainWait(ctx, q)
 		},
 	)
+
+	return err
 }
 
 // checkNoChainWait returns maintenance.ErrHeld while a change of the audit
@@ -188,57 +227,48 @@ func checkStatePair(expected, next maintenance.State) error {
 // lock of the store.
 func (s *Store) setStateIfWithin(
 	ctx context.Context, expected, next maintenance.State, within func(q *db.Queries) error,
-) error {
+) (int64, error) {
 	if err := checkStatePair(expected, next); err != nil {
-		return err
+		return 0, err
 	}
 
-	var changed int64
+	var entry int64
 
 	errChanged := fmt.Errorf("installation state is not %q: %w", expected, maintenance.ErrStateChanged)
 
 	unlock, lockErr := s.lockEnter(ctx, next)
 	if lockErr != nil {
-		return lockErr
+		return 0, lockErr
 	}
 	defer unlock()
 
 	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
-		n, txErr := setStateIn(ctx, q, expected, next, within)
-		if txErr != nil {
-			return txErr
-		}
+		var txErr error
 
-		if n == 0 && within != nil {
-			return errChanged
-		}
+		entry, txErr = setStateIn(ctx, q, expected, next, within)
 
-		changed = n
-
-		return nil
+		return txErr
 	})
 
 	switch inner, ok := errors.AsType[withinError](err); {
 	case ok:
-		return inner.err
+		return 0, inner.err
 	case errors.Is(err, maintenance.ErrStateChanged):
-		return errChanged
+		return 0, errChanged
 	case errors.Is(err, maintenance.ErrUnavailable), errors.Is(err, schema.ErrBinaryBelowMinimum):
-		return err
+		return 0, err
 	case err != nil:
-		return fmt.Errorf(
+		return 0, fmt.Errorf(
 			"store installation state sqlite database: %w",
 			storeerr.Sentinel(maintenance.ErrUnavailable, err),
 		)
-	case changed == 0:
-		return errChanged
 	default:
-		return nil
+		return entry, nil
 	}
 }
 
 // setStateIn is the transaction of setStateIfWithin on q. It returns the
-// count of changed rows.
+// number of the last entry, or ErrStateChanged when the state differs.
 func setStateIn(
 	ctx context.Context, q *db.Queries, expected, next maintenance.State, within func(q *db.Queries) error,
 ) (int64, error) {
@@ -252,10 +282,13 @@ func setStateIn(
 		return 0, err
 	}
 
-	n, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
-		State:   string(next),
-		State_2: string(expected),
+	entry, err := q.SetInstallationStateIf(ctx, db.SetInstallationStateIfParams{
+		Next: string(next), Expected: string(expected),
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, maintenance.ErrStateChanged
+	}
+
 	if err != nil {
 		return 0, fmt.Errorf(
 			"store installation state sqlite database: %w",
@@ -263,8 +296,8 @@ func setStateIn(
 		)
 	}
 
-	if n == 0 || expected == next {
-		return n, nil
+	if expected == next {
+		return entry, nil
 	}
 
 	// The note is about one stay in maintenance mode, and this write starts or
@@ -282,7 +315,7 @@ func setStateIn(
 		}
 	}
 
-	return n, nil
+	return entry, nil
 }
 
 // maxEnterWait bounds the wait of an enter of maintenance mode for the

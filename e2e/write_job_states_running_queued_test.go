@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,7 +86,8 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 	}
 
 	run := launched{env: env, job: id, handoff: handoff, launcher: launcher}
-	for _, step := range launcher.Assignment.Steps {
+	for i := range launcher.Assignment.Steps {
+		step := &launcher.Assignment.Steps[i]
 		run.writesTheStep(ctx, t, step.Name, []byte("plan\n"))
 	}
 	run.storesThePlan(ctx, t)
@@ -103,13 +105,20 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 func jobWorkspace(t *testing.T, name string, units []inventoryUnitDoc) inventoryUnitDoc {
 	t.Helper()
 
+	return jobWorkspaceOf(t, "OpenTofu", name, units)
+}
+
+// jobWorkspaceOf returns the only inventory unit of tool with name.
+func jobWorkspaceOf(t *testing.T, tool, name string, units []inventoryUnitDoc) inventoryUnitDoc {
+	t.Helper()
+
 	if len(units) != 1 {
-		t.Fatalf("inventory has %d units, want one workspace", len(units))
+		t.Fatalf("inventory has %d units, want one unit", len(units))
 	}
 	unit := units[0]
-	if unit.Tool != "OpenTofu" || unit.Namespace != e2e.Namespace || unit.Name != name ||
-		unit.Reference != "opentofu:"+e2e.Namespace+"/"+name || unit.UnitID == "" {
-		t.Fatalf("want workspace %s with its stable ID", name)
+	if unit.Tool != tool || unit.Namespace != e2e.Namespace || unit.Name != name ||
+		unit.Reference != strings.ToLower(tool)+":"+e2e.Namespace+"/"+name || unit.UnitID == "" {
+		t.Fatalf("want %s unit %s with its stable ID", tool, name)
 	}
 
 	return unit
@@ -124,7 +133,7 @@ func checkJobInventory(
 ) string {
 	t.Helper()
 
-	unit := jobWorkspace(t, workspace.Name, readInventoryUnits(ctx, t, env, e2e.Namespace))
+	unit := jobWorkspaceOf(t, workspace.Tool, workspace.Name, readInventoryUnits(ctx, t, env, e2e.Namespace))
 	if unit.UnitID != workspace.UnitID {
 		t.Fatal("workspace ID changed during the job")
 	}
@@ -139,7 +148,7 @@ func checkJobInventory(
 			continue
 		}
 
-		match := jobWorkspace(t, workspace.Name, units)
+		match := jobWorkspaceOf(t, workspace.Tool, workspace.Name, units)
 		if match.UnitID != workspace.UnitID {
 			t.Fatalf("state=%s returned a different workspace", filter)
 		}

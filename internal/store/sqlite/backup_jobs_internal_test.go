@@ -71,7 +71,7 @@ func seedJobRow(t *testing.T, s *Store) job.ID {
 	}
 
 	j := job.Job{
-		Intent: nil, Cleanup: nil, VerificationNote: nil,
+		Intent: nil, NoPush: nil, Cleanup: nil, VerificationNote: nil,
 		ID: stagedJobID, State: job.StateQueued, Wait: job.WaitNone, WaitsFor: "", Reason: "", Current: 0,
 		StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
 		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
@@ -84,7 +84,7 @@ func seedJobRow(t *testing.T, s *Store) job.ID {
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
-			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			Pool: "rpl-default", Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),

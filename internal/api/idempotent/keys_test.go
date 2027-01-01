@@ -271,9 +271,10 @@ func TestIfMatchIsPartOfTheRequest(t *testing.T) {
 	}
 }
 
-// TestTheObjectIsPartOfTheRequest proves that a key that a request on one object used
-// never answers for another object behind the same path.
-func TestTheObjectIsPartOfTheRequest(t *testing.T) {
+// TestAKeyAnswersForItsObjectOnly proves that a key that a request on one object used
+// never answers for another object behind the same path, that the key still answers when
+// no object has the name, and that no answer sends the ID of the object.
+func TestAKeyAnswersForItsObjectOnly(t *testing.T) {
 	t.Parallel()
 
 	store := idempotencytest.NewMemory()
@@ -304,11 +305,60 @@ func TestTheObjectIsPartOfTheRequest(t *testing.T) {
 		t.Errorf("same object: %v %v, want a replay", err, again.Header())
 	}
 
-	for _, id := range []string{"col-2", ""} {
-		_, err = send(id)
-		if refusal, ok := errors.AsType[*idempotent.Error](err); !ok || refusal.Answer.Code() != idempotent.CodeReused {
-			t.Errorf("object %q: err = %v, want %s", id, err, idempotent.CodeReused)
+	gone, err := send("")
+	if err != nil || gone.Header().Get(idempotent.ReplayedHeader) != "true" {
+		t.Errorf("no object: %v %v, want a replay", err, gone.Header())
+	}
+
+	for name := range gone.Header() {
+		if strings.Contains(strings.ToLower(name), "target") {
+			t.Errorf("the replay sends the reserved header %s", name)
 		}
+	}
+
+	_, err = send("col-2")
+	wantReused(t, err)
+}
+
+// TestARecordWithNoObjectNeverAnswersForOne proves that a record that names no object
+// does not replay for a request on an object.
+func TestARecordWithNoObjectNeverAnswersForOne(t *testing.T) {
+	t.Parallel()
+
+	store := idempotencytest.NewMemory()
+	mw := newMiddleware(t, store, 1<<20)
+	refusal := idempotency.Answer{Status: http.StatusGone, Headers: nil, Body: nil}
+	c := idempotent.Call{
+		Principal: caller, Build: builds(refusal), SecretAnswer: nil, Required: false,
+		// The request writes nothing, so the middleware stores the answer itself.
+		Serve: func(w http.ResponseWriter, _ *http.Request) { idempotent.Write(w, refusal) },
+	}
+	send := func(key, objectID string) error {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/collections/payments", nil)
+		r.Header.Set(idempotent.Header, key)
+
+		return mw.HandleObject(httptest.NewRecorder(), r, objectID, c)
+	}
+
+	for key, ids := range map[string][2]string{"none": {"", "col-1"}, "other": {"col-1", "col-2"}} {
+		if err := send(key, ids[0]); err != nil {
+			t.Fatalf("first: %v", err)
+		}
+
+		if err := send(key, ids[0]); err != nil {
+			t.Errorf("%s: same object = %v, want a replay", key, err)
+		}
+
+		wantReused(t, send(key, ids[1]))
+	}
+}
+
+// wantReused fails the test when err is not the refusal of a used key.
+func wantReused(t *testing.T, err error) {
+	t.Helper()
+
+	if refusal, ok := errors.AsType[*idempotent.Error](err); !ok || refusal.Answer.Code() != idempotent.CodeReused {
+		t.Errorf("err = %v, want %s", err, idempotent.CodeReused)
 	}
 }
 

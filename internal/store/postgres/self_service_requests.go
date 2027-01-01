@@ -95,7 +95,7 @@ func (r selfServiceRunner) run(
 			}
 		}
 
-		locked, err := auditlock.Fence(ctx, q, fence)
+		locked, err := auditlock.Fence(ctx, auditlock.NewOpen(q), fence)
 		if err != nil {
 			return err
 		}
@@ -107,6 +107,8 @@ func (r selfServiceRunner) run(
 		return fn(&write)
 	})
 	if err != nil {
+		r.s.logHoldLimit(ctx, err)
+
 		return fmt.Errorf("transaction: %w", err)
 	}
 
@@ -555,12 +557,12 @@ func (t restoredSelfServiceTx) Append(ctx context.Context, e []audit.Entry) erro
 // their namespaces only with this function, and hold no namespace row before the call,
 // cannot deadlock on these rows.
 func lockNamespacesInOrder(
-	ctx context.Context, q *db.Queries, names []namespace.Name,
+	ctx context.Context, open auditlock.Open, names []namespace.Name,
 ) (map[namespace.Name]auditlock.Tx, error) {
 	locks := make(map[namespace.Name]auditlock.Tx, len(names))
 
 	for _, ns := range slices.Compact(slices.Sorted(slices.Values(names))) {
-		locked, err := auditlock.Existing(ctx, q, ns)
+		locked, err := auditlock.Restored(ctx, open, ns)
 		if err != nil {
 			return nil, fmt.Errorf("lock the namespace of an audit entry: %w", err)
 		}
@@ -597,9 +599,11 @@ func restoredInFlight(ctx context.Context, q *db.Queries) ([]selfservicestore.In
 }
 
 // endRestoredSelfService ends the self-service revisions in flight of the
-// restored data, in the transaction of the swap. q reads and writes the
+// restored data, in the transaction of the swap. open reads and writes the
 // restored tables. The workers find the started operations with their poll.
-func endRestoredSelfService(ctx context.Context, q *db.Queries, restore backup.RestoreID) error {
+func endRestoredSelfService(ctx context.Context, open auditlock.Open, restore backup.RestoreID) error {
+	q := open.Queries()
+
 	// The rows are read one time, before the locks, because no other transaction can
 	// change them here.
 	rows, err := restoredInFlight(ctx, q)
@@ -615,7 +619,7 @@ func endRestoredSelfService(ctx context.Context, q *db.Queries, restore backup.R
 	// All locks come before the first append. The swap changed each of these rows before,
 	// in this transaction, and no other transaction sees the restored schema yet. So the
 	// locks wait for nothing here. The fixed order does not rely on that.
-	locks, err := lockNamespacesInOrder(ctx, q, names)
+	locks, err := lockNamespacesInOrder(ctx, open, names)
 	if err != nil {
 		return err
 	}

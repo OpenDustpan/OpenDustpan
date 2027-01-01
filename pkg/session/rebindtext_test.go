@@ -14,7 +14,7 @@ import (
 func TestCheckFirstBinding(t *testing.T) {
 	t.Parallel()
 
-	const directory, issuer, oauth = "ldap:ldaps://h", "https://idp.example", "oauth:https://idp.example/user"
+	const directory, issuer, oauth = "ldap:ldaps://h#entryUUID", "https://idp.example", "oauth:https://idp.example/user"
 
 	for _, tc := range []struct {
 		want          error
@@ -45,13 +45,13 @@ func TestBindProvidersNamesABackup(t *testing.T) {
 	next := []session.Provider{{
 		ID: "corp", Issuer: "", UserinfoURL: "",
 		CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
-		DirectoryURL: "ldaps://ldap.example.org",
+		DirectoryURL: "ldaps://ldap.example.org", DirectorySubject: "entryUUID",
 	}}
 
 	for _, people := range [][3]int64{{1, 0, 0}, {2, 1, 1}} {
 		store := &memoryProviders{
 			err: session.CheckFirstBinding(
-				"ldap:ldaps://ldap.example.org",
+				"ldap:ldaps://ldap.example.org#entryUUID",
 				people[0],
 				people[1],
 				people[2],
@@ -78,7 +78,7 @@ func TestBindProvidersNamesTheRebindProcedure(t *testing.T) {
 	next := []session.Provider{{
 		ID: "corp", Issuer: "", UserinfoURL: "",
 		CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
-		DirectoryURL: "ldaps://new.example.org",
+		DirectoryURL: "ldaps://new.example.org", DirectorySubject: "entryUUID",
 	}}
 
 	for name, tc := range map[string]struct {
@@ -89,7 +89,7 @@ func TestBindProvidersNamesTheRebindProcedure(t *testing.T) {
 			&memoryProviders{err: session.ErrBindingLost, issuers: nil}, session.ErrBindingLost,
 		},
 		"another URL": {
-			&memoryProviders{err: nil, issuers: map[string]string{"corp": "ldap:ldaps://ldap.example.org"}},
+			&memoryProviders{err: nil, issuers: map[string]string{"corp": "ldap:ldaps://ldap.example.org#entryUUID"}},
 			session.ErrIssuerChanged,
 		},
 	} {
@@ -109,5 +109,150 @@ func TestBindProvidersNamesTheRebindProcedure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestBindProvidersRefusesAnotherSubject proves that a start with another
+// subject attribute stops with both values, and that an attribute that can
+// change never gets into the record.
+func TestBindProvidersRefusesAnotherSubject(t *testing.T) {
+	t.Parallel()
+
+	provider := func(subject string) []session.Provider {
+		return []session.Provider{
+			{
+				ID:                  "corp",
+				Issuer:              "",
+				UserinfoURL:         "",
+				CASServerURL:        "",
+				CASSubjectAttribute: "",
+				HeaderIssuer:        "",
+				HeaderKeySource:     "",
+				DirectoryURL:        "ldaps://ldap.example.org",
+				DirectorySubject:    subject,
+			},
+		}
+	}
+
+	for _, subject := range []string{"", "mail", "entryuuid", "entryUUID ", "entryUUID#objectGUID"} {
+		store := &memoryProviders{err: nil, issuers: map[string]string{}}
+
+		err := session.BindProviders(t.Context(), store, provider(subject), time.Unix(1, 0))
+		if !errors.Is(err, session.ErrDirectorySubject) || len(store.issuers) != 0 {
+			t.Errorf(
+				"attribute %q = %v with %d records, want ErrDirectorySubject and none",
+				subject,
+				err,
+				len(store.issuers),
+			)
+		}
+	}
+
+	store := &memoryProviders{err: nil, issuers: map[string]string{}}
+	if err := session.BindProviders(t.Context(), store, provider("entryUUID"), time.Unix(1, 0)); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+
+	err := session.BindProviders(t.Context(), store, provider("objectGUID"), time.Unix(2, 0))
+	if err == nil || !errors.Is(err, session.ErrIssuerChanged) ||
+		!strings.Contains(err.Error(), `"entryUUID" in the database`) ||
+		!strings.Contains(err.Error(), `"objectGUID" in the configuration`) {
+		t.Fatalf("start with another attribute = %v, want ErrIssuerChanged with both values", err)
+	}
+}
+
+// TestDirectoryBinding proves that the binding of a directory has only a valid
+// URL and an attribute on the list, as if no caller checked them.
+func TestDirectoryBinding(t *testing.T) {
+	t.Parallel()
+
+	got, err := session.DirectoryBinding("LDAPS://ldap.example.org:636", "objectGUID")
+	if err != nil || got != "ldap:ldaps://ldap.example.org#objectGUID" {
+		t.Errorf("binding = %q, %v, want the normalized URL and the attribute", got, err)
+	}
+
+	for _, subject := range []string{"", "mail", "ENTRYUUID", "entryUUID#objectGUID"} {
+		if got, err := session.DirectoryBinding("ldaps://h", subject); !errors.Is(err, session.ErrDirectorySubject) {
+			t.Errorf("binding with %q = %q, %v, want ErrDirectorySubject", subject, got, err)
+		}
+	}
+
+	if got, err := session.DirectoryBinding("https://h", "entryUUID"); !errors.Is(err, session.ErrDirectoryURL) {
+		t.Errorf("binding of another scheme = %q, %v, want ErrDirectoryURL", got, err)
+	}
+}
+
+// TestStartNamesTheRebindForARecordWithNoSubject proves that the refusal of a
+// record with no valid subject attribute shows the URL and names the rebind with
+// the attribute, and that it never shows the bad part of the record.
+func TestStartNamesTheRebindForARecordWithNoSubject(t *testing.T) {
+	t.Parallel()
+
+	for _, mark := range []string{"", "#", "#mail", "#entryUUID#objectGUID"} {
+		store := &memoryProviders{err: nil, issuers: map[string]string{"corp": "ldap:ldaps://ldap.example.org" + mark}}
+
+		err := session.BindProviders(t.Context(), store, []session.Provider{
+			{
+				ID:                  "corp",
+				Issuer:              "",
+				UserinfoURL:         "",
+				CASServerURL:        "",
+				CASSubjectAttribute: "",
+				HeaderIssuer:        "",
+				HeaderKeySource:     "",
+				DirectoryURL:        "ldaps://ldap.example.org",
+				DirectorySubject:    "entryUUID",
+			},
+		}, time.Unix(1, 0))
+		if err == nil || !errors.Is(err, session.ErrIssuerChanged) {
+			t.Errorf("record %q: %v, want ErrIssuerChanged", mark, err)
+
+			continue
+		}
+
+		text := err.Error()
+		if !strings.Contains(text, `"ldaps://ldap.example.org"`) || !strings.Contains(text, "/corp/rebind") ||
+			!strings.Contains(
+				text,
+				`"subject"`,
+			) || strings.Contains(text, "mail") || strings.Contains(text, "back to") {
+			t.Errorf("record %q: %q, want the URL and the rebind with the subject", mark, text)
+		}
+	}
+}
+
+// TestStartRefusesARecordOfAnotherKind proves that the refusal of an LDAP provider
+// whose ID has the record of another kind of provider names a new ID, does not
+// name the rebind that refuses such an ID, and does not show the record.
+func TestStartRefusesARecordOfAnotherKind(t *testing.T) {
+	t.Parallel()
+
+	for _, record := range []string{"https://idp.example", "https://idp.example/user#sub"} {
+		store := &memoryProviders{err: nil, issuers: map[string]string{"corp": record}}
+
+		err := session.BindProviders(t.Context(), store, []session.Provider{
+			{
+				ID:                  "corp",
+				Issuer:              "",
+				UserinfoURL:         "",
+				CASServerURL:        "",
+				CASSubjectAttribute: "",
+				HeaderIssuer:        "",
+				HeaderKeySource:     "",
+				DirectoryURL:        "ldaps://ldap.example.org",
+				DirectorySubject:    "entryUUID",
+			},
+		}, time.Unix(1, 0))
+		if err == nil || !errors.Is(err, session.ErrIssuerChanged) {
+			t.Errorf("record %q: %v, want ErrIssuerChanged", record, err)
+
+			continue
+		}
+
+		text := err.Error()
+		if !strings.Contains(text, "--ldap-provider") || strings.Contains(text, "rebind") ||
+			strings.Contains(text, "idp.example") {
+			t.Errorf("record %q: %q, want a new provider ID, no rebind and no record", record, text)
+		}
 	}
 }

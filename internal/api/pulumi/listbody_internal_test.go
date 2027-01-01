@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 	"weak"
 
@@ -64,7 +65,12 @@ func bodyRequest(t *testing.T, body io.Reader) *http.Request {
 // valuesRoute is a route that reads a batch and gives it to use.
 func valuesRoute(use func(http.ResponseWriter, [][]byte)) bodyRoute[[][]byte] {
 	return bodyRoute[[][]byte]{
-		owner: "a", limit: batchBodyLimit, tooLarge: secret.ErrTooLarge, decode: decodeBatch("values"), use: use,
+		owner:    "a",
+		limit:    batchBodyLimit,
+		tooLarge: secret.ErrTooLarge,
+		decode:   decodeBatch("values"),
+		use:      use,
+		start:    nil,
 	}
 }
 
@@ -469,7 +475,9 @@ func TestRefusedBodyKeepsNoValue(t *testing.T) {
 
 	serveBody(h, w, bodyRequest(t, io.MultiReader(strings.NewReader(`{"values":[]}{}`), rest)),
 		bodyRoute[*[1 << 20]byte]{
-			owner: "a", limit: batchBodyLimit, tooLarge: secret.ErrTooLarge,
+			owner:    "a",
+			limit:    batchBodyLimit,
+			tooLarge: secret.ErrTooLarge,
 			decode: func(d *bodyDecoder) (*[1 << 20]byte, error) {
 				value := new([1 << 20]byte)
 				kept = weak.Make(value)
@@ -478,7 +486,8 @@ func TestRefusedBodyKeepsNoValue(t *testing.T) {
 
 				return value, err
 			},
-			use: func(http.ResponseWriter, *[1 << 20]byte) { t.Error("the route got the value of a refused body") },
+			use:   func(http.ResponseWriter, *[1 << 20]byte) { t.Error("the route got the value of a refused body") },
+			start: nil,
 		})
 
 	if w.Code != http.StatusBadRequest || held != 0 || alive {
@@ -639,5 +648,20 @@ func TestRouteOfEvents(t *testing.T) {
 
 	if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), stack.ErrTooLarge.Error()) {
 		t.Errorf("answer = %d %s, want 413 with the error of a stack", w.Code, w.Body)
+	}
+}
+
+// TestWrappedEndIsNoEndOfTheValue proves that a body with a complete value is refused
+// when its last read fails with an error that wraps io.EOF.
+func TestWrappedEndIsNoEndOfTheValue(t *testing.T) {
+	t.Parallel()
+
+	h := listHandler(t, 64<<20)
+	rec := httptest.NewRecorder()
+	serveBody(h, rec, bodyRequest(t, io.MultiReader(strings.NewReader(`{"values":["YQ=="]}`),
+		iotest.ErrReader(fmt.Errorf("the connection ended: %w", io.EOF)))), valuesRoute(noValues(t)))
+
+	if rec.Code < http.StatusBadRequest {
+		t.Errorf("answer = %d %s, want a refusal", rec.Code, rec.Body)
 	}
 }

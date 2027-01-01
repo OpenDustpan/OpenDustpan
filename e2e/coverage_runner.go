@@ -110,6 +110,7 @@ func coverageJoinConfig(cfg *runnerpools.Config) runnerapi.Config {
 		Artifacts:                  nil,
 		Proxies:                    nil,
 		Claims:                     nil,
+		Profiles:                   nil,
 	}
 }
 

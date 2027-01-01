@@ -225,7 +225,7 @@ func TestRestoreRefusedForAJobDoesNotOfferForceFirst(t *testing.T) {
 	t.Setenv(client.AdminTokenEnvVar, "test-token")
 
 	refusal := func(work string, hasJobs bool) string {
-		return (&maintenance.ActiveWorkError{Work: []string{work}, HasJobs: hasJobs, Canceled: nil}).Error()
+		return (&maintenance.ActiveWorkError{Work: []string{work}, HasJobs: hasJobs, Canceled: nil, StaysOn: false}).Error()
 	}
 
 	for _, tc := range []struct {
@@ -259,5 +259,22 @@ func TestRestoreRefusedForAJobDoesNotOfferForceFirst(t *testing.T) {
 			strings.Contains(got, tc.deny) {
 			t.Fatalf("%s: restore = %q, want %q and not %q", tc.name, got, tc.want, tc.deny)
 		}
+	}
+}
+
+// TestRestorePreBackupHelp sets the admin token and cannot run in parallel.
+func TestRestorePreBackupHelp(t *testing.T) {
+	t.Setenv(client.AdminTokenEnvVar, "test-token")
+	srv := serveCodedRestore(t, "The live data did not change.", "restore.pre-backup-failed")
+	var stdout, stderr bytes.Buffer
+	err := client.RestoreCommand(
+		t.Context(),
+		[]string{"--server", srv.URL, "--backup", "bkp-aaa", "--check-only"},
+		&stdout,
+		&stderr,
+	)
+	if err == nil || !errors.Is(err, client.ErrRestoreFailed) ||
+		!strings.Contains(err.Error(), "The live data did not change: run opendustpan backup --server "+srv.URL) {
+		t.Errorf("restore = %v, want the backup command after the refusal", err)
 	}
 }

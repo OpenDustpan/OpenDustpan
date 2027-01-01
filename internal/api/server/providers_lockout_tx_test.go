@@ -39,7 +39,7 @@ func (s phantomProviderList) ListProviderConfigs(ctx context.Context) ([]session
 		ClientID:     "dustpan",
 		SealedSecret: nil,
 		Scopes:       nil,
-		OAuth: session.OAuthSettings{
+		Directory:    nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},

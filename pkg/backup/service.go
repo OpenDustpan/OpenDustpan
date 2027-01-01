@@ -218,6 +218,8 @@ type Config struct {
 
 // Service runs backups of a whole installation into a blob.Store target.
 type Service struct {
+	// onFailure observes the end of a failed backup, or is nil.
+	onFailure  func(id ID, end End)
 	exporter   PortableExporter
 	jobs       JobRowChecker
 	kinds      KindReader
@@ -314,6 +316,7 @@ func NewService(cfg Config) (*Service, error) {
 		runner:        nil,
 		operations:    cfg.Operations,
 		lease:         cmp.Or(cfg.Lease, durable.DefaultLease),
+		onFailure:     nil,
 		logger:        cmp.Or(cfg.Logger, slog.New(slog.DiscardHandler)),
 	}
 
@@ -698,6 +701,24 @@ func (s *Service) StartedForRestore(ctx context.Context, id ID) (RestoreID, erro
 	return "", nil
 }
 
+// OnFailure calls observe with the end of each backup that this process ends as
+// failed, after the row and the audit entry are stored. Call it before the
+// first backup starts.
+func (s *Service) OnFailure(observe func(id ID, end End)) {
+	s.onFailure = observe
+}
+
+// LastGood returns the end time of the newest good backup, as
+// Registry.LastGoodBackup does.
+func (s *Service) LastGood(ctx context.Context) (time.Time, error) {
+	at, err := s.registry.LastGoodBackup(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the last good backup: %w", err)
+	}
+
+	return at, nil
+}
+
 // leftOutJobs applies the rules of a stored job to each job row of the attempt
 // p, and returns the ended jobs whose body the backup left out. The check of a
 // backup and the restore both call it.
@@ -713,7 +734,7 @@ func (s *Service) readEnd(ctx context.Context, id ID) (Record, bool, error) {
 	// too many holders) leaves its row running. When no worker runs,
 	// nothing else marks it failed, so the wait does it before it reads the
 	// row.
-	if _, err := s.registry.FailEndedBackups(ctx, s.now().UTC()); err != nil {
+	if err := s.failEndedOnce(ctx); err != nil {
 		if ctx.Err() != nil {
 			return Record{}, true, fmt.Errorf("wait for backup %s: %w", id, ctx.Err())
 		}
@@ -730,7 +751,7 @@ func (s *Service) readEnd(ctx context.Context, id ID) (Record, bool, error) {
 	case StateSucceeded:
 		return row, true, nil
 	case StateFailed:
-		return Record{}, true, fmt.Errorf("%w: %s", ErrFailed, row.Error)
+		return Record{}, true, &endedFailedError{text: row.Error}
 	case StateRunning:
 		var running Record
 
@@ -873,15 +894,42 @@ func (s *Service) failEnded(ctx context.Context) {
 		case <-ticker.C:
 			// A failure here is not final: the next period tries again, and
 			// the row stays running until then.
-			n, err := s.registry.FailEndedBackups(ctx, s.now().UTC())
-			if err != nil && ctx.Err() == nil {
+			if err := s.failEndedOnce(ctx); err != nil && ctx.Err() == nil {
 				s.logger.WarnContext(ctx, "backup rows of ended operations were not marked failed",
 					slog.String("error", durable.ErrorClass(err)))
-			} else if n > 0 {
-				s.logger.WarnContext(ctx, "backups ended without a finish write were marked failed",
-					slog.Int("backups", n))
 			}
 		}
+	}
+}
+
+// failEndedOnce marks failed the rows of the backups whose operation ended with
+// no finish write, and reports each of them.
+func (s *Service) failEndedOnce(ctx context.Context) error {
+	end := End{EndedAt: s.now().UTC(), Failure: StoppedFailure(), Attempt: ""}
+
+	ids, err := s.registry.FailEndedBackups(ctx, end.EndedAt)
+	if err != nil {
+		return fmt.Errorf("mark ended backups failed: %w", err)
+	}
+
+	for _, id := range ids {
+		s.reportFailure(ctx, id, end, nil)
+	}
+
+	return nil
+}
+
+// reportFailure writes the log line of the failed backup id and passes its end
+// to the function of OnFailure. The caller ended the row before. cause is the
+// error of the step, or nil. The line holds the words of the wrapping code and
+// no text of a driver.
+func (s *Service) reportFailure(ctx context.Context, id ID, end End, cause error) {
+	s.logger.ErrorContext(ctx, "backup failed", slog.String("backup", id.String()),
+		slog.String("cause", string(end.Failure.cause)), slog.String("error", end.Failure.text),
+		slog.String("detail", sanitizeLogError(cause)))
+
+	if s.onFailure != nil {
+		s.onFailure(id, end)
 	}
 }
 
@@ -974,7 +1022,8 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 
 	left, err := listObjects(ctx, s.target, p.dir())
 	if err != nil {
-		return fmt.Errorf("list objects of backup %s: %w", id, err)
+		return failAt(CauseTarget, fmt.Errorf("list objects of backup %s: %w", id, err),
+			"the backup cannot list the objects of the target")
 	}
 
 	if err := s.refuseFinished(ctx, id); err != nil {
@@ -1001,11 +1050,14 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 		// that is too wide never deletes the files of another attempt. It
 		// does not rely on the List layer or on the claim check of the target.
 		if !p.owns(key) {
-			return fmt.Errorf("refuse to delete object %s outside %s of backup %s: %w", key, p.dir(), id, ErrCorrupt)
+			return failAt(CauseTarget,
+				fmt.Errorf("refuse to delete object %s outside %s of backup %s: %w", key, p.dir(), id, ErrCorrupt),
+				blobText("the target lists an object of another backup, refuse to delete", key.String(), ""))
 		}
 
 		if err := s.target.Delete(ctx, key); err != nil {
-			return fmt.Errorf("delete object %s of backup %s: %w", key, id, err)
+			return failAt(CauseTarget, fmt.Errorf("delete object %s of backup %s: %w", key, id, err),
+				blobText("the backup cannot delete the object", key.String(), " of an earlier try from the target"))
 		}
 	}
 
@@ -1037,7 +1089,7 @@ func (s *Service) refuseFinished(ctx context.Context, id ID) error {
 
 		return fmt.Errorf("write backup %s: %w", id, ErrFinishedElsewhere)
 	default:
-		return err
+		return failAt(CauseTarget, err, "the backup cannot read the live pointer from the target")
 	}
 }
 
@@ -1062,21 +1114,35 @@ func (s *Service) endStuck(ctx context.Context, sc durable.StepContext, cause er
 // passes none.
 func (s *Service) failRow(ctx context.Context, fence durable.StepFence, id ID, backupErr error) error {
 	failed := durable.StepFence{Operation: fence.Operation, Token: fence.Token, Step: durable.StepFailed}
-	_, finishErr := s.registry.FinishBackup(ctx, failed, id, StateFailed, backupErr.Error(), s.now().UTC(), "")
+	end := End{EndedAt: s.now().UTC(), Failure: failureOf(fence.Step, backupErr), Attempt: ""}
+	_, finishErr := s.registry.FinishBackup(ctx, failed, id, end)
 
 	switch {
 	case finishErr == nil:
+		s.reportFailure(ctx, id, end, backupErr)
+
 		return durable.Permanent(backupErr)
 	case errors.Is(finishErr, durable.ErrClaimLost), errors.Is(finishErr, durable.ErrCanceled):
 		return finishErr
 	case errors.Is(finishErr, namespace.ErrUnreachable):
-		// Either nothing recorded the end, and the next claim runs the step
-		// again, or only the answer was lost, and the runner of the next claim
-		// finds the recorded failure.
+		// A lost answer does not imply a rollback. Report only if the
+		// persisted end matches this write. A subsequent claim skips the
+		// failed step. A read outage leaves the row and its audit as evidence.
+		if s.confirmFailedEnd(ctx, id, end) {
+			s.reportFailure(ctx, id, end, backupErr)
+		}
+
 		return fmt.Errorf("mark backup %s failed: %w", id, finishErr)
 	default:
 		return durable.Permanent(errors.Join(backupErr, fmt.Errorf("mark backup %s failed: %w", id, finishErr)))
 	}
+}
+
+// confirmFailedEnd compares at the millisecond precision of the stores.
+func (s *Service) confirmFailedEnd(ctx context.Context, id ID, end End) bool {
+	row, err := s.registry.GetBackup(ctx, id)
+	return err == nil && row.ID == id && row.State == StateFailed && row.Error == end.Failure.Text() &&
+		row.EndedAt.UnixMilli() == end.EndedAt.UnixMilli()
 }
 
 // stepFinish checks the attempt directory that the backups row records with
@@ -1163,6 +1229,9 @@ func (s *Service) checkFinishAttempt(
 			return checkErr
 		}
 
+		if _, missing := missingObjectText(checkErr); !missing {
+			checkErr = failAt(CauseTarget, checkErr, "the backup cannot check its files on the target")
+		}
 		return s.failRow(ctx, fence, id, checkErr)
 	}
 
@@ -1192,7 +1261,12 @@ func (s *Service) writeFinishPointer(
 				slog.String("backup", id.String()),
 			)
 
-			return fenced.failRow(ctx, fence, id, pointerErr)
+			return fenced.failRow(
+				ctx,
+				fence,
+				id,
+				failAt(CauseTarget, pointerErr, "the live pointer on the target does not name this backup attempt"),
+			)
 		default:
 			return pointerErr
 		}
@@ -1206,7 +1280,9 @@ func (s *Service) writeFinishPointer(
 // cannot be reached lets the next claim run it again. Any other finish error is
 // permanent.
 func (s *Service) commitFinishAttempt(ctx context.Context, fence durable.StepFence, id ID, prefix attemptPrefix) error {
-	_, finishErr := s.registry.FinishBackup(ctx, fence, id, StateSucceeded, "", s.now().UTC(), prefix.attempt)
+	_, finishErr := s.registry.FinishBackup(ctx, fence, id, End{
+		EndedAt: s.now().UTC(), Failure: Failure{cause: "", text: ""}, Attempt: prefix.attempt,
+	})
 
 	switch {
 	case finishErr == nil:
@@ -1568,7 +1644,8 @@ func (s *Service) prepareStatePage(
 
 	page, err := s.opener.PrepareStateBlobs(ctx, keys)
 	if err != nil {
-		return nil, 0, fmt.Errorf("prepare the state blobs of the backup: %w", err)
+		return nil, 0, failAt(CauseDatabase, fmt.Errorf("prepare the state blobs of the backup: %w", err),
+			"the backup cannot read the data that opens the OpenTofu states")
 	}
 
 	return page, end, nil
@@ -1580,11 +1657,14 @@ func (s *Service) prepareStatePage(
 func (s *Service) readKind(ctx context.Context) (installation.Kind, error) {
 	kind, err := s.kinds.ReadKind(ctx)
 	if err != nil {
-		return "", fmt.Errorf("read the installation kind for the backup: %w", err)
+		return "", failAt(CauseDatabase, fmt.Errorf("read the installation kind for the backup: %w", err),
+			"the backup cannot read the kind of the installation")
 	}
 
 	if !kind.Valid() {
-		return "", fmt.Errorf("read the installation kind for the backup: %w", installation.ErrUnavailable)
+		return "", failAt(CauseDatabase,
+			fmt.Errorf("read the installation kind for the backup: %w", installation.ErrUnavailable),
+			"the backup cannot read the kind of the installation")
 	}
 
 	return kind, nil
@@ -1609,7 +1689,9 @@ func orderBlobs(refs []BlobRef) ([]BlobRef, error) {
 	for i := range refs {
 		if n > 0 && refs[n-1].Key == refs[i].Key {
 			if refs[n-1] != refs[i] {
-				return nil, fmt.Errorf("%w: %q", ErrConflictingBlob, truncateKey(refs[i].Key))
+				return nil, failAt(CauseRefused, fmt.Errorf("%w: %q", ErrConflictingBlob, truncateKey(refs[i].Key)),
+					blobText("the data names the blob key", refs[i].Key,
+						" with different bytes: delete the row that names it"))
 			}
 
 			continue
@@ -1656,7 +1738,7 @@ func registryFileCopyError(entries map[string]RegistryFileEntry, key string, cau
 		return cause
 	}
 
-	return fmt.Errorf("registry file of release %q version %q: %w", e.Release, e.Version, cause)
+	return &registryFileError{entry: e, err: cause}
 }
 
 // checkCopiedRegistryFile checks the live bytes of ref, a registry file that
@@ -1679,7 +1761,8 @@ func (s *Service) checkCopiedRegistryFile(ctx context.Context, dest blob.Key, re
 
 	if !copied.kept {
 		if delErr := s.target.Delete(ctx, dest); delErr != nil {
-			return errors.Join(err, fmt.Errorf("delete bad copy of blob %q: %w", ref.Key, delErr))
+			return errors.Join(err, failAt(CauseTarget, fmt.Errorf("delete bad copy of blob %q: %w", ref.Key, delErr),
+				blobText("the backup cannot delete its bad copy of the blob", ref.Key, " from the target")))
 		}
 	}
 
@@ -1697,7 +1780,7 @@ func (s *Service) checkRegistryFileSHA(ctx context.Context, ref BlobRef, hash st
 
 	reader, err := s.source.Get(ctx, key)
 	if err != nil {
-		return fmt.Errorf("read blob %q: %w", ref.Key, err)
+		return readFailure(ref, fmt.Errorf("read blob %q: %w", ref.Key, err))
 	}
 
 	digest := sha256.New()
@@ -1706,11 +1789,11 @@ func (s *Service) checkRegistryFileSHA(ctx context.Context, ref BlobRef, hash st
 	closeErr := reader.Close()
 
 	if copyErr != nil {
-		return fmt.Errorf("read blob %q: %w", ref.Key, copyErr)
+		return readFailure(ref, fmt.Errorf("read blob %q: %w", ref.Key, copyErr))
 	}
 
 	if closeErr != nil {
-		return fmt.Errorf("close blob %q: %w", ref.Key, closeErr)
+		return readFailure(ref, fmt.Errorf("close blob %q: %w", ref.Key, closeErr))
 	}
 
 	if hex.EncodeToString(digest.Sum(nil)) != hash {
@@ -1780,11 +1863,13 @@ func (s *Service) exportPortable(ctx context.Context, prefix attemptPrefix) (sql
 	mu.Unlock()
 
 	if err != nil {
-		return sqlExport{}, fmt.Errorf("export SQL data: %w", err)
+		return sqlExport{}, exportFailure(opened, fmt.Errorf("export SQL data: %w", err))
 	}
 
 	if left > 0 {
-		return sqlExport{}, fmt.Errorf("export SQL data: %w: %d table files", errTableFileOpen, left)
+		return sqlExport{}, failAt(CauseOther,
+			fmt.Errorf("export SQL data: %w: %d table files", errTableFileOpen, left),
+			"the backup did not write the tables")
 	}
 
 	size, sha, err := sqlAggregate(files)
@@ -1886,14 +1971,23 @@ func newTargetWriter(ctx context.Context, target blob.Store, key blob.Key, limit
 // object stops the export with ErrTooLarge instead of filling the target.
 func (w *targetWriter) Write(p []byte) (int, error) {
 	if w.limit > 0 && w.size+int64(len(p)) > w.limit {
-		return 0, fmt.Errorf("%w: table file of %d bytes is over the target limit of %d bytes",
-			ErrTooLarge, w.size+int64(len(p)), w.limit)
+		size := w.size + int64(len(p))
+
+		return 0, failAt(CauseTarget,
+			fmt.Errorf("%w: table file of %d bytes is over the target limit of %d bytes", ErrTooLarge, size, w.limit),
+			fmt.Sprintf("a table file of %d bytes is over the target limit of %d bytes", size, w.limit))
 	}
 
 	n, err := w.pipe.Write(p)
 	w.size += int64(n)
 
-	return n, err //nolint:wrapcheck // The pipe reports the target's error unchanged.
+	if err != nil {
+		// The target ended its Put, so the read end of the pipe gives its error.
+		return n, failAt(CauseTarget, fmt.Errorf("write table file: %w", err),
+			"the backup cannot write a table file to the target")
+	}
+
+	return n, nil
 }
 
 // Close finishes the object and returns the target's error.
@@ -1906,7 +2000,8 @@ func (w *targetWriter) Close() error {
 		}
 
 		if err := <-w.done; err != nil {
-			w.closeErr = fmt.Errorf("write table file: %w", err)
+			w.closeErr = failAt(CauseTarget, fmt.Errorf("write table file: %w", err),
+				"the backup cannot write a table file to the target")
 		}
 	})
 
@@ -1976,12 +2071,14 @@ type copyKeysResult struct {
 func copyKeys(key string) (copyKeysResult, error) {
 	source, err := blob.ParseKey(key)
 	if err != nil {
-		return copyKeysResult{}, fmt.Errorf("backup blob key %q: %w", key, err)
+		return copyKeysResult{}, failAt(CauseRefused, fmt.Errorf("backup blob key %q: %w", key, err),
+			blobText("the data names a blob key that is not valid:", key, ""))
 	}
 
 	dest, err := blob.ParseKey("blobs/" + key)
 	if err != nil {
-		return copyKeysResult{}, fmt.Errorf("backup target key of %q: %w", key, err)
+		return copyKeysResult{}, failAt(CauseRefused, fmt.Errorf("backup target key of %q: %w", key, err),
+			blobText("the data names a blob key that is not valid:", key, ""))
 	}
 
 	return copyKeysResult{source: source, dest: dest}, nil
@@ -2016,7 +2113,8 @@ func (s *Service) copyPlainBlob(
 		if delErr := s.target.Delete(ctx, dest); delErr != nil {
 			return ManifestBlob{}, errors.Join(
 				corrupt,
-				fmt.Errorf("delete bad copy of blob %q: %w", ref.Key, delErr),
+				failAt(CauseTarget, fmt.Errorf("delete bad copy of blob %q: %w", ref.Key, delErr),
+					blobText("the backup cannot delete its bad copy of the blob", ref.Key, " from the target")),
 			)
 		}
 
@@ -2050,7 +2148,8 @@ func (s *Service) copySealedBlob(
 			return ManifestBlob{}, err
 		}
 
-		return ManifestBlob{}, corruptBlobError(ref.Key, size, sum, ref)
+		return ManifestBlob{}, failAt(CauseStateUnreadable, corruptBlobError(ref.Key, size, sum, ref),
+			blobText("the server has no key to open the sealed blob", ref.Key, ""))
 	}
 
 	size, sum, err := s.hashPlainCopy(ctx, source, ref, opener)
@@ -2121,7 +2220,7 @@ func (s *Service) streamCopy(
 ) (copyResult, error) {
 	reader, err := s.source.Get(ctx, source)
 	if err != nil {
-		return copyResult{}, fmt.Errorf("read blob %q: %w", ref.Key, err)
+		return copyResult{}, readFailure(ref, fmt.Errorf("read blob %q: %w", ref.Key, err))
 	}
 
 	tracked := &readTracker{reader: reader, err: nil}
@@ -2131,11 +2230,11 @@ func (s *Service) streamCopy(
 	closeErr := reader.Close()
 
 	if tracked.err != nil {
-		return copyResult{}, fmt.Errorf("read blob %q: %w", ref.Key, tracked.err)
+		return copyResult{}, readFailure(ref, fmt.Errorf("read blob %q: %w", ref.Key, tracked.err))
 	}
 
 	if closeErr != nil {
-		return copyResult{}, fmt.Errorf("close blob %q: %w", ref.Key, closeErr)
+		return copyResult{}, readFailure(ref, fmt.Errorf("close blob %q: %w", ref.Key, closeErr))
 	}
 
 	if putErr != nil {
@@ -2148,7 +2247,8 @@ func (s *Service) streamCopy(
 			return copyResult{sum: sum, size: size, kept: true}, nil
 		}
 
-		return copyResult{}, fmt.Errorf("copy blob %q: %w", ref.Key, putErr)
+		return copyResult{}, failAt(CauseTarget, fmt.Errorf("copy blob %q: %w", ref.Key, putErr),
+			blobText("the backup cannot write the blob", ref.Key, " to the target"))
 	}
 
 	return copyResult{sum: counter.hash.Sum(nil), size: counter.size, kept: false}, nil
@@ -2161,18 +2261,18 @@ func (s *Service) hashStoredBlob(
 ) (int64, []byte, error) {
 	reader, err := s.source.Get(ctx, source)
 	if err != nil {
-		return 0, nil, fmt.Errorf("read blob %q: %w", ref.Key, err)
+		return 0, nil, readFailure(ref, fmt.Errorf("read blob %q: %w", ref.Key, err))
 	}
 
 	size, sum, countErr := countBlob(reader)
 	closeErr := reader.Close()
 
 	if countErr != nil {
-		return 0, nil, fmt.Errorf("read blob %q: %w", ref.Key, countErr)
+		return 0, nil, readFailure(ref, fmt.Errorf("read blob %q: %w", ref.Key, countErr))
 	}
 
 	if closeErr != nil {
-		return 0, nil, fmt.Errorf("close blob %q: %w", ref.Key, closeErr)
+		return 0, nil, readFailure(ref, fmt.Errorf("close blob %q: %w", ref.Key, closeErr))
 	}
 
 	return size, sum, nil
@@ -2186,18 +2286,18 @@ func (s *Service) hashPlainCopy(
 ) (int64, []byte, error) {
 	reader, err := opener(ctx, key)
 	if err != nil {
-		return 0, nil, fmt.Errorf("open sealed blob %q: %w", ref.Key, err)
+		return 0, nil, failState(ref, fmt.Errorf("open sealed blob %q: %w", ref.Key, err))
 	}
 
 	size, sum, countErr := countBlob(reader)
 	closeErr := reader.Close()
 
 	if countErr != nil {
-		return 0, nil, fmt.Errorf("read sealed blob %q: %w", ref.Key, countErr)
+		return 0, nil, failState(ref, fmt.Errorf("read sealed blob %q: %w", ref.Key, countErr))
 	}
 
 	if closeErr != nil {
-		return 0, nil, fmt.Errorf("close sealed blob %q: %w", ref.Key, closeErr)
+		return 0, nil, failState(ref, fmt.Errorf("close sealed blob %q: %w", ref.Key, closeErr))
 	}
 
 	return size, sum, nil
@@ -2329,7 +2429,8 @@ func (s *Service) writeManifest(ctx context.Context, in manifestInput) error {
 	// The manifest goes to the target as a stream, so the blob list of a large
 	// backup is never one buffer of the size of the manifest.
 	if err := s.putManifest(ctx, key, manifest, in.ordered.all()); err != nil {
-		return fmt.Errorf("write manifest of backup %s: %w", in.id, err)
+		return failAt(CauseTarget, fmt.Errorf("write manifest of backup %s: %w", in.id, err),
+			"the backup cannot write its manifest to the target")
 	}
 
 	return nil

@@ -14,14 +14,16 @@ var ErrStagedRow = errors.New("staged classification data is not valid")
 
 // StagedRuleQuery and StagedPrincipalQuery read what CheckStagedRule and
 // PrincipalCheck check. Each %s is the table that its argument names: the
-// rules, or the external principals and the principals. An external principal
-// whose principal has no row has a NULL kind.
+// rules, or the access tokens, the external principals and the principals, in the
+// order of the text. An external principal whose principal has no row has a NULL
+// kind.
 const (
 	StagedRuleQuery = "SELECT r.id, r.glob, r.existing_principals, r.owner_id, r.created_by, r.created_at_ms, " +
 		"r.updated_at_ms, r.revision FROM %s AS r"
 	StagedPrincipalQuery = "SELECT x.principal_id, p.subject, p.kind, p.source, p.created_at_ms, p.updated_at_ms, " +
 		"p.break_glass, p.namespace_id, x.username, x.classification_rule_id, x.classified_at_ms, x.classified_by, " +
-		"x.owner_id FROM %s AS x LEFT JOIN %s AS p ON p.id = x.principal_id"
+		"x.owner_id, (SELECT COUNT(*) FROM %s AS t WHERE t.principal_id = x.principal_id AND t.revoked_at_ms IS NULL) " +
+		"FROM %s AS x LEFT JOIN %s AS p ON p.id = x.principal_id"
 )
 
 // Scan reads the columns of the current row of a query into dest.
@@ -92,7 +94,8 @@ type PrincipalCheck struct {
 // Row reads one row of StagedPrincipalQuery. It returns ErrStagedRow for an
 // external principal that is not valid: a principal with no row or of a
 // namespace, a person, an agent or a break-glass account with a classification,
-// an owner with no classification, or a value of another form.
+// an owner with no classification, a service principal with an access token that
+// is not revoked, or a value of another form.
 //
 // It checks the form of one row only. It does not find a changed backup whose
 // row is valid, for example a service principal that the API made and that has
@@ -108,10 +111,12 @@ func (c PrincipalCheck) Row(scan Scan) error {
 		row PrincipalRow
 		p   stagedPrincipal
 		id  string
+		// tokens counts the access tokens that are not revoked.
+		tokens int64
 	)
 
 	err := scan(&id, &p.subject, &p.kind, &p.source, &p.createdAtMs, &p.updatedAtMs, &p.breakGlass,
-		&p.namespaceID, &row.Username, &row.RuleID, &row.ClassifiedAtMs, &row.ClassifiedBy, &row.OwnerID)
+		&p.namespaceID, &row.Username, &row.RuleID, &row.ClassifiedAtMs, &row.ClassifiedBy, &row.OwnerID, &tokens)
 	if err != nil {
 		return err
 	}
@@ -132,6 +137,14 @@ func (c PrincipalCheck) Row(scan Scan) error {
 
 	if _, err = principalOf(row); err != nil {
 		return fmt.Errorf("%w: principal %q: %w", ErrStagedRow, id, err)
+	}
+
+	// A classification revokes each token of the principal, also an expired one,
+	// and the store gives an external service principal no new token.
+	if row.Record.Kind != principal.KindPerson && tokens != 0 {
+		return fmt.Errorf(
+			"%w: service principal %q has %d access tokens that are not revoked", ErrStagedRow, id, tokens,
+		)
 	}
 
 	return nil

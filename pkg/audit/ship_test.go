@@ -806,6 +806,14 @@ func (l *memLeaser) ReleaseSinkLease(_ context.Context, claim durable.Claim) err
 	return durable.ErrClaimLost
 }
 
+// drop ends the lease of sink, as an expired lease does.
+func (l *memLeaser) drop(sink string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	delete(l.leases, sink)
+}
+
 func newLeasedShipper(t *testing.T, feed *memFeed, leases *memLeaser, holder string, sink logsink.Sink) *audit.Shipper {
 	t.Helper()
 

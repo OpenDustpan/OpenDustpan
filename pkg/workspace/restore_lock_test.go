@@ -191,6 +191,17 @@ func TestForceUnlockEndsTheLockOfARestore(t *testing.T) {
 	}
 }
 
+// checkRestoreLockOf checks the reason of the lock of cause and its setter.
+func checkRestoreLockOf(t *testing.T, cause workspace.RestoreLockCause, want string) {
+	t.Helper()
+
+	l := workspace.NewRestoreLockOf(cause, time.UnixMilli(1), "rst-1", restoreLockJob)
+	if !strings.Contains(l.Reason, want) || !strings.Contains(l.Reason, "restore rst-1, job job-1") ||
+		!l.SetByRestore() {
+		t.Errorf("lock = %+v, want the lock of a restore with %q and the job", l, want)
+	}
+}
+
 // TestLockOfARestoreIsTakenByNobody proves each rule of the lock alone, and that
 // two locks of restores never have the same ID.
 func TestLockOfARestoreIsTakenByNobody(t *testing.T) {
@@ -214,6 +225,13 @@ func TestLockOfARestoreIsTakenByNobody(t *testing.T) {
 
 	if a.TakenBy("", restoreLockJob) || a.TakenBy("", "") {
 		t.Error("the lock is taken by a caller, want by nobody")
+	}
+
+	for cause, want := range map[workspace.RestoreLockCause]string{
+		workspace.RestoreLockLiveChange:  "had begun a change on the live server",
+		workspace.RestoreLockLiveUnknown: "the live state of a job could not be read",
+	} {
+		checkRestoreLockOf(t, cause, want)
 	}
 
 	noJob := workspace.NewRestoreLock(time.UnixMilli(1), "rst-1", "")

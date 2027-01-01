@@ -3,6 +3,8 @@ package storetest
 import (
 	"context"
 	"errors"
+	"maps"
+	"net/netip"
 	"slices"
 	"testing"
 	"time"
@@ -65,6 +67,9 @@ const (
 	changedVersion = 2
 )
 
+// providerClient is the client ID of each provider of the cases.
+const providerClient = "dustpan"
+
 // movedClient is the client ID of a change.
 const movedClient = "dustpan-moved"
 
@@ -95,7 +100,7 @@ func RunProviderReach(t *testing.T, newHarness func(t *testing.T) ProviderReachH
 	}
 
 	for name, run := range cases {
-		for _, mode := range []session.ProviderMode{session.ModeOIDC, session.ModeOAuth} {
+		for _, mode := range []session.ProviderMode{session.ModeOIDC, session.ModeOAuth, session.ModeCAS, session.ModeHeader} {
 			t.Run(name+"/"+string(mode), func(t *testing.T) {
 				t.Parallel()
 				run(t, newHarness(t), reachProvider(mode))
@@ -107,27 +112,80 @@ func RunProviderReach(t *testing.T, newHarness func(t *testing.T) ProviderReachH
 // reachProvider returns the first version of the provider reachID in mode.
 func reachProvider(mode session.ProviderMode) session.ProviderConfig {
 	p := session.ProviderConfig{
-		CreatedAt: caseTime(), UpdatedAt: caseTime(), ID: reachID, Mode: mode, Issuer: "https://idp.example",
-		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"openid"},
+		CreatedAt:    caseTime(),
+		UpdatedAt:    caseTime(),
+		ID:           reachID,
+		Mode:         mode,
+		Issuer:       "https://idp.example",
+		DisplayName:  "Corp",
+		ClientID:     providerClient,
+		SealedSecret: []byte("sealed"),
+		Scopes:       []string{"openid"},
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "", EmailClaim: "",
 		},
-		CASServerURL: "", CASSubjectAttribute: "", HeaderPreset: "", HeaderName: "",
-		HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "",
-		HeaderTrustedProxies: nil, Unreadable: nil, Version: 1, AutoCreate: false, Enabled: true,
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil,
+		Directory:            nil,
+		Unreadable:           nil,
+		Version:              1,
+		AutoCreate:           false,
+		Enabled:              true,
 	}
 
-	if mode == session.ModeOAuth {
-		const hub = "https://hub.example"
-
-		p.Issuer = ""
-		p.OAuth = session.OAuthSettings{
-			AuthorizationURL: hub + "/authorize", TokenURL: hub + "/token", UserinfoURL: hub + "/user",
-			NameClaim: "name", UsernameClaim: "login", EmailClaim: "email",
-		}
+	if set, ok := reachKinds()[mode]; ok {
+		set(&p)
 	}
 
 	return p
+}
+
+// reachKinds returns the function that sets the settings of each kind of the provider reachID but OIDC.
+func reachKinds() map[session.ProviderMode]func(p *session.ProviderConfig) {
+	return map[session.ProviderMode]func(p *session.ProviderConfig){
+		session.ModeOAuth: func(p *session.ProviderConfig) {
+			const hub = "https://hub.example"
+
+			p.Issuer = ""
+			p.OAuth = session.OAuthSettings{
+				AuthorizationURL: hub + "/authorize", TokenURL: hub + "/token", UserinfoURL: hub + "/user",
+				NameClaim: "name", UsernameClaim: "login", EmailClaim: "email",
+			}
+		},
+		session.ModeCAS: func(p *session.ProviderConfig) {
+			p.Issuer, p.ClientID, p.SealedSecret, p.Scopes = "", "", nil, nil
+			p.CASServerURL, p.CASSubjectAttribute = "https://cas.example/cas", "employeeNumber"
+		},
+		session.ModeHeader: func(p *session.ProviderConfig) {
+			p.Issuer, p.ClientID, p.SealedSecret, p.Scopes = "", "", nil, nil
+			p.HeaderPreset, p.HeaderName, p.HeaderAudience = session.HeaderPresetCustom, "X-Auth-Token", providerClient
+			p.HeaderIssuer, p.HeaderKeyURL = "proxy.example", "https://proxy.example/jwks.json"
+			p.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")}
+		},
+	}
+}
+
+// move changes a setting of p that decides who signs in and that the record of
+// the provider does not hold, so that only the check of the caller can refuse it.
+func move(p *session.ProviderConfig) {
+	switch p.Mode {
+	case session.ModeCAS:
+		// The record compares the normal form of the URL.
+		p.CASServerURL = "https://CAS.example/cas/"
+	case session.ModeHeader:
+		p.HeaderAudience = "another-audience"
+	case session.ModeOIDC, session.ModeOAuth, session.ModeSAML, session.ModeLDAP:
+		p.ClientID = movedClient
+	default:
+	}
 }
 
 // next returns the change of the stored provider p that sets one thing.
@@ -359,7 +417,8 @@ func testCreateSameRecord(t *testing.T, h ProviderReachHarness, p session.Provid
 	)
 	seedReachPeople(t, h)
 
-	p.ClientID, p.SealedSecret = "another-client", []byte("another secret")
+	move(&p)
+
 	if p.Mode == session.ModeOAuth {
 		p.OAuth.AuthorizationURL, p.OAuth.TokenURL = "https://other.example/authorize", "https://other.example/token"
 	}
@@ -399,24 +458,41 @@ func testCreateMappedGroup(t *testing.T, h ProviderReachHarness, p session.Provi
 // provider in mode can have, by name.
 func guardedChanges(mode session.ProviderMode) map[string]func(p *session.ProviderConfig) {
 	out := map[string]func(p *session.ProviderConfig){
-		"client ID":   func(p *session.ProviderConfig) { p.ClientID = movedClient },
-		"secret":      func(p *session.ProviderConfig) { p.SealedSecret = []byte("sealed again") },
-		"scopes":      func(p *session.ProviderConfig) { p.Scopes = []string{"openid", "groups"} },
-		"auto create": func(p *session.ProviderConfig) { p.AutoCreate = true },
-		"a disable with another client": func(p *session.ProviderConfig) {
-			p.Enabled, p.ClientID = false, movedClient
+		"auto create":                   func(p *session.ProviderConfig) { p.AutoCreate = true },
+		"a disable with another change": func(p *session.ProviderConfig) { p.Enabled = false; move(p) },
+	}
+
+	kinds := map[session.ProviderMode]map[string]func(p *session.ProviderConfig){
+		session.ModeOIDC: {
+			"issuer": func(p *session.ProviderConfig) { p.Issuer = "https://IDP.example/" },
+		},
+		session.ModeOAuth: {
+			"authorization URL": func(p *session.ProviderConfig) { p.OAuth.AuthorizationURL = "https://other.example/a" },
+			"token URL":         func(p *session.ProviderConfig) { p.OAuth.TokenURL = "https://other.example/t" },
+			"user-info URL":     func(p *session.ProviderConfig) { p.OAuth.UserinfoURL = "https://HUB.example/user" },
+		},
+		session.ModeCAS: {
+			"server URL":        func(p *session.ProviderConfig) { p.CASServerURL = "https://other.example/cas" },
+			"subject attribute": func(p *session.ProviderConfig) { p.CASSubjectAttribute = "mail" },
+		},
+		session.ModeHeader: {
+			"header name":   func(p *session.ProviderConfig) { p.HeaderName = "X-Other-Token" },
+			"header issuer": func(p *session.ProviderConfig) { p.HeaderIssuer = "other.example" },
+			"audience":      func(p *session.ProviderConfig) { p.HeaderAudience = "another-audience" },
+			"key URL":       func(p *session.ProviderConfig) { p.HeaderKeyURL = "https://other.example/jwks.json" },
+			"trusted proxies": func(p *session.ProviderConfig) {
+				p.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.6/32")}
+			},
 		},
 	}
 
-	if mode != session.ModeOAuth {
-		out["issuer"] = func(p *session.ProviderConfig) { p.Issuer = "https://IDP.example/" }
+	maps.Copy(out, kinds[mode])
 
-		return out
+	if mode == session.ModeOIDC || mode == session.ModeOAuth {
+		out["client ID"] = func(p *session.ProviderConfig) { p.ClientID = movedClient }
+		out["secret"] = func(p *session.ProviderConfig) { p.SealedSecret = []byte("sealed again") }
+		out["scopes"] = func(p *session.ProviderConfig) { p.Scopes = []string{"openid", "groups"} }
 	}
-
-	out["authorization URL"] = func(p *session.ProviderConfig) { p.OAuth.AuthorizationURL = "https://other.example/a" }
-	out["token URL"] = func(p *session.ProviderConfig) { p.OAuth.TokenURL = "https://other.example/t" }
-	out["user-info URL"] = func(p *session.ProviderConfig) { p.OAuth.UserinfoURL = "https://HUB.example/user" }
 
 	return out
 }
@@ -433,7 +509,7 @@ func testChangeGuarded(t *testing.T, h ProviderReachHarness, p session.ProviderC
 		wantReachVersion(t, h, firstVersion)
 	}
 
-	changed := next(p, func(p *session.ProviderConfig) { p.ClientID = movedClient })
+	changed := next(p, move)
 	mustReachWrite(t, "change that the check allows", h.update(t, changed)(allowReach))
 	wantReachVersion(t, h, changedVersion)
 }
@@ -473,7 +549,7 @@ func testChangeOldVersion(t *testing.T, h ProviderReachHarness, p session.Provid
 		return errRefused
 	}
 
-	stale := next(p, func(p *session.ProviderConfig) { p.ClientID, p.Version = movedClient, 7 })
+	stale := next(p, func(p *session.ProviderConfig) { move(p); p.Version = 7 })
 	if err := h.update(t, stale)(refuse); !errors.Is(err, session.ErrProviderChanged) || calls != 0 {
 		t.Fatalf("change of an old version: err = %v after %d checks, want ErrProviderChanged after none", err, calls)
 	}

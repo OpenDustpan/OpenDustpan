@@ -143,6 +143,7 @@ func newTokenEnvWith(t *testing.T, o tokenEnvOptions, changes ...func(cfg *runne
 			s.operations,
 			s.namespaces,
 			jobtest.NoGates{},
+			readsStarters(s),
 			job.WithRevisionCheck(testRevisions{}),
 		)
 		o.jobs = s.jobs
@@ -389,7 +390,7 @@ func planFixture(in credentialsJob) job.Job {
 	pool, unit, timeout, starterID := in.pool, in.unit, in.timeout, in.starterID
 
 	return job.Job{
-		Intent: nil, Cleanup: nil,
+		Intent: nil, NoPush: nil, Cleanup: nil,
 		ID:          job.ID(ident.NewID(job.IDPrefix)),
 		NamespaceID: "",
 		Spec: job.Spec{
@@ -402,7 +403,7 @@ func planFixture(in credentialsJob) job.Job {
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 				Dir: "", Timeout: timeout, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
-			Pool: pool, Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			Pool: pool, Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
 		State: job.StateQueued,
@@ -448,7 +449,11 @@ func dispatchPlanFixture(t *testing.T, e *env, in credentialsJob, ref *job.Trigg
 	if ref != nil {
 		j.Source, j.Trigger, j.StartedBy = job.SourceTrigger, ref, identity.NamespaceServiceSubject(in.unit.Namespace())
 	}
-	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(in.pool), Version: 1, Input: nil}
+	// The profile credential tests attach profiles through the job reader
+	// after dispatch. Reserve the version that can carry them at claim time.
+	start := &durable.StartRequest{
+		Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(in.pool), Version: job.PhaseVersion, Input: nil,
+	}
 
 	stored, created, err := e.store.jobs.Create(t.Context(), j, start, e.fence, nil)
 	if err != nil || !created {

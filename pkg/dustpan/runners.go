@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/claimplan"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/internal/runnersvc"
+	"opendustpan.org/opendustpan/internal/serviceclass"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -131,6 +132,13 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 		deleted = d
 	}
 
+	// The take of a job and the leases must use one clock, so a store that cannot read
+	// the clock of its database gets no registry.
+	clock, ok := store.(blob.DatabaseClock)
+	if !ok {
+		return nil, fmt.Errorf("%w: the claim store cannot read the clock of the database", ErrMissingOption)
+	}
+
 	// Without a job store the server issues no job token, so no job registers a
 	// claim. The registry then refuses each claim of a job token.
 	var checkApplyJob func(context.Context, string, workspace.ID) error
@@ -146,6 +154,7 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 		Plans:         nil,
 		CheckApplyJob: checkApplyJob,
 		Store:         store,
+		Clock:         clock,
 		Now:           cfg.now,
 		Lease:         cfg.claimTiming.lease,
 	}
@@ -338,6 +347,25 @@ func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate, denials 
 	return nil
 }
 
+// wireStarterClasses gives the claimer the reader of the classification of the
+// starter of a job. A server whose store cannot read it is an error, not a
+// skip: the claimer would refuse each job that has a starter.
+func wireStarterClasses(cfg *settings, claimer job.Claimer) error {
+	classes, ok := cfg.namespaceStore.(serviceclass.ClassReader)
+	if !ok {
+		return errStoreNoStarterClasses
+	}
+
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok {
+		return errClaimerNoStarterClasses
+	}
+
+	job.WithStarterClasses(classes)(dc)
+
+	return nil
+}
+
 // wireOtherRunners gives the claimer the runners of the server, so that a phase
 // that a runner refused goes first to another runner. A server with no runner
 // stores has no runner that refuses a phase.
@@ -374,11 +402,57 @@ func wireRemainingResources(cfg *settings, svc services, claimer job.Claimer) er
 	return nil
 }
 
+// wireEncryptionFinder gives the claimer the read of the stored state that fills a
+// missing encryption record.
+func wireEncryptionFinder(claimer job.Claimer, workspaces *workspace.Service) error {
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok {
+		return errClaimerNoApplyGate
+	}
+
+	if err := dc.UseEncryptionFinder(encryptionFinder(workspaces)); err != nil {
+		return fmt.Errorf("give the claimer its encryption finder: %w", err)
+	}
+
+	return nil
+}
+
+// clientEncryptionReader fills a missing encryption record from the stored state.
+// workspace.Service implements it.
+type clientEncryptionReader interface {
+	FindClientEncryption(ctx context.Context, id workspace.ID, fence namespace.Fence) error
+}
+
+// encryptionFinder returns the read of the stored state of a workspace. Only a workspace
+// has an encryption record, so a unit of another tool ends the claim, and so does a state
+// that cannot give the answer.
+func encryptionFinder(
+	workspaces clientEncryptionReader,
+) func(ctx context.Context, unit identity.Object, fence namespace.Fence) error {
+	return func(ctx context.Context, unit identity.Object, fence namespace.Fence) error {
+		if unit.Tool() != opentofuTool {
+			return fmt.Errorf("%w: a unit of the tool %q has no encryption record",
+				job.ErrStateEncryptionUnknown, unit.Tool())
+		}
+
+		err := workspaces.FindClientEncryption(ctx, workspace.ID(unit.UnitID()), fence)
+		if errors.Is(err, workspace.ErrContentUnusable) {
+			return fmt.Errorf("%w: %w", job.ErrStateEncryptionUnknown, err)
+		}
+
+		if err != nil {
+			return fmt.Errorf("read the stored state of the workspace: %w", err)
+		}
+
+		return nil
+	}
+}
+
 // newJobClaimer builds the claimer of runner jobs with its apply gate, and
 // returns it as the blocker of the job of a refused claim too. A server with
 // no claimer function returns nil for both. A server that keeps claims refuses
 // a claimer that cannot block, and every server refuses a claimer that cannot
-// take the apply gate.
+// take the apply gate or the reader of the classification of a starter.
 func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry) (jobClaiming, error) {
 	none := jobClaiming{claimer: nil, blocker: nil}
 
@@ -408,12 +482,20 @@ func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry)
 		return none, fmt.Errorf("runner api: %w", gateErr)
 	}
 
+	if err := wireStarterClasses(cfg, claimer); err != nil {
+		return none, fmt.Errorf("runner api: %w", err)
+	}
+
 	if err := wireOtherRunners(cfg, claimer); err != nil {
 		return none, fmt.Errorf("runner api: %w", err)
 	}
 
 	if err := wireRemainingResources(cfg, svc, claimer); err != nil {
 		return none, fmt.Errorf("runner api: %w", err)
+	}
+
+	if findErr := wireEncryptionFinder(claimer, svc.workspaces); findErr != nil {
+		return none, fmt.Errorf("runner api: %w", findErr)
 	}
 
 	return jobClaiming{claimer: claimer, blocker: blocker}, nil
@@ -424,6 +506,15 @@ func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry)
 type jobClaiming struct {
 	claimer job.Claimer
 	blocker job.Blocker
+}
+
+// setStepReaders sets the readers of the source and of the profiles of a step.
+func setStepReaders(config *runnerapi.Config, cfg *settings, svc services) error {
+	if err := setSourceReader(config, cfg, svc); err != nil {
+		return err
+	}
+
+	return setJobProfiles(config, svc, cfg)
 }
 
 // newRunnerHandler builds the runner protocol and the runner management API,
@@ -483,14 +574,14 @@ func newRunnerHandler(
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, Sources: nil, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
-		Claims: claims, JobBlocker: blocker, Forges: nil, Unstored: nil,
+		Claims: claims, JobBlocker: blocker, Forges: nil, Unstored: nil, Profiles: nil,
 	}
 	setRunnerForges(&config, svc)
 	if storeErr := setRunnerUnstored(&config, svc, cfg); storeErr != nil {
 		return nil, storeErr
 	}
-	if sourceErr := setSourceReader(&config, cfg, svc); sourceErr != nil {
-		return nil, sourceErr
+	if readErr := setStepReaders(&config, cfg, svc); readErr != nil {
+		return nil, readErr
 	}
 
 	handler, err := runnerapi.NewHandler(config)
@@ -575,6 +666,19 @@ var errClaimerCannotBlock = errors.New("the job claimer cannot block the job of 
 // that cannot take the apply gate of the job layer.
 var errClaimerNoApplyGate = errors.New(
 	"the job claimer cannot take the apply gate, so it cannot check the claim of an apply",
+)
+
+// errStoreNoStarterClasses is the error of a server that runs jobs with a
+// namespace store that cannot read the classification of a starter.
+var errStoreNoStarterClasses = errors.New(
+	"the namespace store cannot read the classification of the starter of a job: " +
+		"add the method IsClassified to the namespace store",
+)
+
+// errClaimerNoStarterClasses is the error of a server that runs jobs with a
+// claimer that cannot take the reader of the classifications.
+var errClaimerNoStarterClasses = errors.New(
+	"the job claimer cannot check the classification of the starter of a job: use the claimer of job.NewClaimer",
 )
 
 // errNoRemainingResources is the error of a server that runs jobs and cannot count the

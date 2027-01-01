@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -38,7 +39,7 @@ func TestPortableStageKeepsHousekeepingRows(t *testing.T) {
 	files, sum, descs := storetest.PortableFiles(t, s)
 
 	_, stageErr := s.StagePortable(
-		ctx, storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s),
+		ctx, storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, s),
 	)
 	if stageErr != nil {
 		t.Fatalf("stage backup: %v", stageErr)

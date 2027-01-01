@@ -78,6 +78,7 @@ func fullSettings(t *testing.T, source string) map[string]string {
 		"ldap-display-name":              "Directory",
 		"ldap-ca-file":                   pemFile(t),
 		"ldap-allowed-ranges":            "10.0.0.0/8",
+		"stored-ldap-allowed-ranges":     "10.0.0.0/8",
 		"ldap-subject":                   "entryUUID",
 		"ldap-email-attribute":           "mail",
 		"ldap-name-attribute":            "cn",

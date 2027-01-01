@@ -7,29 +7,75 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/generationstore"
 	"opendustpan.org/opendustpan/internal/store/passkeystore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 var _ mfa.PasskeyStore = (*Store)(nil)
 
 // AddPasskey implements mfa.PasskeyStore.
-func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, e audit.Entry) error {
+func (s *Store) AddPasskey(ctx context.Context, p mfa.Passkey, generation uint64, e audit.Entry) (uint64, error) {
 	if err := p.Validate(); err != nil {
-		return err
+		return 0, err
 	}
 
+	return s.changePasskeys(
+		ctx,
+		p.PersonID,
+		generation,
+		&stepup.FactorChange{Entry: e, Cause: stepup.FactorAdded},
+		func(q *db.Queries) error {
+			return passkeystore.AddPasskey(ctx, passkeyTx{q: q}, p)
+		},
+	)
+}
+
+// changePasskeys runs fn, which changes the passkeys of the person personID,
+// and appends change.Entry. It adds 1 to the session generation of the person in the same
+// transaction and returns the new generation, so no change of a passkey leaves
+// an earlier session of the person valid. It also ends the open enrollment code
+// of the person: a code from before the change is no proof after it.
+func (s *Store) changePasskeys(
+	ctx context.Context, personID string, expected uint64,
+	change *stepup.FactorChange, fn func(q *db.Queries) error,
+) (uint64, error) {
+	// The callers do not take this lock: a second read lock of one goroutine
+	// deadlocks with a restore that waits for the write lock.
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
-		return passkeystore.AddPasskey(ctx, passkeyTx{q: q}, p)
+	var generation uint64
+
+	err := s.inAuditedTxOf(ctx, &change.Entry, func(q *db.Queries) error {
+		if err := endCodeOfFactor(ctx, q, personID, change); err != nil {
+			return err
+		}
+
+		if err := fn(q); err != nil {
+			return err
+		}
+
+		var err error
+
+		generation, err = bumpFor(ctx, q, generationstore.Request{
+			ID: personID, Cause: session.BumpFactor, Expected: expected,
+		}, &change.Entry)
+
+		return err
 	})
+	if err != nil {
+		return 0, err
+	}
+
+	return generation, nil
 }
 
 // Passkeys implements mfa.PasskeyStore.
@@ -86,13 +132,18 @@ func (s *Store) RecordUse(ctx context.Context, u mfa.PasskeyUse, regressed audit
 }
 
 // RemovePasskey implements mfa.PasskeyStore.
-func (s *Store) RemovePasskey(ctx context.Context, personID, id string, e audit.Entry) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	return s.inAuditedTx(ctx, e, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
-		return passkeystore.RemovePasskey(ctx, passkeyTx{q: q}, personID, id)
-	}))
+func (s *Store) RemovePasskey(
+	ctx context.Context, personID, id string, generation uint64, e audit.Entry,
+) (uint64, error) {
+	return s.changePasskeys(
+		ctx,
+		personID,
+		generation,
+		&stepup.FactorChange{Entry: e, Cause: stepup.FactorRemoved},
+		guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
+			return passkeystore.RemovePasskey(ctx, passkeyTx{q: q}, personID, id)
+		}),
+	)
 }
 
 // RotatePasskey implements mfa.PasskeyStore.
@@ -104,12 +155,17 @@ func (s *Store) RotatePasskey(ctx context.Context, personID, oldID string, next 
 		return err
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	_, err := s.changePasskeys(
+		ctx,
+		personID,
+		0,
+		&stepup.FactorChange{Entry: e, Cause: stepup.FactorRotated},
+		func(q *db.Queries) error {
+			return passkeystore.RotatePasskey(ctx, passkeyTx{q: q}, personID, oldID, next)
+		},
+	)
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
-		return passkeystore.RotatePasskey(ctx, passkeyTx{q: q}, personID, oldID, next)
-	})
+	return err
 }
 
 // AddBreakGlassPerson implements mfa.PasskeyStore. The person, its first

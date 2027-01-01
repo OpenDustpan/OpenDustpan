@@ -154,6 +154,21 @@ type Membership struct {
 	Suspended bool
 }
 
+// SelfGranted reports whether the holder of r made its grant: the principal of
+// the row, or, for a row through a group, the member. A group row with no Via
+// names no member, so the answer is false.
+func (r ReviewRow) SelfGranted() bool {
+	if r.Grant.CreatedBy == "" {
+		return false
+	}
+
+	if r.Via != nil {
+		return r.Via.PrincipalSubject == r.Grant.CreatedBy
+	}
+
+	return r.Grant.Subject.Kind == SubjectPrincipal && r.SubjectName == r.Grant.CreatedBy
+}
+
 // Key returns the position of r in the order of an export.
 func (r ReviewRow) Key() ReviewKey {
 	k := ReviewKey{ID: r.Grant.ID, MemberID: "", AtMs: r.Grant.CreatedAt.UnixMilli(), MemberAtMs: 0}

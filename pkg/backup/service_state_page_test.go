@@ -142,8 +142,8 @@ func TestRunStopsWhenThePageReadFails(t *testing.T) {
 		t.Fatalf("finished row = %+v, want a failed backup", done)
 	}
 
-	if !strings.Contains(done.Error, "prepare the state blobs") &&
-		(err == nil || !strings.Contains(err.Error(), "prepare the state blobs")) {
+	if !strings.Contains(done.Error, "cannot read the data that opens the OpenTofu states") &&
+		(err == nil || !strings.Contains(err.Error(), "cannot read the data that opens the OpenTofu states")) {
 		t.Errorf("run = %+v, %v; want the error of the page read", done, err)
 	}
 }

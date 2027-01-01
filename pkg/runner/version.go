@@ -20,24 +20,19 @@ const ProtocolVersion = 1
 // older than the server: a server of release N accepts N, N-1 and N-2.
 const MaxSkew = 2
 
-// AssignmentVersion is the version of the assignment that this release of
-// the server writes for a phase or a sweep, and the highest that this
-// release of a runner reads. The server stores it as the version of each
-// durable operation of a runner kind. A runner sends the highest version
-// that it reads, and the claim never takes an operation above it
-// (durable.ClaimRequest.MaxVersions). So a new field that an old launcher
-// cannot honor never reaches an old launcher.
-//
-// Version 2 adds the time limit of the phase. It is the version of the phases that
-// the job service dispatches, so the two never differ.
+// AssignmentVersion is the highest version this launcher reads. A poll
+// advertises that ceiling. Each operation records the version its fields need.
 const AssignmentVersion = job.PhaseVersion
+
+// SweepAssignmentVersion is the version of a sweep without job inputs.
+const SweepAssignmentVersion = 1
 
 // FileSetAssignmentVersion is the version of an assignment with an uploaded
 // file set or with run variables. An older launcher would run such a phase
 // without its files. Each other assignment must keep its lower version, so that
 // an older launcher can still run it. This release reads neither field, so
 // AssignmentVersion is lower and no runner of it claims such a phase.
-const FileSetAssignmentVersion = 3
+const FileSetAssignmentVersion = job.FileSetAssignmentVersion
 
 // Release is a release of OpenDustpan: major, minor and patch, and an
 // optional pre-release tag. A runner, a launcher and the server of one

@@ -55,12 +55,6 @@ func TestApplyStartRefusals(t *testing.T) {
 			"destroy with no resource claim", "admin", `{` + workspace + `,"operation":"destroy",` + location + `}`,
 			http.StatusUnprocessableEntity, "cannot check the claim on the resources",
 		},
-		// No runner runs the Pulumi CLI: a plan of a live stack is refused too,
-		// and stores no job.
-		{
-			"Pulumi stack plan", "admin", `{` + stack + `,"operation":"plan",` + location + `}`,
-			http.StatusUnprocessableEntity, "job.unsupported",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

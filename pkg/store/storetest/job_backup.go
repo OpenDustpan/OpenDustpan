@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
@@ -26,12 +27,16 @@ type JobBackup struct {
 	// Namespaces reads the namespaces of the database, for the fence of a
 	// reconcile of its jobs.
 	Namespaces job.NamespaceReader
+	// BeforeSwapCommit makes hook run before the commit of each try of the swap of a
+	// restore, in its transaction. An error of hook fails the try. A nil hook removes it.
+	BeforeSwapCommit func(hook func(context.Context) error)
 }
 
-// RunJobBackup proves that the values a job took by default and its proxy logs
-// survive a portable export, the stage of that export and the apply of the
-// stage. The store keeps them in the body of the job row, which the backup
-// copies as it is, so a restore must give back what the job had.
+// RunJobBackup proves that the values a job took by default survive a
+// portable export, the stage of that export and the apply of the stage. The
+// proxy logs and fixed profiles survive too, so a restored job reads the same
+// revisions. The store keeps both in the body of the job row, which the backup
+// copies as it is, so a restore must give back what the start wrote.
 func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 	t.Helper()
 
@@ -48,7 +53,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 		t.Fatalf("create unit: %v", err)
 	}
 
-	want := map[job.ID][]string{}
+	want, pins := map[job.ID][]string{}, jobtest.NewPins(t, b.Domain, unit)
 	proxyLogs := backedUpProxyLogs()
 
 	for _, list := range [][]string{nil, {"pool"}, {"pool", "location", "profile"}} {
@@ -66,7 +71,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 					Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 					Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 				}},
-				Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: list,
+				Pool: "rpl-default", Profiles: pins, Edits: nil, Delivery: "", Defaulted: list,
 				RefProtected: false,
 			},
 			State:    job.StateQueued,
@@ -95,13 +100,13 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 					ReportedAt:   time.Time{},
 				},
 			},
-			Current:          0,
-			StartedBy:        "al",
-			Source:           job.SourceAPI,
-			Agent:            "",
-			AgentMode:        "",
-			BreakGlass:       nil,
-			Intent:           nil,
+			Current:    0,
+			StartedBy:  "al",
+			Source:     job.SourceAPI,
+			Agent:      "",
+			AgentMode:  "",
+			BreakGlass: nil,
+			Intent:     nil, NoPush: nil,
 			Cleanup:          nil,
 			Delivery:         nil,
 			Closed:           nil,
@@ -138,7 +143,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 
 	files, sum, descs := PortableFiles(t, b.Store)
 
-	_, err = b.Store.StagePortable(ctx, PortableOpener(files), sum, descs, StageAs(t, b.Store))
+	_, err = b.Store.StagePortable(ctx, PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, b.Store))
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}
@@ -154,13 +159,24 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 			t.Fatalf("get job %s after the restore: %v", id, getErr)
 		}
 
-		if !slices.Equal(got.Spec.Defaulted, list) {
-			t.Errorf("job %s: Spec.Defaulted after the restore = %v, want %v", id, got.Spec.Defaulted, list)
-		}
+		checkRestoredSpec(t, &got.Spec, list, pins)
 
 		if !reflect.DeepEqual(got.Phases[0].ProxyLogs, proxyLogs) {
 			t.Errorf("job %s: proxy logs after the restore = %+v, want %+v", id, got.Phases[0].ProxyLogs, proxyLogs)
 		}
+	}
+}
+
+// checkRestoredSpec checks the defaults and the profiles of a restored spec.
+func checkRestoredSpec(t *testing.T, got *job.Spec, defaulted []string, pins []job.ProfilePin) {
+	t.Helper()
+
+	if !slices.Equal(got.Defaulted, defaulted) {
+		t.Errorf("Spec.Defaulted after the restore = %v, want %v", got.Defaulted, defaulted)
+	}
+
+	if !reflect.DeepEqual(got.Profiles, pins) {
+		t.Errorf("Spec.Profiles after the restore = %+v, want %+v", got.Profiles, pins)
 	}
 }
 
@@ -210,7 +226,13 @@ func RunJobInventoryRestore(t *testing.T, h jobtest.Harness, src, dst JobInvento
 		return func() {
 			t.Helper()
 			for _, target := range []JobInventoryStore{src, dst} {
-				_, err := target.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, target))
+				_, err := target.StagePortable(
+					t.Context(),
+					PortableOpener(files),
+					backup.WantOf(sum),
+					descs,
+					StageAs(t, target),
+				)
 				if err != nil {
 					t.Fatalf("stage the job backup: %v", err)
 				}

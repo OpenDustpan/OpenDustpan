@@ -273,8 +273,8 @@ func liveDataError(op durable.Operation) error {
 // StoppedRestoreEnd returns the error text and the report of the row of a
 // restore whose operation op ended with no end write, for FailEndedRestores.
 // After the swap both name the live data, so that the row does not tell the
-// operator to start the restore again. The report then also has the runners
-// that the swap changed. It is nil when the text has no error code.
+// operator to start the restore again. The report then also has the jobs and
+// the runners that the swap changed. It is nil when the text has no error code.
 func StoppedRestoreEnd(op durable.Operation) (string, *DevStripReport) {
 	text, ended, err := EndedRestoreText(op)
 	if err != nil || !ended {
@@ -379,6 +379,7 @@ func permanentRestoreError(err error) bool {
 	for _, sentinel := range []error{
 		ErrCorrupt, ErrSchemaMismatch, ErrSchemaBeforeBaseline, ErrNotFound, ErrInvalidID, ErrFailed,
 		ErrCleanupDeferralLimit, ErrSwapRollbackLimit, ErrLiveDatabaseWide, ErrLiveDatabaseLinked,
+		ErrMaintenanceEnded,
 		ErrDevBackupRefused, ErrDevStripIncomplete, ErrRestoreAccessMismatch, ErrManifestKindInvalid,
 		ErrInvalidRestoreID, ErrKeyUnchecked, ErrPreBackupForeign, ErrPreBackupNotRun, maintenance.ErrActiveWork,
 		principal.ErrNoWorkingBreakGlass, principal.ErrBreakGlassPassword, secret.ErrKeyNotConfigured,
@@ -753,9 +754,13 @@ func auditLostReport(op durable.Operation, ended *DevStripReport) *DevStripRepor
 	return &report
 }
 
-// addSwapChanges reports the held units and changes to jobs, runners and join
-// tokens when a restore fails after its swap. The restored data is already live.
-// A swap record that does not decode does not stop the end of the restore.
+// addSwapChanges adds to end what the swap of op purged and redacted again,
+// what it did with the signing keys of the OIDC issuer, what it changed in the
+// jobs, the runners, the join tokens and the notifications, and what it did
+// with the retracted profile revisions, for a restore that fails after its
+// swap: the restored data is live, so an operator must see what is gone and
+// which runners are active again. A swap record that does not decode does not
+// stop the end of the restore.
 func (s *RestoreService) addSwapChanges(
 	ctx context.Context, op durable.Operation, in restoreInput, end *RestoreEnd,
 ) {
@@ -769,13 +774,14 @@ func (s *RestoreService) addSwapChanges(
 
 	report, err := withSwapChanges(report, op)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "the changes of a failed restore could not be read",
+		s.logger.ErrorContext(ctx, "the swap changes of a failed restore could not be read",
 			slog.String("restore_id", in.ID.String()), slog.String("error", durable.ErrorClass(err)))
 
 		return
 	}
 
-	if report.Jobs != nil || report.Runners != nil || len(report.HeldUnits) > 0 {
+	if report.Jobs != nil || report.Runners != nil || report.Shreds != nil || report.IssuerKeys != nil ||
+		report.Notifications != nil || report.Retractions != nil || len(report.HeldUnits) > 0 {
 		end.DevReport = &report
 	}
 }
@@ -1436,15 +1442,15 @@ func (s *RestoreService) stepEnter(ctx context.Context, sc durable.StepContext, 
 	return nil, nil
 }
 
-// enterOrRecheck enters maintenance mode, or, after a takeover that finds the
-// flag of this restore set and the state maintenance, lists the active work
-// again: work that raced the enter of the earlier holder can still run. A
-// flag that is set while the state is normal means that an operator left
-// maintenance mode after that enter, so the restore enters it again.
+// enterOrRecheck enters maintenance mode, or, after a takeover that finds that
+// this restore holds the mode, lists the active work again: work that raced
+// the enter of the earlier holder can still run. A restore that entered and
+// does not hold the mode lost it to an operator who left maintenance mode, so
+// it enters again, or finds the mode of somebody else on.
 func (s *RestoreService) enterOrRecheck(
 	ctx context.Context, id RestoreID, opts maintenance.EnterOptions,
 ) (maintenance.EnterResult, error) {
-	entered, err := s.live.RestoreMaintenanceEntered(ctx, id)
+	holds, err := s.live.HoldsRestoreMaintenance(ctx, id)
 	if err != nil {
 		return maintenance.EnterResult{
 			Entered:  false,
@@ -1457,24 +1463,7 @@ func (s *RestoreService) enterOrRecheck(
 		)
 	}
 
-	if !entered {
-		return s.maintenance.EnterWith(ctx, opts)
-	}
-
-	state, err := s.maintenance.Get(ctx)
-	if err != nil {
-		return maintenance.EnterResult{
-			Entered:  false,
-			Canceled: nil,
-			Left:     nil,
-		}, fmt.Errorf(
-			"read the installation state for restore %s: %w",
-			id,
-			err,
-		)
-	}
-
-	if state != maintenance.StateMaintenance {
+	if !holds {
 		return s.maintenance.EnterWith(ctx, opts)
 	}
 
@@ -1519,7 +1508,7 @@ func (s *RestoreService) stepPreBackup(ctx context.Context, sc durable.StepConte
 
 	pre, err := s.backups.Await(ctx, in.PreBackupID)
 	if err != nil {
-		return nil, fmt.Errorf("backup live data before restore %s: %w", in.ID, err)
+		return nil, fmt.Errorf("backup live data before restore %s: %w", in.ID, preBackupFailure(err))
 	}
 
 	manifest, err := readManifest(ctx, s.target, pre.ID)
@@ -1898,6 +1887,12 @@ func (s *RestoreService) stepSwap(ctx context.Context, sc durable.StepContext, i
 			return nil, durable.Permanent(wrapped)
 		}
 
+		// Maintenance mode ended after the backup of this restore began, so
+		// no retry can make that backup hold the writes from that time.
+		if errors.Is(err, maintenance.ErrStateChanged) {
+			return nil, durable.Permanent(fmt.Errorf("%w: %w", ErrMaintenanceEnded, wrapped))
+		}
+
 		return nil, wrapped
 	}
 
@@ -2083,6 +2078,10 @@ func (s *RestoreService) afterApplyEntries(
 		entries = append(entries, s.restoreAuditEntry(in, endedJobsAuditObject(in, kept.Jobs)))
 	}
 
+	if !kept.Notifications.Empty() {
+		entries = append(entries, s.restoreAuditEntry(in, endedNotificationsAuditObject(in, kept.Notifications)))
+	}
+
 	for _, object := range devAuditObjects(in.ID, in.BackupID, st.Report) {
 		entries = append(entries, s.restoreAuditEntry(in, object))
 	}
@@ -2129,16 +2128,22 @@ func heldUnitAuditObjects(in restoreInput, units []string) []string {
 }
 
 // endedJobsAuditObject returns the audit object of the count of the jobs that
-// the swap of the restore in ended.
+// the swap of the restore in ended, and of the workspaces that stay locked.
 func endedJobsAuditObject(in restoreInput, jobs JobChanges) string {
 	noun := " jobs"
 	if jobs.Ended() == 1 {
 		noun = " job"
 	}
 
-	return "restore " + in.ID.String() + " ended " + strconv.FormatInt(jobs.Ended(), 10) + noun +
+	text := "restore " + in.ID.String() + " ended " + strconv.FormatInt(jobs.Ended(), 10) + noun +
 		" of backup " + in.BackupID.String() + ", " + strconv.FormatInt(jobs.Failed, 10) +
 		" of them as failed: a person starts a new job to make a new plan"
+
+	if jobs.LockedWorkspaces > 0 {
+		text += "; workspaces locked by a restore: " + strconv.FormatInt(jobs.LockedWorkspaces, 10)
+	}
+
+	return text
 }
 
 // expiredUpdateLeasesAuditObject names the update leases that restore in
@@ -2199,8 +2204,8 @@ func auditFailedOf(op durable.Operation) bool {
 	return r.AuditFailed
 }
 
-// stepLeave leaves the maintenance mode that this restore entered, and
-// confirms the state. The hold of the server keeps maintenance mode.
+// stepLeave leaves the maintenance mode that this restore holds, and confirms
+// the state. The hold of the server keeps maintenance mode.
 func (s *RestoreService) stepLeave(ctx context.Context, sc durable.StepContext, in restoreInput) ([]byte, error) {
 	if in.CheckOnly {
 		return nil, nil
@@ -2228,26 +2233,51 @@ func (s *RestoreService) stepLeave(ctx context.Context, sc durable.StepContext, 
 	return nil, nil
 }
 
-// leave leaves maintenance mode when this restore entered it, and returns
-// the state that the leave step confirms.
+// stateAfterLeave returns the installation state after the leave of restore id.
+// The store keeps the mode when another caller entered it too, so the leave
+// step confirms the state that is on.
+func (s *RestoreService) stateAfterLeave(ctx context.Context, id RestoreID) (maintenance.State, error) {
+	state, err := s.maintenance.Get(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read the installation state for restore %s: %w", id, err)
+	}
+
+	if state == maintenance.StateMaintenance {
+		s.logger.InfoContext(ctx, "The restore does not end maintenance mode, because another caller entered it too. "+
+			"An administrator must leave maintenance mode", slog.String("restore_id", id.String()))
+	}
+
+	return state, nil
+}
+
+// leave leaves maintenance mode when this restore entered it and still holds
+// it, and returns the state that the leave step confirms.
 func (s *RestoreService) leave(
 	ctx context.Context, fence durable.StepFence, id RestoreID, enter RestoreMaintenanceResult,
 ) (maintenance.State, error) {
-	if !enter.Entered {
+	holds, err := s.live.HoldsRestoreMaintenance(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("read the maintenance flag of restore %s: %w", id, err)
+	}
+
+	// Defense in depth: the store refuses a leave of a restore that does not
+	// hold the mode in its transaction too; this check stays so that the step
+	// ends with the state that is on. It does not rely on the store.
+	if !enter.Entered || !holds {
 		// The maintenance mode of an operator stays.
-		state, err := s.maintenance.Get(ctx)
-		if err != nil {
-			return "", fmt.Errorf("read the installation state for restore %s: %w", id, err)
+		state, getErr := s.maintenance.Get(ctx)
+		if getErr != nil {
+			return "", fmt.Errorf("read the installation state for restore %s: %w", id, getErr)
 		}
 
 		return state, nil
 	}
 
-	err := s.maintenance.LeaveWith(ctx, s.writer(fence, id))
+	err = s.maintenance.LeaveWith(ctx, s.writer(fence, id))
 
 	switch {
 	case err == nil:
-		return maintenance.StateNormal, nil
+		return s.stateAfterLeave(ctx, id)
 	case errors.Is(err, maintenance.ErrHeld):
 		return maintenance.StateMaintenance, nil
 	default:
@@ -2394,9 +2424,11 @@ func withPreBackupFindings(report DevStripReport, op durable.Operation) DevStrip
 	return report
 }
 
-// withSwapChanges adds the held units and changes to jobs, runners and join
-// tokens to report. It warns when an empty installation got active runners
-// or open join tokens back from the backup.
+// withSwapChanges returns report with what the swap of op purged and redacted
+// again, what it did with the signing keys of the OIDC issuer, what it changed
+// in the jobs, runners, join tokens, held units and notifications of the
+// backup, what it did with the retracted profile revisions, and the warnings of
+// the changes that need a person.
 func withSwapChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
 	kept, err := swapCountsOf(op)
 	if err != nil {
@@ -2409,6 +2441,23 @@ func withSwapChanges(report DevStripReport, op durable.Operation) (DevStripRepor
 
 	if !kept.Jobs.Empty() {
 		report.Jobs = &kept.Jobs
+	}
+
+	if !kept.Shreds.Empty() {
+		report.Shreds = &kept.Shreds
+	}
+
+	if !kept.IssuerKeys.Empty() {
+		report.IssuerKeys = &kept.IssuerKeys
+		report.Warnings = append(slices.Clone(report.Warnings), kept.IssuerKeys.warnings()...)
+	}
+
+	if !kept.Notifications.Empty() {
+		report.Notifications = &kept.Notifications
+	}
+
+	if !kept.Retractions.Empty() {
+		report.Retractions = &kept.Retractions
 	}
 
 	if kept.Runners.Empty() {

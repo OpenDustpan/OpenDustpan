@@ -192,7 +192,8 @@ func TestLockPassesTheJobOfTheToken(t *testing.T) {
 }
 
 // TestStateWritePassesTheAttemptOfTheToken proves that the job and its attempt reach
-// a state write only from a job token.
+// a state write only from a job token. An access token whose principal names a job gets
+// an ID that no job has and no attempt, so the service refuses it.
 func TestStateWritePassesTheAttemptOfTheToken(t *testing.T) {
 	t.Parallel()
 

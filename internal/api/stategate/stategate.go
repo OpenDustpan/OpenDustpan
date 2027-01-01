@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -242,6 +243,11 @@ func EffectiveOf(g Guard) Effective {
 
 	return Effective{Mode: ModeOn, Reason: ReasonOn, Checked: CheckedPaths(), Unchecked: UncheckedPaths()}
 }
+
+// StateReadTimeout is the longest time that an adapter reads the body of a
+// state write that meets the gates. The read is part of the gate decision, so
+// a client that sends slowly cannot hold the decision open.
+const StateReadTimeout = 30 * time.Second
 
 // Write is one write of state that an adapter asks about.
 type Write struct {
@@ -591,10 +597,31 @@ func stateUnreadable(cause error) *gate.RefusalError {
 	// also stay gate.limit without this branch. This branch does not rely on
 	// that ranking.
 	if errors.Is(cause, gate.ErrLimit) {
-		return &gate.RefusalError{Err: cause, Record: "", Messages: []string{StateUnreadableText}, Job: nil}
+		return &gate.RefusalError{Err: cause, Record: "", Messages: unreadableMessages(cause), Job: nil}
 	}
 
-	return unavailable(cause, "", StateUnreadableText)
+	refused := unavailable(cause, "", StateUnreadableText)
+	refused.Messages = unreadableMessages(cause)
+
+	return refused
+}
+
+// Reasoner is an error of an adapter that can say, for a person, why it did not
+// read a state. The text holds no value of the state.
+type Reasoner interface {
+	error
+
+	Reason() string
+}
+
+// unreadableMessages returns the messages of a write whose state the adapter
+// could not read: the fixed text, and the reason when the adapter gives one.
+func unreadableMessages(cause error) []string {
+	if why, ok := errors.AsType[Reasoner](cause); ok {
+		return []string{StateUnreadableText, "Reason: " + why.Reason() + "."}
+	}
+
+	return []string{StateUnreadableText}
 }
 
 // storeCannotRecord returns the Outcome of a write that the binary cannot
@@ -738,6 +765,9 @@ type refusalEntry struct{ code, reason, cause string }
 // newRefusalEntry returns the entry of the refusal refused with code.
 func newRefusalEntry(refused error, code string) refusalEntry {
 	e := refusalEntry{code: code, reason: "state.write refused with " + code, cause: code}
+	if why, ok := errors.AsType[Reasoner](refused); ok {
+		e.reason += ": " + errcode.OneLine(why.Reason())
+	}
 	if errors.Is(refused, gate.ErrPassRefused) {
 		// A pass that someone else sends, or sends again, must differ from
 		// a plain refusal in the audit log.

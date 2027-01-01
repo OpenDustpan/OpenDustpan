@@ -128,6 +128,18 @@ type settingsResponse struct {
 	UpdatedAt string        `json:"updatedAt"`
 	Settings  settingsBody  `json:"settings"`
 	Effective effectiveBody `json:"effective"`
+	// Approved is the code location that the unit may give its profiles to.
+	Approved approvedBody `json:"approvedLocation"`
+	// ApprovalNotice says that the effective code location waits for an approval.
+	// It is empty when the approved location is the effective one.
+	ApprovalNotice string `json:"approvalNotice"`
+}
+
+// approvedBody is the approved code location of a unit. Both fields are empty
+// when no location is approved.
+type approvedBody struct {
+	Connection string `json:"connection"`
+	Repository string `json:"repository"`
 }
 
 // sentBool is a JSON boolean of a request that knows if the body has it.
@@ -319,6 +331,8 @@ type bulkResult struct {
 	Status  string     `json:"status"`
 	Version int64      `json:"version"`
 	Error   *bulkError `json:"error,omitempty"`
+	// ApprovalNotice is the text of settingsResponse.ApprovalNotice.
+	ApprovalNotice string `json:"approvalNotice,omitempty"`
 }
 
 // bulkResponse holds one result for each unit of the request, in its order.
@@ -365,6 +379,7 @@ func (b *settingsBody) toSettings(unit identity.Object) (unitsettings.Settings, 
 		Steps:          steps,
 		Version:        0,
 		UpdatedAt:      time.Time{},
+		Approved:       unitsettings.ApprovedLocation{Connection: "", Repository: ""}, Approval: nil,
 	}, nil
 }
 
@@ -457,7 +472,7 @@ func wireTime(t time.Time) string {
 }
 
 // settingsOf makes the answer from a view.
-func settingsOf(v *unitsettingssvc.View) settingsResponse {
+func settingsOf(v *unitsettingssvc.View, notice string) settingsResponse {
 	s := &v.Settings
 	e := &v.Effective
 
@@ -497,5 +512,7 @@ func settingsOf(v *unitsettingssvc.View) settingsResponse {
 			},
 			ExecutionProfile: str(e.ExecutionProfile),
 		},
+		Approved:       approvedBody{Connection: s.Approved.Connection, Repository: s.Approved.Repository},
+		ApprovalNotice: notice,
 	}
 }

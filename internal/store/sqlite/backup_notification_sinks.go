@@ -101,7 +101,7 @@ func sqliteOutboxBackupTables() []sqliteBackupTable {
 				"contact",
 				sinkColPrincipal,
 				backupColState,
-				"attempts",
+				backupColAttempts,
 				backupColCreatedAtMs,
 				"redeliveries",
 				"next_at_ms",

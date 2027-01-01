@@ -164,7 +164,7 @@ func TestAgentProbeUsageHostileRestore(t *testing.T) {
 
 	files, sum, descs := storetest.PortableFiles(t, src)
 	_, err := dst.StagePortable(
-		t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, dst),
+		t.Context(), storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, dst),
 	)
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("stage = %v, want ErrCorrupt", err)

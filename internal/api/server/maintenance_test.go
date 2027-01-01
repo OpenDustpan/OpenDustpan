@@ -527,7 +527,12 @@ func TestEnterMaintenanceListsCanceledWorkWhenForceGivesUp(t *testing.T) {
 
 	fake := newFakeMaintenance(maintenance.StateNormal)
 	fake.enterErr = fmt.Errorf("enter: %w", &maintenance.ActiveWorkError{
-		Work: []string{"pulumi:acme/web/racer3"}, HasJobs: false, Canceled: []string{"pulumi:acme/web/prod"},
+		Work: []string{
+			"pulumi:acme/web/racer3",
+		},
+		HasJobs:  false,
+		Canceled: []string{"pulumi:acme/web/prod"},
+		StaysOn:  false,
 	})
 	handler := newMaintenanceHandler(t, fake)
 

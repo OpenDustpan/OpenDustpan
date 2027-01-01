@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/noprofiles"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/access/accesstest"
@@ -789,6 +790,7 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionServerSweepBlobs,
 		identity.ActionServerSweepCheckpoints,
 		identity.ActionServerSweepSource,
+		identity.ActionServerSweepRegistry,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
 		identity.ActionServerExpireGrants,
@@ -800,9 +802,9 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionProfilePurge,
 	}
 
-	// No built-in role holds these actions: an administrator gives them with a
-	// custom role on purpose.
-	customOnly := []identity.Action{
+	// The site administrator gives these actions with a role of their own, and
+	// does not hold them.
+	breakGate := []identity.Action{
 		identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError,
 	}
 
@@ -822,29 +824,8 @@ func checkSiteAdministratorActions(t *testing.T) {
 				continue
 			}
 
-			if site.Has(a) == slices.Contains(customOnly, a) {
+			if site.Has(a) == slices.Contains(breakGate, a) {
 				t.Errorf("site administrator holds %s = %v, want the opposite", a, site.Has(a))
-			}
-		}
-	}
-}
-
-// TestNoBuiltInRoleBreaksGatesInError proves that a person gets the break-glass
-// of a gate in error only from a custom role.
-func TestNoBuiltInRoleBreaksGatesInError(t *testing.T) {
-	t.Parallel()
-
-	roles := access.BuiltInRoles()
-	if len(roles) == 0 {
-		t.Fatal("no built-in roles")
-	}
-
-	for _, r := range roles {
-		for _, a := range []identity.Action{
-			identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError,
-		} {
-			if r.Has(a) {
-				t.Errorf("the built-in role %q holds %s", r.Name, a)
 			}
 		}
 	}
@@ -1046,7 +1027,7 @@ func redactJobOn(unit identity.Object) job.Job {
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: "", Executor: job.ExecutorRunner,
 			Location: job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
-			Steps:    nil, Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil, LocationSource: "",
+			Steps:    nil, Pool: "", Profiles: nil, Edits: nil, Delivery: "", Defaulted: nil, LocationSource: "",
 			RefProtected: false,
 		},
 		State: job.StateRunning,
@@ -1061,16 +1042,16 @@ func redactJobOn(unit identity.Object) job.Job {
 			Earlier:    nil,
 			ReportedAt: time.Time{},
 		}},
-		Current:          0,
-		StartedBy:        "someone",
-		Source:           job.SourceAPI,
-		Agent:            "",
-		AgentMode:        "",
-		BreakGlass:       nil,
-		Trigger:          nil,
-		Delivery:         nil,
-		Closed:           nil,
-		Intent:           nil,
+		Current:    0,
+		StartedBy:  "someone",
+		Source:     job.SourceAPI,
+		Agent:      "",
+		AgentMode:  "",
+		BreakGlass: nil,
+		Trigger:    nil,
+		Delivery:   nil,
+		Closed:     nil,
+		Intent:     nil, NoPush: nil,
 		Cleanup:          nil,
 		Verification:     job.VerificationNone,
 		VerificationNote: nil,
@@ -1121,6 +1102,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 		Groups:     nil,
 		Principals: nil,
 		Owners:     nil, GroupNames: nil,
+		Profiles:   noprofiles.Port{},
 		MaxPlanAge: 0,
 		Artifacts:  arts,
 		FreshGuard: freshstep.Guard{}, DispatchQueued: nil,

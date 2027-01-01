@@ -3,10 +3,14 @@ package storetest
 import (
 	"context"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // RestoreKind is one kind of restore.
@@ -90,10 +94,11 @@ func testRestoreKindsLeaveTheSameData(t *testing.T, newStore RestoreFactory) {
 
 	src := newStore(t)
 	if _, ok := src.(TableDumper); !ok {
-		t.Skip("the store reads no table by name")
+		skipPartialStore(t, src)
+		t.Fatal("the store reads no table by name")
 	}
 
-	seedBackupStore(t, src)
+	seed := seedBackupStore(t, src)
 
 	from := portableRestoreStores(t, src, newStore(t)).src
 	sink, sum, files := exportPortable(t, from)
@@ -114,7 +119,7 @@ func testRestoreKindsLeaveTheSameData(t *testing.T, newStore RestoreFactory) {
 			EnteredMaintenance: false, MigratingAt: chainAt(), LogReplaced: false,
 		})
 
-		if _, err := s.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, s)); err != nil {
+		if _, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s)); err != nil {
 			t.Fatalf("stage the backup: %v", err)
 		}
 
@@ -123,7 +128,10 @@ func testRestoreKindsLeaveTheSameData(t *testing.T, newStore RestoreFactory) {
 		ApplyStagedAs(t, s, kind)
 		checkRestoredTables(t, s, kind, want)
 
-		after = append(after, dumpTables(t, s, sameInEachKind()))
+		dump := dumpTables(t, s, sameInEachKind())
+		dump[deliveryTable] = withoutEndTime(t, s, seed.acme.Name, dump[deliveryTable])
+
+		after = append(after, dump)
 	}
 
 	for _, table := range sameInEachKind() {
@@ -132,6 +140,35 @@ func testRestoreKindsLeaveTheSameData(t *testing.T, newStore RestoreFactory) {
 				kinds[0].Name, after[0][table], kinds[1].Name, after[1][table])
 		}
 	}
+}
+
+// withoutEndTime returns rows, the dump of the deliveries of s, with a fixed text
+// in the place of the time at which the restore ended the seeded delivery. Each
+// restore has its own time.
+func withoutEndTime(t *testing.T, s RestoreStore, acme namespace.Name, rows []string) []string {
+	t.Helper()
+
+	delivery, ok := seededDelivery(t, s, acme)
+	if !ok {
+		return rows
+	}
+
+	if delivery.State != notify.DeliverySkipped || delivery.DeliveredAt.IsZero() {
+		t.Fatalf("the restored delivery = %+v, want it skipped, with the time of the restore", delivery)
+	}
+
+	at := strconv.FormatInt(delivery.DeliveredAt.UnixMilli(), 10)
+	if n := strings.Count(strings.Join(rows, "\n"), at); n != 1 {
+		t.Fatalf("the deliveries hold the time of the restore %d times, want 1: %q", n, rows)
+	}
+
+	out := make([]string, 0, len(rows))
+
+	for _, row := range rows {
+		out = append(out, strings.Replace(row, at, "the time of the restore", 1))
+	}
+
+	return out
 }
 
 // sameInEachKind lists the tables whose rows do not depend on the kind of the
@@ -231,5 +268,38 @@ func checkRestoredTables(t *testing.T, s RestoreStore, kind RestoreKind, want ta
 			t.Errorf("%s: control table %s = %q, want %q",
 				kind.Name, table, rows, want[table])
 		}
+	}
+}
+
+// SaveForRestore exports a backup of s and returns the function that restores
+// it into s. A test of a service on a real store uses it.
+func SaveForRestore(t *testing.T, s PortableRestoreStore) func(t *testing.T, kind RestoreKind) {
+	t.Helper()
+
+	sink, sum, files := exportPortable(t, s)
+
+	return func(t *testing.T, kind RestoreKind) {
+		t.Helper()
+
+		if _, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s)); err != nil {
+			t.Fatalf("stage portable backup: %v", err)
+		}
+
+		ApplyStagedAs(t, s, kind)
+	}
+}
+
+// partialStore is a store of a test that lacks ports by design, such as the
+// store in memory of the tests of this package.
+type partialStore interface{ PartialStore() }
+
+// skipPartialStore skips the test when s is a partialStore, and does nothing for
+// each other store. The caller fails the test after it, so a real store that
+// lacks a port cannot pass a case that it did not run.
+func skipPartialStore(t *testing.T, s any) {
+	t.Helper()
+
+	if _, ok := s.(partialStore); ok {
+		t.Skip("a partial store of a test lacks the port of this case")
 	}
 }

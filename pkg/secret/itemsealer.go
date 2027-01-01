@@ -422,7 +422,7 @@ func (s *ItemKeySealer) openItemKey(ctx context.Context, ref ItemRef) ([]byte, I
 
 	// Defense in depth: unwrapKey checks the wrapper ID too. This check stays
 	// so that a key of another wrapper reads no namespace and no blob.
-	if rec.WrapperID != s.wrapper.ID() {
+	if !Holds(s.wrapper, rec.WrapperID) {
 		return nil, "", fmt.Errorf("%w: key of %s is wrapped by %q, server holds %q",
 			ErrDecrypt, ref, rec.WrapperID, s.wrapper.ID())
 	}

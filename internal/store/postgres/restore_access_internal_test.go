@@ -114,7 +114,7 @@ func TestKeepAccessHoldsShareLocksAcrossSwap(t *testing.T) {
 		t.Fatalf("export portable: %v", err)
 	}
 
-	if _, err := s.StagePortable(ctx, sink.read, sum, files, storetest.StageAs(t, s)); err != nil {
+	if _, err := s.StagePortable(ctx, sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s)); err != nil {
 		t.Fatalf("stage portable: %v", err)
 	}
 
@@ -181,7 +181,7 @@ func TestStagePortableRefusesPlacementRuleOfAnotherNamespace(t *testing.T) {
 
 	files = placementRulesOfAnotherNamespace(t, sink, files, seed.alpha.Name.String())
 
-	_, err = s.StagePortable(t.Context(), sink.read, sum, files, storetest.StageAs(t, s))
+	_, err = s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s))
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("stage the backup with a rule of another namespace = %v, want ErrCorrupt", err)
 	}

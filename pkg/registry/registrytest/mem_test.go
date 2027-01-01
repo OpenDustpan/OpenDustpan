@@ -256,6 +256,7 @@ func newMem() registrytest.Harness {
 		ExpireHolds:    func(*testing.T) { m.Expire() },
 		ExpireClaims:   func(*testing.T) { clock = clock.Add(time.Hour) },
 		DamageReleases: nil,
+		DamageCursor:   func(*testing.T) { m.Damage("no key") },
 		Maintenance:    nil,
 		HoldRows: func(_ *testing.T, name namespace.Name) []memholds.Row {
 			return m.Rows(name)
@@ -528,6 +529,31 @@ func (m *mem) ListUnflagged(ctx context.Context, addr registry.Address) ([]regis
 		version := rel.Version
 		return len(m.flagged[key{addr, version}]) > 0
 	}), nil
+}
+
+func (m *mem) PluginNamespaces(
+	_ context.Context, name string, after namespace.Name, limit int,
+) ([]namespace.Name, error) {
+	if err := registry.CheckPluginNamespacesPage(name, after, limit); err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := []namespace.Name{}
+
+	for k := range m.releases {
+		a := k.addr
+		if a.Kind == registry.KindPlugin && a.Name == name && a.Namespace > after &&
+			!slices.Contains(out, a.Namespace) {
+			out = append(out, a.Namespace)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out[:min(limit, len(out))], nil
 }
 
 // named reports whether a release of the namespace id names the hash.

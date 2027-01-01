@@ -114,6 +114,11 @@ const (
 	// a backup, so the rows are not in it.
 	TableSourceSnapshots = "source_snapshots"
 	TableLocalUserResets = "local_user_resets"
+	// TableMFAEnrollmentCodes holds the digests of the open enrollment codes.
+	// A backup leaves it out and a restore leaves it empty: a restored code
+	// that a person used after the backup would work again. An administrator
+	// issues a new code after a restore.
+	TableMFAEnrollmentCodes = "mfa_enrollment_codes"
 	// TableMFAPendingSignIns holds the pending sign-ins that wait for a
 	// second factor. A row lives for minutes, so a backup leaves it out and a
 	// restore cancels each pending sign-in.
@@ -132,6 +137,10 @@ const (
 	// backup leaves it out. A restore empties it: a publish from before the
 	// restore then holds nothing, and the store refuses its release.
 	TableRegistryBlobHolds = "registry_blob_holds"
+	// TableRegistrySweepCursor holds the place of the walk of the registry
+	// sweep. A restore empties it, so the next walk reads each namespace of the
+	// restored data.
+	TableRegistrySweepCursor = "registry_sweep_cursor"
 	// TableSessionKeys holds the session key versions, wrapped by the
 	// key-encryption key. A backup leaves it out, and a restore empties it:
 	// the running server then makes a new ring, so each session and each
@@ -332,6 +341,8 @@ var Tables = []string{
 	"item_keys",
 	"redactions",
 	"redaction_targets",
+	"tombstones",
+	"tombstone_targets",
 	"settings",
 	"settings_state",
 	"self_service_blueprints",
@@ -480,8 +491,7 @@ type Summary struct {
 const BaselineSchemaVersion = 168
 
 // EndedWithoutFinishText is the error text of a backup row that
-// Registry.FailEndedBackups marks failed when its operation holds no error
-// text, for example after a cancel.
+// Registry.FailEndedBackups marks failed, for example after a cancel.
 const EndedWithoutFinishText = "the backup operation ended before the backup finished"
 
 // RestoredRunningText is the error text of a backup row that a restore
@@ -594,23 +604,22 @@ type Registry interface {
 	StartBackupClaimed(
 		ctx context.Context, r Record, start durable.StartRequest, claim durable.StartClaim,
 	) (durable.Operation, error)
-	// FinishBackup moves the running backup id to state, which is
-	// StateSucceeded or StateFailed, with the error text and the end time,
-	// and records the step f.Step, in one transaction that checks the claim
-	// of f first. When state is StateSucceeded, attempt is the attempt of
-	// the manifest that the caller checked, and the transaction refuses the
-	// finish when the row records another attempt: the row can end only on
-	// the attempt that it names, and it keeps the attempt that it holds. It
-	// returns the finished row. It returns durable.ErrClaimLost when f is
-	// not the live claim or when the row records another attempt,
-	// durable.ErrCanceled after a cancel, and durable.ErrStepDone when the
-	// operation already recorded the step; then it changes nothing. It
-	// returns ErrNotFound if id does not exist, and ErrNotRunning if the row
-	// is not running or state is another state; then it records no step.
-	// Callers must handle the result.
-	FinishBackup(
-		ctx context.Context, f durable.StepFence, id ID, state State, errText string, endedAt time.Time, attempt string,
-	) (Record, error)
+	// FinishBackup ends the running backup id as end says and records the step
+	// f.Step, in one transaction that checks the claim of f first. An end with
+	// a failure moves the row to StateFailed, and the same transaction appends
+	// the audit entry of FailedEntry to the log of the installation: no failed
+	// row is without its entry. Any other end moves the row to StateSucceeded.
+	// Then end.Attempt is the attempt of the manifest that the caller checked,
+	// and the transaction refuses the finish when the row records another
+	// attempt: the row can end only on the attempt that it names, and it keeps
+	// the attempt that it holds. It returns the finished row. It returns
+	// durable.ErrClaimLost when f is not the live claim or when the row records
+	// another attempt, durable.ErrCanceled after a cancel, and
+	// durable.ErrStepDone when the operation already recorded the step; then it
+	// changes nothing. It returns ErrNotFound if id does not exist, and
+	// ErrNotRunning if the row is not running; then it records no step and
+	// appends no entry. Callers must handle the result.
+	FinishBackup(ctx context.Context, f durable.StepFence, id ID, end End) (Record, error)
 	// RecordBackupAttempt stores attempt, the claim fencing token of the
 	// holder that runs the write step, as the attempt of the running backup
 	// id, and records the step f.Step, in one transaction that checks the
@@ -628,10 +637,15 @@ type Registry interface {
 	) error
 	// FailEndedBackups marks failed each running row whose operation ended
 	// failed or canceled without a finish write, for example after too many
-	// holders stopped. The error text is the last error of the operation. It
-	// returns the number of rows that it changed. A row whose operation runs
-	// or waits stays as it is.
-	FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error)
+	// holders stopped. The same transaction sets the error text to that of
+	// StoppedFailure and appends the FailedEntry of that failure for each row.
+	// It returns the IDs of the rows that it changed. A row
+	// whose operation runs or waits stays as it is.
+	FailEndedBackups(ctx context.Context, endedAt time.Time) ([]ID, error)
+	// LastGoodBackup returns the newest end time of a backup that succeeded and
+	// that no restore started. It returns the zero time when no such backup
+	// exists.
+	LastGoodBackup(ctx context.Context) (time.Time, error)
 }
 
 // Inspector lists the tables that the schema holds. The conformance suite

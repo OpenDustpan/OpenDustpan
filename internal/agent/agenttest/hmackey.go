@@ -425,7 +425,7 @@ type KeyRestoreStore interface {
 	KeyStore
 
 	StagePortable(
-		ctx context.Context, open backup.PortableOpener, sum backup.Summary, files []backup.PortableFile,
+		ctx context.Context, open backup.PortableOpener, want backup.StageWant, files []backup.PortableFile,
 		stage backup.StageOptions,
 	) (backup.Summary, error)
 	ApplyStaging(ctx context.Context) error

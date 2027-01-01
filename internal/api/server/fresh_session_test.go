@@ -53,7 +53,7 @@ func (f accessFixture) sessionWith(
 
 	sess, secret, err := f.sessions.Start(t.Context(), entry, session.Start{
 		AuthTime: authTime, PrincipalID: "prn-" + subject, Provider: provider, SourceIP: "192.0.2.1",
-		UserAgent: "test", Generation: 0, Stored: false, Reason: "", Alert: nil,
+		UserAgent: "test", Generation: 0, Stored: nil, Reason: "", Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start the session of %s: %v", subject, err)
@@ -212,6 +212,7 @@ func (s storeSessions) seedTester(t *testing.T) {
 // signIn returns the sign-in configuration that reads these sessions.
 func (s storeSessions) signIn() *apiserver.SignIn {
 	return &apiserver.SignIn{
+		Directories:         nil,
 		Rebind:              nil,
 		CASAllowedRanges:    nil,
 		HeaderAllowedRanges: nil,
@@ -236,7 +237,7 @@ func (s storeSessions) signIn() *apiserver.SignIn {
 		PasskeySignIn:       nil,
 		PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
 		PasskeyLimiter: nil,
-		SecondFactor:   nil, MFA: nil,
+		SecondFactor:   nil, MFA: nil, EnrollmentCodes: nil, TOTPEnrollment: nil,
 	}
 }
 
@@ -259,7 +260,7 @@ func (s storeSessions) start(t *testing.T, req *http.Request, age time.Duration)
 
 	sess, secret, err := s.svc.Start(t.Context(), entry, session.Start{
 		AuthTime: at.Add(-age), PrincipalID: "prn-tester", Provider: "corp", SourceIP: "192.0.2.1",
-		UserAgent: "test", Generation: 0, Stored: false, Reason: "", Alert: nil,
+		UserAgent: "test", Generation: 0, Stored: nil, Reason: "", Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start the session of tester: %v", err)

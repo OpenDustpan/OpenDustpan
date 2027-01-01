@@ -27,6 +27,7 @@ Changed by:
 - ADR 456 changes decision 4: `change` has a flag, and `paths` holds the changed
   paths.
 - ADR 456 changes decision 13: `paths.changed` replaces `change.paths`.
+- ADR 467 changes decision 4: `principal.credential` also takes `server`.
 
 ## Context
 

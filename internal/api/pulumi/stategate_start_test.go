@@ -332,7 +332,7 @@ func TestUpdateStartLifetime(t *testing.T) {
 
 		f := newUpdateFixtureWithAuthenticator(t, allowAll(), machineAuthenticator{}, fixtureOptions{
 			manual: nil, jobs: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil,
-			guard: guard(), placer: nil, placement: nil,
+			guard: guard(), placer: nil, placement: nil, gate: nil,
 		})
 		startExpired(t, f, "", stack.StatusNotStarted)
 	})

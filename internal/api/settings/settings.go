@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/profileattachsvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
@@ -35,6 +36,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
@@ -101,6 +103,22 @@ type Config struct {
 	// Records keeps the replay records of the items of a bulk call. Nil makes
 	// a bulk call with the header answer 400.
 	Records idempotency.Store
+	// Coverage checks a change of the code location of a unit that a profile
+	// covers. Nil is a server with no profiles: the handler then approves no
+	// location, so no job of the unit can get a profile later.
+	Coverage Coverage
+}
+
+// Coverage checks the actions on the profiles that cover a unit.
+// *profileattachsvc.Service satisfies it.
+type Coverage interface {
+	// CoversUnit reports whether any profile covers unit.
+	CoversUnit(ctx context.Context, unit identity.Object) (bool, error)
+
+	// CheckLocation returns the IDs of the attachments that cover unit, or the
+	// refusal of the first action that the caller lacks.
+	CheckLocation(ctx context.Context, checks profileattachsvc.LocationChecks, unit identity.Object,
+	) ([]string, error)
 }
 
 // Handler serves the unit settings API under /api/dustpan/v1/.
@@ -121,6 +139,7 @@ type Handler struct {
 	routes    []Route
 	idem      *idempotent.Middleware
 	records   idempotency.Store
+	coverage  Coverage
 }
 
 // NewHandler returns a Handler. Every Config field except Sessions and
@@ -166,6 +185,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		routes:      nil,
 		idem:        cfg.Idempotency,
 		records:     cfg.Records,
+		coverage:    cfg.Coverage,
 	}
 
 	h.routes = h.buildRoutes()
@@ -245,11 +265,17 @@ func (h *Handler) writer() problem.Writer {
 	return problem.Writer{Logger: h.logger, KeepDenied: keepDenied, Classify: classify}
 }
 
-// keepDenied adds the field that triggered the refusal and the step that helps
-// to the answer to a caller who lacks the action on the Git host connections: a
+// keepDenied answers a refused change of the code location with its own text,
+// which names the actions and, for a caller who may read it, the profile. It
+// also adds the field that triggered the refusal and the step that helps to
+// the answer to a caller who lacks the action on the Git host connections: a
 // person who manages one unit can meet this refusal, and cannot see who holds
 // the right to grant the action. Every other denial keeps the shared answer.
 func keepDenied(err error) (problem.Problem, bool) {
+	if denied, ok := errors.AsType[*profileattachsvc.LocationDeniedError](err); ok {
+		return problem.New(http.StatusForbidden, errcode.AccessDenied, denied.Error()), true
+	}
+
 	var none problem.Problem
 
 	denial, ok := errors.AsType[*identity.DeniedError](err)
@@ -303,8 +329,14 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errIfMatchInvalid):
 		return problem.New(http.StatusBadRequest, errcode.RequestIfMatchInvalid, errIfMatchInvalid.Error()), true
 	case errors.Is(err, unitsettings.ErrConflict):
-		return problem.New(http.StatusPreconditionFailed, errcode.RequestPreconditionFailed,
-			"the settings changed since the version that you read: read them again"), true
+		return problem.New(
+			http.StatusPreconditionFailed,
+			errcode.RequestPreconditionFailed,
+			"the settings, the default connection or the attached profiles changed since your read: read them again",
+		), true
+	case errors.Is(err, profile.ErrInvalid):
+		return problem.New(http.StatusConflict, errcode.ProfileInvalid, "a profile attachment of this unit has "+
+			"stored values that are not valid: remove it, then change the code location"), true
 	case errors.Is(err, errBulkSize):
 		return problem.New(http.StatusBadRequest, errcode.UnitSettingsBulkSize, errBulkSize.Error()), true
 	}

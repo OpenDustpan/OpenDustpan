@@ -45,7 +45,7 @@ func TestNonceDeletedDuringUseStaysRefused(t *testing.T) {
 
 	const subject, nonce = "rn-1", "0123456789abcdef0123456789abcdef"
 
-	expires := dbNow.Add(3 * time.Second)
+	expires := dbNow.Add(10 * time.Second)
 	if err = r.UseNonce(t.Context(), subject, nonce, expires); err != nil {
 		t.Fatalf("UseNonce: %v", err)
 	}

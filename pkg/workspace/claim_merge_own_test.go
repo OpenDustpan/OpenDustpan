@@ -60,18 +60,22 @@ type snapshot struct {
 	want error
 }
 
-func uploadSnapshot(ctx context.Context, f fixture, s *snapshot) (workspace.StateVersion, error) {
+func uploadSnapshot(ctx context.Context, t *testing.T, f fixture, s *snapshot) (workspace.StateVersion, error) {
+	t.Helper()
+
 	cur, err := f.svc.Current(ctx, f.ws.ID)
 	if err != nil {
 		return workspace.StateVersion{}, err
 	}
 
 	setJobLock(f, s.job)
-	content := strings.Replace(s.content, `"serial":2`, fmt.Sprintf(`"serial":%d`, cur.Serial+1), 1)
+	// OpenTofu declares the serial of the document that it uploads.
+	serial := cur.Serial + 1
+	content := strings.Replace(s.content, `"serial":2`, fmt.Sprintf(`"serial":%d`, serial), 1)
 	jctx := asAttempt(ctx, s.job, s.attempt)
 
 	pending, err := f.svc.BeginState(
-		jctx, f.ws.ID, "alice", newState("l1", cur.Serial+1, content), authority(forcedOnly(), nil),
+		jctx, f.ws.ID, "alice", newState("l1", serial, content), authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		return workspace.StateVersion{}, err
@@ -181,7 +185,7 @@ func checkSnapshots(t *testing.T, f fixture, uploads []snapshot, want []string) 
 	t.Helper()
 
 	for i := range uploads {
-		if _, err := uploadSnapshot(t.Context(), f, &uploads[i]); !errors.Is(err, uploads[i].want) {
+		if _, err := uploadSnapshot(t.Context(), t, f, &uploads[i]); !errors.Is(err, uploads[i].want) {
 			t.Fatalf("upload %d = %v, want %v", i, err, uploads[i].want)
 		}
 	}
@@ -216,7 +220,7 @@ func TestMergeStateUpload_AnotherWriterAfterTheSnapshot(t *testing.T) {
 
 			first := snapshot{"job-a", identity.NewJobAttempt("op-a", 1), abc(a1, b0, ""), nil}
 
-			sv, err := uploadSnapshot(t.Context(), f, &first)
+			sv, err := uploadSnapshot(t.Context(), t, f, &first)
 			if err != nil {
 				t.Fatalf("first snapshot: %v", err)
 			}

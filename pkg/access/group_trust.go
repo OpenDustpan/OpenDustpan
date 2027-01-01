@@ -207,11 +207,33 @@ func (s *Service) coverGroup(
 	}
 
 	proof, missing, err := newCoverProof(ctx, holder, target)
-	if err != nil || len(missing) > 0 {
-		refusal := groupReachRefusal(groupID, missing, err)
-		refusal.text += target.DisabledText(ctx, holder, missing)
+	if err != nil {
+		return groupReachRefusal(groupID, nil, err)
+	}
 
-		return refusal
+	if len(missing) > 0 {
+		// The trust decides who gets the grants of the group. So a person who
+		// can give the break-glass of a gate in error can also change the trust
+		// of a group that holds it. Each other missing action refuses.
+		left, err := s.withoutGrantableBreakGate(ctx, caller, slices.Clone(missing))
+		if err != nil || len(left) > 0 {
+			refusal := groupReachRefusal(groupID, missing, err)
+			refusal.text += target.DisabledText(ctx, holder, missing)
+
+			return refusal
+		}
+
+		// A new member also gets what the group reaches as a service principal,
+		// and no grant of the group shows that. A grant of the group itself does
+		// not help: a later revoke would leave the trust and the hidden path.
+		if hidden := target.throughPrincipals(missing); len(hidden) > 0 {
+			refusal := groupReachRefusal(groupID, missing, nil)
+			refusal.text += target.DisabledText(ctx, holder, missing)
+
+			return WithBreakGlassHint(ctx, refusal, holder, target, hidden)
+		}
+
+		return nil
 	}
 
 	// Defense in depth: the missing actions above are empty only when the

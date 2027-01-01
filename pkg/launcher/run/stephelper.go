@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/job"
@@ -73,14 +74,7 @@ func (r *phaseRun) openToolHelper(
 		return nil, fmt.Errorf("%w: the server URL of the job is not valid", ErrStepRefused)
 	}
 
-	creds, err := r.askCredentials(ctx, step.Name)
-	if err != nil {
-		return nil, err
-	}
-
-	// The git token goes to the masks first: no later line of this function
-	// runs with a git token that the log does not mask.
-	git, err := r.stepGitCredential(ctx, step, creds.Git, log)
+	creds, git, err := r.stepCredentials(ctx, step, log)
 	if err != nil {
 		return nil, err
 	}
@@ -100,6 +94,11 @@ func (r *phaseRun) openToolHelper(
 	}
 
 	err = r.addToolFiles(sDir, creds.Token, step.Env, files)
+	if err != nil {
+		return nil, err
+	}
+
+	err = r.addProfile(step, &creds, files, cmd, log)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +140,37 @@ func (r *phaseRun) askCredentials(ctx context.Context, step string) (protocol.Cr
 	}
 
 	return creds, nil
+}
+
+// stepCredentials asks the server for the credentials of a tool step. It masks the
+// git token and keeps the profile secrets for masking in later steps.
+func (r *phaseRun) stepCredentials(
+	ctx context.Context, step *protocol.Step, log launcher.Masker,
+) (protocol.CredentialsResponse, gitCredential, error) {
+	var none protocol.CredentialsResponse
+	creds, err := r.askCredentials(ctx, step.Name)
+	if err != nil {
+		return none, gitCredential{}, err
+	}
+
+	// The git token goes to the masks first: no later line of this function
+	// runs with a git token that the log does not mask.
+	git, err := r.stepGitCredential(ctx, step, creds.Git, log)
+	if err != nil {
+		return none, gitCredential{}, err
+	}
+
+	if !slices.Equal(creds.Profiles, r.sess.Assignment.Profiles) {
+		return none, gitCredential{}, fmt.Errorf(
+			"%w: the server did not open the profiles of the job",
+			ErrProfileValues,
+		)
+	}
+
+	// The masks stay for the later steps before a file exists.
+	r.keepProfileMasks(&creds)
+
+	return creds, git, nil
 }
 
 // closeHelperAfter closes the helper after a failure and returns the failure.

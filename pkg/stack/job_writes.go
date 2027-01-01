@@ -9,11 +9,15 @@ import (
 )
 
 // ErrJobWrite reports a job that may not write the stack: a mutating update, a
-// cancel, any change of tags or an encryption. It wraps identity.ErrJobTokenWrite.
+// cancel, tag change or encryption, or that may not use the lease of its update. It wraps
+// identity.ErrJobTokenWrite.
+//
+// Code rule: docs/reference/code-rules.md lists it.
 var ErrJobWrite = fmt.Errorf("%w: the job may not write the stack", identity.ErrJobTokenWrite)
 
 // jobWrites is the job model of a write to a stack. The services ask it before
-// the start of each mutating update and before each cancel that names a job.
+// the start of each mutating update, before each cancel that names a job, and with each
+// use of the lease of an update that a job started.
 type jobWrites interface {
 	// CheckStateWrite returns nil when the job jobID holds the stack id and its
 	// current phase passed the apply decision. It returns an error that wraps
@@ -21,6 +25,10 @@ type jobWrites interface {
 	// that does not exist and for an empty ID. Any other error means that the
 	// answer is not known, and it refuses the write too.
 	CheckStateWrite(ctx context.Context, jobID string, id ID) error
+	// CheckLease returns nil when the job jobID holds the stack id and its credentials
+	// did not end. They end with the job, and a time after its cancel. The errors are
+	// the ones of CheckStateWrite.
+	CheckLease(ctx context.Context, jobID string, id ID) error
 	// CheckEncrypt returns nil when the job jobID may encrypt a value for the stack id:
 	// CheckStateWrite accepts it, and after a cancel of the job a step of its apply
 	// phase also still runs. The errors are the ones of CheckStateWrite.
@@ -72,7 +80,37 @@ func JobFrom(ctx context.Context) string {
 // server that keeps gates, so an adapter that skips the guard cannot let a
 // plan phase write the stack.
 func refuseJobWrite(ctx context.Context, jobs jobWrites, stacks CheckpointStacks, ref Ref, jobID string) error {
-	if jobID == "" {
+	return askJob(ctx, jobs, stacks, jobQuestion{ref: ref, jobID: jobID, check: jobWrites.CheckStateWrite})
+}
+
+// refuseJobLease returns an error that matches ErrJobWrite when the job that started the
+// update u may not use its lease, and nil when no job started it. A lease needs no job
+// token, so without this check a job that ended or that a user canceled could write until
+// its lease ends, and renew it. An update that changes the stack also needs the apply
+// decision.
+//
+// Defense in depth: the end of a job stops its process too. This check does not rely on
+// that, or on the end of the job token.
+func refuseJobLease(ctx context.Context, jobs jobWrites, stacks CheckpointStacks, u Update) error {
+	q := jobQuestion{ref: u.Ref, jobID: u.JobID, check: jobWrites.CheckLease}
+	if u.Mutates() {
+		q.check = jobWrites.CheckStateWrite
+	}
+
+	return askJob(ctx, jobs, stacks, q)
+}
+
+// jobQuestion is a question about the job jobID and the stack ref. check is the method
+// of the port that answers it.
+type jobQuestion struct {
+	ref   Ref
+	jobID string
+	check func(jobWrites, context.Context, string, ID) error
+}
+
+// askJob asks the port jobs the question q. A question about no job passes.
+func askJob(ctx context.Context, jobs jobWrites, stacks CheckpointStacks, q jobQuestion) error {
+	if q.jobID == "" {
 		return nil
 	}
 
@@ -80,12 +118,12 @@ func refuseJobWrite(ctx context.Context, jobs jobWrites, stacks CheckpointStacks
 		return fmt.Errorf("%w: the service cannot read the job", ErrJobWrite)
 	}
 
-	st, err := stacks.GetStack(ctx, ref)
+	st, err := stacks.GetStack(ctx, q.ref)
 	if err != nil {
-		return fmt.Errorf("read stack %s: %w", ref, err)
+		return fmt.Errorf("read stack %s: %w", q.ref, err)
 	}
 
-	return jobAnswer(jobs.CheckStateWrite(ctx, jobID, st.ID))
+	return jobAnswer(q.check(jobs, ctx, q.jobID, st.ID))
 }
 
 // CheckEncrypt returns an error that matches ErrJobWrite when the job of WithJob may not

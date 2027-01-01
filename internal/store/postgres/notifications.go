@@ -84,7 +84,7 @@ func (s *Store) inScopedTx(
 
 	if w.entry != nil && w.entry.Namespace == audit.ServerScope {
 		err := runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
-			return scopedTx(ctx, tx.q, fence, w, scopedSteps{
+			return scopedTx(ctx, tx.open, fence, w, scopedSteps{
 				fn:     fn,
 				finish: func(auditlock.Tx) error { return appendScopedServerEntry(ctx, tx, w.entry) },
 			})
@@ -93,8 +93,8 @@ func (s *Store) inScopedTx(
 		return s.recordFenceDenial(ctx, err, w)
 	}
 
-	err := s.inTx(ctx, func(q *db.Queries) error {
-		return scopedTx(ctx, q, fence, w, scopedSteps{
+	err := openTx(ctx, s.inTx, func(open auditlock.Open) error {
+		return scopedTx(ctx, open, fence, w, scopedSteps{
 			fn:     fn,
 			finish: func(locked auditlock.Tx) error { return appendScopedEntry(ctx, locked, w.entry) },
 		})
@@ -129,8 +129,8 @@ func (s *Store) recordFenceDenial(ctx context.Context, err error, w scopedWrite)
 
 	entry := notifystore.FenceDenial(time.Now(), mismatch.scope, w.entry)
 
-	appendErr := s.inTx(ctx, func(q *db.Queries) error {
-		locked, lockErr := auditlock.Namespace(ctx, q, entry.Namespace)
+	appendErr := openTx(ctx, s.inTx, func(open auditlock.Open) error {
+		locked, lockErr := auditlock.Namespace(ctx, open, entry.Namespace)
 		if lockErr != nil {
 			return lockErr
 		}
@@ -154,16 +154,18 @@ type scopedSteps struct {
 	finish func(locked auditlock.Tx) error
 }
 
-// scopedTx is the body of inScopedTx in the queries q: the reads and the
+// scopedTx is the body of inScopedTx in the transaction open: the reads and the
 // checks, then steps.fn, then steps.finish.
 func scopedTx(
 	ctx context.Context,
-	q *db.Queries,
+	open auditlock.Open,
 	fence namespace.Fence,
 	w scopedWrite,
 	steps scopedSteps,
 ) error {
-	locked, err := lockEntryNamespace(ctx, q, fence, w)
+	q := open.Queries()
+
+	locked, err := lockEntryNamespace(ctx, open, fence, w)
 	if err != nil {
 		return err
 	}
@@ -190,19 +192,29 @@ func scopedTx(
 
 // lockEntryNamespace locks the namespace row of fence for a write with an audit
 // entry. The write takes the lock first: a shared lock that becomes exclusive later can
-// deadlock with another write that does the same. A write with no entry keeps the
-// shared lock of the fence check, so it does not hold up the other writes of the
-// namespace. An entry of @server has the advisory lock of its transaction.
+// deadlock with another write that does the same. A write with no entry takes the shared
+// form of the write queue here, before the shared lock of the fence check, so it does
+// not hold up the other writes of the namespace. An entry of @server has the advisory lock of its transaction.
 func lockEntryNamespace(
-	ctx context.Context, q *db.Queries, fence namespace.Fence, w scopedWrite,
+	ctx context.Context, open auditlock.Open, fence namespace.Fence, w scopedWrite,
 ) (auditlock.Tx, error) {
-	if w.entry == nil || fence.Namespace == "" {
+	if fence.Namespace == "" {
 		return auditlock.Tx{}, nil
+	}
+
+	if w.entry == nil {
+		// The fence check that follows answers a missing row.
+		_, err := auditlock.LockShared(ctx, open, fence.Namespace)
+		if errors.Is(err, namespace.ErrNotFound) {
+			return auditlock.Tx{}, nil
+		}
+
+		return auditlock.Tx{}, err
 	}
 
 	// The fence check that follows answers a missing row and compares the
 	// version, so that a fence of another scope keeps its own error.
-	return auditlock.Namespace(ctx, q, fence.Namespace)
+	return auditlock.Namespace(ctx, open, fence.Namespace)
 }
 
 // appendScopedEntry appends e in the transaction locked. A nil entry appends

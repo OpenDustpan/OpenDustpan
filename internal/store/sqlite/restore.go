@@ -470,7 +470,9 @@ func (s *Store) keepLive(ctx context.Context, path string, plan swapPlan) error 
 // survives the fence to leak beside the renamed database. It returns what the
 // fence changed.
 func (s *Store) fenceStagedFile(
-	ctx context.Context, path, live string, keep bookkeeping,
+	ctx context.Context,
+	path, live string,
+	keep bookkeeping,
 	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
 ) (backup.KeepAccessResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -606,7 +608,12 @@ func applyStagedFence(
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	kept, err := settleStagedRows(ctx, tx, logger, keep)
+	expired, err := releaseStagedLeases(ctx, tx)
+	if err != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
+	}
+
+	changes, waiting, err := settleStagedRows(ctx, tx, logger, keep)
 	if err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
@@ -619,7 +626,10 @@ func applyStagedFence(
 	if err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
+	kept := changes
+	kept.ExpiredUpdateLeases = expired
 	kept.Jobs = ended
+	kept.Notifications = waiting
 
 	if after != nil {
 		if afterErr := after(ctx, tx, kept); afterErr != nil {
@@ -695,70 +705,103 @@ func storeStagedVersionFloor(ctx context.Context, tx *sql.Tx, version int64) err
 // errNoInstallationRow reports a staged file without its installation row.
 var errNoInstallationRow = errors.New("the installation row is missing")
 
-// settleStagedRows releases the leases, writes the bookkeeping row, resets the
-// runtime rows, copies the control tables, settles the access, derives the rows
-// that a backup leaves out and merges the change holds, in tx and in this order.
-// It returns what it did with the leases, the holds and the runners.
+// settleStagedRows writes the bookkeeping row, resets the runtime rows, copies
+// the control tables, settles access, derives the rows that a backup leaves
+// out and merges the holds, in tx and in this order. It returns the changes,
+// including the held units, and the counts of waiting notifications.
 func settleStagedRows(
 	ctx context.Context, tx *sql.Tx, logger *slog.Logger, keep bookkeeping,
-) (backup.KeepAccessResult, error) {
-	expired, err := releaseStagedLeases(ctx, tx)
-	if err != nil {
-		return backup.KeepAccessResult{}, err
+) (backup.KeepAccessResult, backup.EndedNotifications, error) {
+	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
+		return backup.KeepAccessResult{}, backup.EndedNotifications{}, err
 	}
 
-	if stepErr := writeStagedBookkeeping(ctx, tx, keep); stepErr != nil {
-		return backup.KeepAccessResult{}, stepErr
+	waiting, waitErr := resetStagedWork(ctx, tx)
+	if waitErr != nil {
+		return backup.KeepAccessResult{}, backup.EndedNotifications{}, waitErr
 	}
 
-	if stepErr := resetStagedRuntimeRows(ctx, tx); stepErr != nil {
-		return backup.KeepAccessResult{}, stepErr
-	}
-
-	if stepErr := copyControlTablesWithFactors(ctx, tx, keep); stepErr != nil {
-		return backup.KeepAccessResult{}, stepErr
+	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
+		return backup.KeepAccessResult{}, backup.EndedNotifications{}, err
 	}
 
 	changes, err := settleStagedAccess(ctx, tx, keep.restore)
 	if err != nil {
-		return backup.KeepAccessResult{}, err
+		return backup.KeepAccessResult{}, backup.EndedNotifications{}, err
 	}
 
-	if stepErr := deriveRestoredRows(ctx, tx, logger, keep.restore); stepErr != nil {
-		return backup.KeepAccessResult{}, stepErr
+	if deriveErr := deriveRestoredRows(ctx, tx, logger, keep.restore); deriveErr != nil {
+		return backup.KeepAccessResult{}, backup.EndedNotifications{}, deriveErr
 	}
 
 	held, err := mergeChangeHolds(ctx, tx)
 	if err != nil {
-		return backup.KeepAccessResult{}, err
+		return backup.KeepAccessResult{}, backup.EndedNotifications{}, err
+	}
+	changes.HeldUnits = held
+
+	return changes, waiting, nil
+}
+
+// resetStagedWork resets the runtime rows of the staged file and ends the
+// notifications that waited in the backup, in tx. It returns the count of what
+// waited.
+func resetStagedWork(ctx context.Context, tx *sql.Tx) (backup.EndedNotifications, error) {
+	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
+		return backup.EndedNotifications{}, err
 	}
 
-	return backup.KeepAccessResult{
-		ExpiredUpdateLeases: expired, HeldUnits: held, Runners: changes,
-		Jobs: backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
-	}, nil
+	return endWaitingNotifications(ctx, tx)
 }
 
 // settleStagedAccess takes away the access that the staged access tables must
-// not give after the swap, in tx. It returns what it did with the runners and
-// the join tokens.
+// not give after the swap, in tx. It returns what it did with the runners,
+// the join tokens, the retracted profile revisions, the removed content and
+// the signing keys.
 func settleStagedAccess(
 	ctx context.Context, tx *sql.Tx, restore backup.RestoreID,
-) (backup.RunnerChanges, error) {
+) (backup.KeepAccessResult, error) {
 	// The staged access tables come from the backup. Apply again the
 	// revocations that ran in this stay in maintenance mode, so the swap does not
 	// bring back a session or a token that an operator ended. The swap must
 	// not lower the working break-glass count below the floor.
 	if err := replayStagedRevocations(ctx, tx, restore); err != nil {
-		return backup.RunnerChanges{}, err
+		return backup.KeepAccessResult{}, err
 	}
 
-	changes, err := carryRunnerChanges(ctx, tx, restore)
+	runners, err := carryRunnerChanges(ctx, tx, restore)
 	if err != nil {
-		return backup.RunnerChanges{}, err
+		return backup.KeepAccessResult{}, err
 	}
 
-	return changes, endStagedSessions(ctx, tx, restore)
+	// Remove again what a person removed after the backup.
+	shreds, err := applyShreds(ctx, tx, restore)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+
+	retractions, err := carryRetractions(ctx, tx, restore)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+
+	issuer, err := carryIssuerKeys(ctx, tx, restore)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+
+	kept := backup.KeepAccessResult{
+		HeldUnits:           nil,
+		ExpiredUpdateLeases: 0,
+		Runners:             runners,
+		Shreds:              shreds,
+		IssuerKeys:          issuer,
+		Retractions:         retractions,
+		Jobs:                backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
+		Notifications:       backup.EndedNotifications{WaitingDeliveries: 0, UnroutedNotifications: 0},
+	}
+
+	return kept, endStagedSessions(ctx, tx, restore)
 }
 
 // endStagedSessions ends each console session in the restore transaction
@@ -1097,7 +1140,13 @@ const backupColumns = `id, state, started_at_ms, ended_at_ms, target, error, att
 // restoreColumns lists the columns of restores, for the copy of the control
 // tables.
 const restoreColumns = `id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report, ` +
-	`maintenance_entered, audit_events, cleanup_deferrals, cleanup_wait, swap_tries, data_unchecked`
+	`maintenance_entered, maintenance_entry, maintenance_leaves, audit_events, cleanup_deferrals, cleanup_wait, swap_tries, data_unchecked`
+
+// installationColumns lists the columns of installation, for the copy of the
+// control tables. The counts of the entries and the leaves of maintenance
+// mode are of the live data: the counts of the backup would make an old stay
+// look like the stay that is on.
+const installationColumns = `id, state, kind, housekeeping_installed_at_ms, failover_version_floor, maintenance_entries, maintenance_leaves`
 
 // keepControlStatements replace the rows of each table of
 // backup.ControlTables in the staged file (main) with the rows of the live
@@ -1174,8 +1223,8 @@ var keepControlStatements = []string{
 		`SELECT ` + backupColumns + ` FROM live.backups`,
 	`INSERT INTO main.restores (` + restoreColumns + `) ` +
 		`SELECT ` + restoreColumns + ` FROM live.restores`,
-	`INSERT INTO main.installation (id, state, kind, housekeeping_installed_at_ms, failover_version_floor) ` +
-		`SELECT id, state, kind, housekeeping_installed_at_ms, failover_version_floor FROM live.installation`,
+	`INSERT INTO main.installation (` + installationColumns + `) ` +
+		`SELECT ` + installationColumns + ` FROM live.installation`,
 	`INSERT INTO main.runner_claims (` + runnerClaimColumns + `) ` +
 		`SELECT ` + runnerClaimColumns + ` FROM live.runner_claims`,
 	// A handoff token and a job session name the runner of the claim of a

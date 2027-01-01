@@ -3,12 +3,16 @@ package inventory_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 
 	apiinventory "opendustpan.org/opendustpan/internal/api/inventory"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -334,5 +338,24 @@ func TestSharingRulesHostile(t *testing.T) {
 			t.Fatalf("one rule of %s: %d %s", path, w.Code, w.Body)
 		}
 		checkDeniedEntry(t, f.audit, action)
+	}
+}
+
+// TestSharingRulesRefuseAWrappedEnd proves that a body with a complete rule is refused
+// when its last read fails with an error that wraps io.EOF.
+func TestSharingRulesRefuseAWrappedEnd(t *testing.T) {
+	t.Parallel()
+
+	f := newRulesFixture(t, selectiveAuthorizer{deny: nil})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, rulesBase+"/sharing-rules", io.MultiReader(
+		strings.NewReader(`{"consumer":"acme"}`), iotest.ErrReader(fmt.Errorf("the connection ended: %w", io.EOF)),
+	))
+	req.Header.Set("Authorization", "token alice-token")
+
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("answer = %d %s, want 400", rec.Code, rec.Body)
 	}
 }

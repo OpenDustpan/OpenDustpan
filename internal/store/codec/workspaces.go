@@ -238,9 +238,9 @@ func clientEncryptedColumn(bit workspace.ClientEncrypted) *bool {
 	return nil
 }
 
-// clientEncryptedBit maps the nullable client-encryption column to the bit:
+// ClientEncryptedOf maps the nullable client-encryption column to the bit:
 // NULL is the unknown bit of a version stored before the server kept it.
-func clientEncryptedBit(column *bool) workspace.ClientEncrypted {
+func ClientEncryptedOf(column *bool) workspace.ClientEncrypted {
 	if column == nil {
 		return workspace.ClientEncryptedUnknown
 	}
@@ -396,7 +396,7 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 		Sealed:          row.Sealed,
 		RestoredFrom:    workspace.StateVersionID(row.RestoredFrom),
 		FenceBy:         row.FencedBy, UnlockedWrite: row.UnlockedWrite,
-		SensitiveMarks: marks, ClientEncrypted: clientEncryptedBit(row.ClientEncrypted),
+		SensitiveMarks: marks, ClientEncrypted: ClientEncryptedOf(row.ClientEncrypted),
 		Origin:   identity.StateOrigin{Job: row.OriginJob, Commit: ""},
 		Received: received,
 	}

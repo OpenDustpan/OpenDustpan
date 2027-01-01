@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/internal/noprofiles"
 	"opendustpan.org/opendustpan/internal/triggersvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -142,7 +143,7 @@ func (*followsPlan) Collection(context.Context, identity.Object) (collection.Nam
 func (p *followsPlan) Plan(_ context.Context, unit identity.Object, req *job.StartRequest) (job.Spec, error) {
 	var spec job.Spec
 	spec.Unit, spec.Executor, spec.Operation = unit, req.Executor, req.Operation
-	spec.Pool, spec.Profile = p.pool, "prf-default"
+	spec.Pool = p.pool
 	spec.Location = job.Location{
 		Connection: "github",
 		Repository: "acme/infra",
@@ -179,6 +180,7 @@ func (p *followsPlan) wire(t *testing.T, e *env, auth identity.Authorizer, mode 
 	cfg.Fences, cfg.Denials, cfg.Principals = p, p.records, dustpan.NewJobApprovalReaders(p.records).Principals
 	cfg.SourceLimit = job.NewSourceLimit()
 	cfg.FreshAccess = access.WithRequestCache
+	cfg.Profiles = noprofiles.Port{}
 	cfg.Now, cfg.Log = followsNow, slog.New(slog.DiscardHandler)
 	jobs, err := job.NewService(cfg)
 	if err != nil {
@@ -388,6 +390,7 @@ func newFollowsSession(t *testing.T, b backend) *followsSession {
 			s.operations,
 			s.namespaces,
 			jobtest.NoGates{},
+			readsStarters(s),
 			job.WithRevisionCheck(testRevisions{}),
 		)
 		o.mutate = func(cfg *runnerapi.Config) {

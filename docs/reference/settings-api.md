@@ -302,6 +302,8 @@ server sets it itself.
 | `branding.preset` | `string` | empty | `live` | The name of the branding preset of the installation. A name of lower-case letters, digits and hyphens, at most 32 characters. Empty means the standard palette. |
 | `decisionRecords.retentionHours` | `int` | `0` | `live` | The hours that the server keeps decision records: `0` keeps them forever, or a whole number from 24 to 87600. The setting never deletes an audit entry. The retention sweep deletes the decision records that are older than the period, about once an hour. A change to a shorter period, or from `0` to a period, counts as a change that reduces security. See [Decision record retention](../guides/decision-record-retention.md). |
 | `egress.allowPlainConnections` | `bool` | `false` | `live` | Allow LDAP and SMTP connections with no TLS. An LDAP bind or an SMTP login then sends its password with no encryption. |
+| `registry.pluginURLClockSkewSeconds` | `int` | `60` | `restart` | The difference in seconds between the clocks of two servers that a download with a signed plugin URL accepts. |
+| `registry.pluginURLValiditySeconds` | `int` | `300` | `restart` | The seconds that a signed download URL of a Pulumi plugin is valid after its issue. See [Pulumi plugins](../registry/pulumi-plugins.md#install-with-the-pulumi-cli). |
 | `server.drainPeriod` | `string` | `10s` | `restart` | The time between the stop signal and the start of the shutdown. In it, the route `/health/ready` answers 503 to a GET request. The server serves all other requests, so a load balancer takes the instance out of its pool. |
 | `stack.supersededGraceMinutes` | `int` | `60` | `live` | The minutes that a Pulumi checkpoint blob that a later save replaced stays before the sweep deletes it: a whole number from 60 to 10080. The sweep reads the value at each run, about every 15 minutes. A change to a shorter period counts as a change that reduces security. See [Superseded checkpoint grace period](../guides/superseded-checkpoint-grace.md). |
 
@@ -311,7 +313,9 @@ and lock it.
 
 The server sets `server.drainPeriod` itself: no flag, variable or file key
 sets it, and its value is the drain that the server runs with. A `PATCH` of
-it answers 409 with `settings.static-only`.
+it answers 409 with `settings.static-only`. The same is true for
+`registry.pluginURLClockSkewSeconds` and `registry.pluginURLValiditySeconds`,
+which show the fixed times of the signed plugin URLs.
 
 The flag `--allow-plain-connections`, the variable
 `DUSTPAN_ALLOW_PLAIN_CONNECTIONS` and the key
@@ -335,9 +339,12 @@ answers 409 with `settings.static-only`.
 
 | Key | Kind | Default | Apply | Meaning |
 | --- | --- | --- | --- | --- |
-| `gates.stateFacts.maxBytes` | `int` | `33554432` | `restart` | The largest state, in bytes, that the server reads to give the gates the state facts of a write. It is the bound of one state version, so `--max-state-bytes` changes it too. A larger state is refused. |
+| `gates.stateFacts.maxBytes` | `int` | `33554432` | `restart` | The largest state, in bytes, that the server reads of an OpenTofu workspace to give the gates the state facts of a write. It is the bound of one state version, so `--max-state-bytes` changes it too. A larger state is refused. |
+| `gates.stateFacts.maxCheckpointBytes` | `int` | `33554432` | `restart` | The largest Pulumi checkpoint, in bytes, that the server reads for the state facts. It is the bound of one checkpoint. A larger one is refused. |
 | `gates.stateFacts.maxDepth` | `int` | `100` | `restart` | The deepest nesting of a written state that the server reads for the state facts. A deeper state is refused. |
-| `gates.stateFacts.maxInstances` | `int` | `100000` | `restart` | The most resource instances in one state that the server counts for the state facts. A state with more is refused. |
+| `gates.stateFacts.maxInstances` | `int` | `100000` | `restart` | The most resource instances of an OpenTofu state, or resources of a Pulumi state, that the server counts for the state facts. A state with more is refused. |
+| `gates.stateFacts.maxRemoved` | `int` | `10000` | `restart` | The most addresses or URNs that `state.removed` can hold for one write. A write above it is refused. |
+| `gates.stateFacts.maxRemovedBytes` | `int` | `131072` | `restart` | The largest total size, in bytes, of the addresses or URNs in `state.removed` for one write. A write above it is refused. |
 | `gates.stateFacts.readTimeout` | `string` | `30s` | `restart` | The longest time that the server reads the body of a written state for the state facts. |
 
 ### Grace period of item key blobs
@@ -361,6 +368,7 @@ SQLite store declares none of these settings.
 | --- | --- | --- | --- | --- |
 | `database.postgres.statementTimeout` | `string` | `25s` | `restart` | The statement timeout of each connection of the PostgreSQL store. |
 | `database.postgres.idleInTransactionTimeout` | `string` | `1m0s` | `restart` | The idle-in-transaction timeout of each connection of the PostgreSQL store. |
+| `database.postgres.fencedWriteTimeout` | `string` | `20s` | `restart` | The longest time that a write keeps a namespace in the PostgreSQL store, from the moment that the write holds the namespace. |
 | `database.postgres.clientConnectionCheckInterval` | `string` | `5s` | `restart` | The interval at which the PostgreSQL server checks that a client of a connection of the store is still there. |
 | `database.postgres.backup.statementTimeout` | `string` | `1h0m0s` | `restart` | The statement timeout of a backup, a restore and the copy of the rows of a backup in the PostgreSQL store. |
 | `database.postgres.backup.idleInTransactionTimeout` | `string` | `15m0s` | `restart` | The idle-in-transaction timeout of a backup, a restore and the copy of the rows of a backup in the PostgreSQL store. |

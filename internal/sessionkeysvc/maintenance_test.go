@@ -104,7 +104,7 @@ func TestARingWithNoVersionRefuses(t *testing.T) {
 		"seal a pending sign-in": {want: session.ErrNoSealingKey, run: func(ctx context.Context) error {
 			_, err := r.StateSealer().SealPending(ctx, session.PendingClaims{
 				CreatedAt: now, ExpiresAt: now.Add(time.Minute), AuthTime: time.Time{}, PrincipalID: "", Provider: "",
-				Restriction: "", Generation: 0, RefreshKey: [32]byte{}, Counts: nil,
+				DirectoryURL: "", DirectorySubject: "", DirectoryVersion: 0, Restriction: "", Generation: 0, RefreshKey: [32]byte{}, Counts: nil,
 			})
 
 			return err

@@ -185,6 +185,8 @@ func TestServeClearsSensitiveEnvironment(t *testing.T) {
 		"DUSTPAN_DATABASE=sqlite:" + filepath.Join(dir, "dustpan.db"),
 		"DUSTPAN_ADMIN_TOKEN=" + adminTestToken,
 		keyEnvVar + "=" + testKeyBase64(),
+		// The start refuses a canary here, because the list must hold references.
+		"DUSTPAN_STORED_LDAP_PASSWORD_REFS=ldaps://ldap.example.org=file:" + filepath.Join(dir, "ldap-password"),
 	}
 
 	for _, name := range servedNames() {

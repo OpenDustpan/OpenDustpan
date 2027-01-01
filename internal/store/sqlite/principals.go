@@ -14,7 +14,6 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -1253,18 +1252,48 @@ func guardSiteAdministratorExcept(
 func countSiteAdministrators(
 	ctx context.Context, facts signinpath.Facts, q *db.Queries,
 ) (db.CountSiteAdministratorsRow, error) {
+	able, err := signInAdministrators(ctx, facts, q)
+	if err != nil {
+		return db.CountSiteAdministratorsRow{}, err
+	}
+
 	n, err := q.CountSiteAdministrators(ctx, db.CountSiteAdministratorsParams{
-		Role:                access.RoleSiteAdministrator,
-		ConfiguredProviders: facts.ConfiguredProviders(),
-		StaticPassword:      facts.StaticPasswordSignIn(),
-		ServerScope:         serverScopeID,
-		PasswordSetting:     localuser.SettingEnabled,
+		Role: access.RoleSiteAdministrator, CanSignIn: able,
 	})
 	if err != nil {
 		return db.CountSiteAdministratorsRow{}, fmt.Errorf("count site administrators: %w", err)
 	}
 
 	return n, nil
+}
+
+// signInAdministrators returns the IDs of the site administrators that can sign
+// in, in the form of signinpath.JoinIDs. It reads the providers and the setting
+// of the password sign-in in the transaction of q. The count of the last site
+// administrator and the warning before it expires both use it.
+func signInAdministrators(ctx context.Context, facts signinpath.Facts, q *db.Queries) (string, error) {
+	rd := signInPathReader{q: q}
+
+	providers, err := rd.providers(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	stored, _, err := rd.PasswordSignInStored(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	in := facts.SignIn(providers, stored)
+
+	ids, err := q.ListSiteAdministratorsWithSignIn(ctx, db.ListSiteAdministratorsWithSignInParams{
+		Role: access.RoleSiteAdministrator, PasswordSignIn: sqliteBool(in.Password).column(), Providers: in.Providers,
+	})
+	if err != nil {
+		return "", fmt.Errorf("list the site administrators that can sign in: %w", err)
+	}
+
+	return signinpath.JoinIDs(ids), nil
 }
 
 // SetSignInFacts sets the values of the configuration that decide who can sign
