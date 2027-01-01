@@ -1319,6 +1319,7 @@ func testSealerForeignWrapper(t *testing.T, r *SealerRig) {
 	ref := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-1")
 	mustNewKey(t, r, ref)
 	sealed := sealItem(t, r, ref, sealerBinding(), []byte("content"))
+	reads := r.Counts.Reads()
 
 	if _, err := openSealed(t.Context(), r.Foreign, ref, sealerBinding(), sealed); !errors.Is(err, secret.ErrDecrypt) {
 		t.Errorf("open with another key-encryption key err = %v, want ErrDecrypt", err)
@@ -1328,6 +1329,11 @@ func testSealerForeignWrapper(t *testing.T, r *SealerRig) {
 		err, secret.ErrDecrypt,
 	) {
 		t.Errorf("seal with another key-encryption key err = %v, want ErrDecrypt", err)
+	}
+
+	// The stored wrapper ID refuses the key before any blob read.
+	if n := r.Counts.Reads() - reads; n != 0 {
+		t.Errorf("an item key of another key-encryption key caused %d blob reads, want 0", n)
 	}
 }
 

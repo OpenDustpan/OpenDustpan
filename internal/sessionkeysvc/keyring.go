@@ -753,7 +753,7 @@ func (r *Ring) unwrap(ctx context.Context, w *session.WrappedKey) (*ringKey, err
 		return nil, fmt.Errorf("%w: a stored session key has an ID outside its form", ErrKeyUnwrap)
 	}
 
-	key, err := r.wrapper.Unwrap(ctx, w.Ciphertext, wrapAAD(w.ID))
+	key, err := secret.UnwrapStored(ctx, r.wrapper, w.WrapperID, w.Ciphertext, wrapAAD(w.ID))
 	if err != nil || len(key) != keyBytes {
 		return nil, fmt.Errorf("session key %s does not unwrap with key-encryption key %s: "+
 			"start the server with the key-encryption key that wrapped it: %w",

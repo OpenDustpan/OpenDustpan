@@ -6302,6 +6302,7 @@ func pkg/secret.CheckAttemptStarted(started time.Time, databaseNow time.Time) er
 func pkg/secret.CheckInstallationWrapper(ctx context.Context, keys pkg/secret.InstallationKeyStore, wrapper pkg/secret.Wrapper) error
 func pkg/secret.CheckWrapper(ctx context.Context, keys pkg/secret.KeyStore, wrapper pkg/secret.Wrapper) error
 func pkg/secret.CheckWrapperID(id string) error
+func pkg/secret.Holds(w pkg/secret.Wrapper, id string) bool
 func pkg/secret.InstallationScope(id string) (pkg/secret.Scope, error)
 func pkg/secret.ItemKeyBlobKey(ns pkg/namespace.ID, k pkg/secret.ItemKey) (pkg/blob.Key, error)
 func pkg/secret.ItemKeyFamily() internal/scopeaudit.Family
@@ -6319,6 +6320,7 @@ func pkg/secret.OpenItemKey(ctx context.Context, wrapper pkg/secret.Wrapper, k p
 func pkg/secret.OpenKey(ctx context.Context, wrapper pkg/secret.Wrapper, k pkg/secret.WrappedKey) ([]byte, error)
 func pkg/secret.ParseItemKeyBlobKey(key pkg/blob.Key) (pkg/secret.ItemKeyBlob, error)
 func pkg/secret.ParseItemKeyID(s string) (pkg/secret.ItemKeyID, error)
+func pkg/secret.UnwrapStored(ctx context.Context, w pkg/secret.Wrapper, id string, ciphertext []byte, aad []byte) ([]byte, error)
 func pkg/secret.ValidItemKeyAttempt(s string) bool
 func pkg/secret/secrettest.DuringSlowBlobWrite(tb testing.TB, blobs pkg/blob.Store, call func(ctx context.Context, slow pkg/blob.Store) error, other func(ctx context.Context) error)
 func pkg/secret/secrettest.NewMemorySealer() *pkg/secret/secrettest.MemorySealer
