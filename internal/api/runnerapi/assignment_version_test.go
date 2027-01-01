@@ -118,7 +118,7 @@ func (tc assignmentCase) claim(t *testing.T, b backend) {
 		t.Fatalf("join = %d", status)
 	}
 	spec := dispatchSpec{pool: pool, unit: unitOf(t, e.store, e.fence, "network"), operation: job.OperationPlan}
-	j := dispatchWithInputs(t, e, "job-inputs", spec, tc.requested, func(s *job.Spec) {
+	j := dispatchWithInputs(t, e, "job-inputs", spec, func(s *job.Spec) int {
 		if !tc.timed {
 			*s = s.WithExecution(job.Execution{})
 		}
@@ -129,6 +129,8 @@ func (tc assignmentCase) claim(t *testing.T, b backend) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
+		return tc.requested
 	})
 	op, err := e.store.operations.Get(t.Context(), durable.ID(j.Phases[0].Operation))
 	if err != nil || op.Version != tc.version {
@@ -184,12 +186,8 @@ func finishOrdinaryPlan(t *testing.T, s *sessionEnv, l *launcher, id job.ID) {
 	if err := records.BeginStep(t.Context(), pc, "plan"); err != nil {
 		t.Fatal(err)
 	}
-	if err := records.EndStep(
-		t.Context(),
-		pc,
-		"plan",
-		job.StepEndRecord{Exit: 0, Closing: nil, CleanupMode: "", RunAs: nil},
-	); err != nil {
+	end := job.StepEndRecord{Exit: 0, Closing: nil, CleanupMode: "", RunAs: nil}
+	if err := records.EndStep(t.Context(), pc, "plan", end); err != nil {
 		t.Fatal(err)
 	}
 

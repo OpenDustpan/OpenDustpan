@@ -3414,6 +3414,7 @@ func (*pkg/job.Spec).RunInputs() (*pkg/runner/protocol.FileSet, []string)
 func (*pkg/job.Spec).WithExecution(e pkg/job.Execution) pkg/job.Spec
 func (*pkg/job.Spec).WithRequiredLabels(labels map[string]string) (pkg/job.Spec, error)
 func (*pkg/job.Spec).WithRevisionSource(r pkg/job.RevisionSource) (pkg/job.Spec, error)
+func (*pkg/job.Spec).WithRunInputs(files *pkg/runner/protocol.FileSet, names []string) (pkg/job.Spec, error)
 func (*pkg/job.StartRefusalError).Error() string
 func (*pkg/job.StartRefusalError).Unwrap() error
 func (*pkg/job.TriggerRef).Validate() error
@@ -4503,7 +4504,6 @@ func (pkg/job.ReleaseReason).Valid() bool
 func (pkg/job.RevisionSource).Resolved() bool
 func (pkg/job.RevisionSource).Valid() bool
 func (pkg/job.SourceKind).Valid() bool
-func (pkg/job.Spec).WithRunInputs(files *pkg/runner/protocol.FileSet, names []string) (pkg/job.Spec, error)
 func (pkg/job.State).HoldsUnit() bool
 func (pkg/job.State).Terminal() bool
 func (pkg/job.Verification).Valid() bool

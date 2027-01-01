@@ -298,10 +298,16 @@ func testDispatchVersionConflict(t *testing.T, h Harness) {
 	j := newJob(f.unit, job.OperationPlan, "")
 	j.Spec.Location = job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""}
 	j.Spec.LocationSource = ""
-	const manifestBytes, tarBytes = 60, 1024
+	const (
+		manifestBytes, tarBytes         = 60, 1024
+		maxManifest, maxTar             = 100, 2048
+		maxContent, maxFile, maxEntries = 800, 500, 5
+	)
 	files := &protocol.FileSet{
 		Digest: suiteDigest, ManifestSize: manifestBytes, TarSize: tarBytes,
-		Limits: protocol.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
+		Limits: protocol.FileSetLimits{
+			Manifest: maxManifest, Tar: maxTar, Content: maxContent, File: maxFile, Entries: maxEntries,
+		},
 	}
 
 	spec, err := j.Spec.WithRunInputs(files, nil)

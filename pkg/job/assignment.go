@@ -18,19 +18,20 @@ type runInputs struct {
 
 // WithRunInputs fixes the file set and the names of the run variables.
 // The job never holds the values of the variables.
-func (s Spec) WithRunInputs(files *protocol.FileSet, names []string) (Spec, error) {
-	s.inputs = nil
+func (s *Spec) WithRunInputs(files *protocol.FileSet, names []string) (Spec, error) {
+	out := *s
+	out.inputs = nil
 	if files == nil && len(names) == 0 {
-		return s, nil
+		return out, nil
 	}
 	if files != nil {
 		files = new(*files)
 	}
-	s.inputs = &runInputs{files: files, variables: slices.Clone(names)}
-	if err := s.checkInputs(PhasePlan); err != nil {
+	out.inputs = &runInputs{files: files, variables: slices.Clone(names)}
+	if err := out.checkInputs(PhasePlan); err != nil {
 		return Spec{}, err
 	}
-	return s, nil
+	return out, nil
 }
 
 // RunInputs returns a copy of the metadata of the run inputs.
