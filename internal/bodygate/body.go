@@ -103,6 +103,9 @@ func (b *body) Read(p []byte) (int, error) {
 	}
 
 	n, err := b.src.Read(p)
+	// Defense in depth: a refusal of the caller after the body never matches io.EOF.
+	// The exact comparison stays so that no error that wraps io.EOF ends the body.
+	ended := err == io.EOF
 	b.count(n, b.now().Sub(start))
 
 	if errors.Is(err, os.ErrDeadlineExceeded) {
@@ -122,8 +125,12 @@ func (b *body) Read(p []byte) (int, error) {
 		return 0, b.fail(b.refusalOf(fitErr))
 	}
 
-	if err != nil {
+	if ended {
 		// A reader needs the plain io.EOF.
+		return n, b.complete()
+	}
+
+	if err != nil {
 		return n, b.fail(err)
 	}
 
@@ -285,17 +292,20 @@ func (b *body) refused() error {
 	return b.refusal
 }
 
+// complete marks the body as read to its end, and returns io.EOF.
+func (b *body) complete() error {
+	b.err = io.EOF
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.done = true
+
+	return io.EOF
+}
+
 func (b *body) fail(err error) error {
 	b.err = err
-
-	if errors.Is(err, io.EOF) {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-
-		b.done = true
-
-		return err
-	}
 
 	if errors.Is(err, ErrSlow) || noMemory(err) {
 		b.mu.Lock()

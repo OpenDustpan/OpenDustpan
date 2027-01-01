@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -355,8 +356,52 @@ func (h *Handler) fresh(action identity.Action, serve RouteHandler) RouteHandler
 			return
 		}
 
+		repeatStep(r, stepCheck{ask: requireFresh, caller: p, action: string(action), object: obj.String()})
 		serve(w, r, p, obj)
 	}
+}
+
+// stepCheck is a check of the fresh step that passed before the body of a request, and
+// the caller, the action and the object of its audit entry.
+type stepCheck struct {
+	ask            func(*http.Request) error
+	caller         identity.Principal
+	action, object string
+}
+
+// repeatStep has c run again after the last byte of the body of r: the step can become
+// too old while the body arrives.
+func repeatStep(r *http.Request, c stepCheck) {
+	recheck.Add(r.Context(), recheck.Check{
+		Repeat: func() error {
+			err := c.ask(r)
+			if err == nil {
+				return nil
+			}
+
+			refused := errors.Is(err, errReauthenticate) || errors.Is(err, errNoFactorStep) ||
+				errors.Is(err, errFreshStepRequired)
+			if refused {
+				return recheck.Denied(err)
+			}
+
+			return err
+		},
+		Denied: nil, Caller: c.caller, Action: c.action, Object: c.object,
+		Reason: "the fresh sign-in ended before the end of the request body",
+	})
+}
+
+// requireFreshBody is requireFresh for a change by p whose body the handler did not
+// read yet. The check runs again after the body.
+func requireFreshBody(r *http.Request, p identity.Principal, action, object string) error {
+	if err := requireFresh(r); err != nil {
+		return err
+	}
+
+	repeatStep(r, stepCheck{ask: requireFresh, caller: p, action: action, object: object})
+
+	return nil
 }
 
 // freshAlways wraps a write that always needs a fresh authentication, whatever
@@ -379,6 +424,7 @@ func (h *Handler) freshAlways(action identity.Action, serve RouteHandler) RouteH
 			return
 		}
 
+		repeatStep(r, stepCheck{ask: h.requireAlwaysFresh, caller: p, action: string(action), object: obj.String()})
 		serve(w, r, p, obj)
 	}
 }

@@ -168,7 +168,10 @@ func decodeCharged[T any](
 
 // end checks that nothing comes after the value, as Unmarshal does.
 func (d *bodyDecoder) end() error {
-	if _, err := d.json.Token(); !errors.Is(err, io.EOF) {
+	// Defense in depth: a refusal of the caller after the body never matches
+	// io.EOF. The exact comparison stays so that no error that wraps io.EOF
+	// ends the body.
+	if _, err := d.json.Token(); err != io.EOF {
 		if err == nil || isSyntax(err) {
 			return fmt.Errorf("%w: more than one value", errInvalidBody)
 		}

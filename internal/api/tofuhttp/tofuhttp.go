@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobcancel"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -237,6 +238,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 // ServeHTTP serves the routes of the table.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	recheck.AnswerWith(r.Context(), h.writeError)
 	h.mux.ServeHTTP(w, r)
 }
 

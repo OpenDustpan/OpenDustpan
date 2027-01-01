@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/localusersvc"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/storecheck"
@@ -561,6 +562,8 @@ func (h *Handler) Restores() *backup.RestoreService {
 // answers 404 as a JSON error, so callers can tell it reached this adapter
 // and not the Pulumi adapter behind /api/.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	recheck.AnswerWith(r.Context(), h.writeError)
+
 	catch := &notFoundWriter{ResponseWriter: w, notFound: false}
 
 	h.mux.ServeHTTP(catch, r)

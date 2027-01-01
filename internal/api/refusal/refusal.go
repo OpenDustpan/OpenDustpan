@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -257,23 +258,36 @@ func (r *Recorder) WithGrantScope(h GrantHolders) *Recorder {
 // refusal gets an entry too, with the reason of FailureReason. A failed
 // append logs and counts the failure. It does not change the answer: the
 // error is still returned, and a refusal never turns into a success.
+//
+// The same check runs again after the last byte of the body of the request, see
+// package recheck, so a grant that somebody removes during a slow body does not
+// count. That refusal writes its entry too.
 func (r *Recorder) Authorize(
 	ctx context.Context, req *http.Request, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
-	err := r.Decide(ctx, p, action, obj)
-	if err == nil {
-		return nil
+	if err := r.decideAndRecord(ctx, req, p, action, obj); err != nil {
+		return err
 	}
 
-	reason := ReasonFor(err)
+	r.Repeat(ctx, req, p, action, obj)
 
-	// The code of an access limit is part of the key of the limiter, so an
-	// earlier refusal by the grants does not hide the first refusal by a limit.
-	code, _ := limitOf(err)
-	r.RecordKeyed(ctx, req, p, Denial{Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
-		KeyHint{Code: code, ByClient: false})
+	return nil
+}
 
-	return err
+// Repeat has the check of p, action and obj run again after the last byte of the body
+// of the request. Authorize calls it. A caller of the Authorizer that decides a write
+// before the body, and that does not use Authorize, must call it too.
+func (r *Recorder) Repeat(
+	ctx context.Context, req *http.Request, p identity.Principal, action identity.Action, obj identity.Object,
+) {
+	recheck.Add(ctx, recheck.Check{
+		Repeat: func() error { return r.Decide(ctx, p, action, obj) },
+		Denied: func(cause error) {
+			code, _ := limitOf(cause)
+			r.RecordKeyed(ctx, req, p, Denial{Action: action, Object: obj, Reason: ReasonFor(cause), ReasonWithin: nil, Window: 0}, KeyHint{Code: code, ByClient: false})
+		},
+		Caller: p, Action: string(action), Object: obj.String(), Reason: "",
+	})
 }
 
 // Decide asks the Authorizer whether p may do action on obj, and returns its
@@ -385,6 +399,13 @@ func (r *Recorder) RecordVersion(
 ) bool {
 	hint := keyInfo.Hint
 
+	// Defense in depth: the watch of the body has the entry of a refused caller
+	// written. This check stays so that a handler that goes on after the failed read
+	// leaves no second entry.
+	if recheck.Recorded(ctx) {
+		return true
+	}
+
 	// A guest has no subject. The adapters authenticate a caller before they
 	// check its routes, so a guest reaches here only through a bug, and it
 	// writes nothing.
@@ -474,6 +495,23 @@ func ClientNetwork(addr string) string {
 // ctx is done.
 func (r *Recorder) Flush(ctx context.Context) {
 	r.writeAll(ctx, r.limiter.Drain())
+}
+
+// decideAndRecord returns the answer of Decide and writes the entry of a refusal.
+func (r *Recorder) decideAndRecord(
+	ctx context.Context, req *http.Request, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	err := r.Decide(ctx, p, action, obj)
+	if err == nil {
+		return nil
+	}
+
+	reason := ReasonFor(err)
+
+	code, _ := limitOf(err)
+	r.RecordKeyed(ctx, req, p, Denial{Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0}, KeyHint{Code: code, ByClient: false})
+
+	return err
 }
 
 // scopeOf returns the log of a refusal on obj, and its target. An object with

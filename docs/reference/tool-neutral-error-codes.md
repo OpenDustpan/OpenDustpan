@@ -43,6 +43,7 @@ pairs.
 | 400 | `instance.invalid-id` | The instance ID of a `DELETE /api/server/instances/{id}` request has a character that is not allowed, or a wrong length |
 | 400 | `agreement.invalid-id` | The ID of a `DELETE /api/dustpan/v1/audit-signing-keys/{id}` or `DELETE /api/dustpan/v1/bootstrap-tokens/{id}` request does not have the form of such an ID |
 | 401 | `auth.unauthenticated` | The request has no valid token and no valid session |
+| 401 | `session.ended` | The session ended before the server read the complete request. The server made no change. Sign in again |
 | 401 | `session.ended-by-time` | The console session ended because of its idle limit or its maximum length, and for no other cause |
 | 403 | `access.denied`, `access.ip-not-allowed`, `session.csrf`, `session.other-site` | See the error codes of a 403 answer |
 | 404 | `namespace.not-found` | No namespace with this name |

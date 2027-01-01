@@ -525,7 +525,7 @@ func createPrincipalToken(
 	id := r.PathValue("principal")
 	object := principal.Ref(id)
 
-	if err := requireFresh(r); err != nil {
+	if err := requireFreshBody(r, p, e.Action, object); err != nil {
 		return failed(object), err
 	}
 
@@ -744,7 +744,7 @@ func createToken(scope accesstoken.Scope) tokenOp {
 	return func(
 		w http.ResponseWriter, r *http.Request, svc *accesstoken.Service, p identity.Principal, e audit.Entry,
 	) (principalResult, error) {
-		if err := requireFresh(r); err != nil {
+		if err := requireFreshBody(r, p, e.Action, "tokens"); err != nil {
 			return failed("tokens"), err
 		}
 
@@ -1001,7 +1001,7 @@ func rotateToken(scope accesstoken.Scope) tokenOp {
 	) (principalResult, error) {
 		object := tokenObject(r, svc)
 
-		if err := requireFresh(r); err != nil {
+		if err := requireFreshBody(r, p, e.Action, object); err != nil {
 			return failed(object), err
 		}
 
