@@ -460,7 +460,7 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	if err := keepRestoreHoldsAndLocks(ctx, tx, live, previous, kept); err != nil {
+	if err := keepRestoreHoldsAndLocks(ctx, tx, srv.open, names, kept); err != nil {
 		return err
 	}
 
@@ -472,11 +472,11 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	if err := endRestoredSelfService(ctx, srv.q, names.restore); err != nil {
+	if err := endRestoredSelfService(ctx, srv.open, names.restore); err != nil {
 		return err
 	}
 
-	ended, err := endRestoredJobs(ctx, tx, live, names.restore)
+	ended, err := endRestoredJobs(ctx, tx, srv.open, live, names.restore)
 	if err != nil {
 		return err
 	}
@@ -491,16 +491,16 @@ func (s *Store) finishSwap(
 // set, so the opening audit entries carry that fence. It records the units
 // still held in kept.
 func keepRestoreHoldsAndLocks(
-	ctx context.Context, tx pgx.Tx, live, previous string, kept *backup.KeepAccessResult,
+	ctx context.Context, tx pgx.Tx, open auditlock.Open, names swapNames, kept *backup.KeepAccessResult,
 ) error {
-	held, err := mergeChangeHolds(ctx, tx, live, previous)
+	held, err := mergeChangeHolds(ctx, tx, open, names.live, names.previous)
 	if err != nil {
 		return err
 	}
 
 	kept.HeldUnits = held
 
-	return keepRestoreLocks(ctx, tx, live, previous)
+	return keepRestoreLocks(ctx, tx, names.live, names.previous)
 }
 
 // dropSwapSchemas drops the old data when the restore has no cleanup step

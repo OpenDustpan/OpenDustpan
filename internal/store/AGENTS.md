@@ -26,6 +26,46 @@ These rules add to the rules in the root `AGENTS.md`. They do not replace them.
   `statement.go`, `unavailable.go`, `internal/db` and test files. In a store
   package, use a named interface.
 
+## Lock order in PostgreSQL
+
+A write takes the locks of a namespace in this order:
+
+1. The advisory lock of the scope `@server`, when the write needs it.
+2. The advisory lock that orders the audit entries of the namespace, when the write
+   holds the namespace in the shared form and appends an entry (`inSharedAppendTx`).
+3. The write queue of the namespace: the shared form before `FOR SHARE`, the exclusive
+   form before `FOR UPDATE`.
+4. The row of the namespace.
+5. The other rows.
+
+- Do not take a lock of this list after a lock with a higher number. These are the only
+  exceptions:
+  - Each write can hold the row of the installation `FOR SHARE` before the queue. The
+    writes that change that row hold no queue.
+  - A write that holds the lock of `@server` can hold a row that it inserted, and the
+    rows of principals that such an insert locks through a foreign key
+    (`FOR KEY SHARE`), before the queue. A write that holds the queue and waits for such
+    a row holds the lock of `@server` too. Do not lock the row of a principal in another
+    form before the queue: a token exchange holds the queue without the lock of
+    `@server`, and then locks the principal `FOR SHARE`.
+  - A write that makes a namespace holds the new row of that namespace, and can hold the
+    row of the housekeeping principal. No other write holds the queue of the new
+    namespace and waits for that row.
+  - A revocation holds the row that it inserted into the journal. No write waits for
+    that row.
+- Take the exclusive form through `openTx` or `runServerAuditTx`. The transaction
+  adapters `jobRunner.Write`, `selfServiceRunner.run` and `inServerAuditTxHandle` also
+  make an `auditlock.Open` directly. `TestOpenHasFewMakers` checks this list.
+  Do not change a shared lock into an exclusive one. `auditlock` refuses it.
+- Keep a write that holds the shared form short. While an exclusive writer waits for it,
+  each later write of the namespace waits too, and each one keeps its connection.
+- A transaction that locks more than one namespace alone holds the lock of `@server`.
+- Do not start a transaction of the store inside another one. The second one can wait
+  behind a writer that waits for the first one, and PostgreSQL does not see that deadlock.
+- A new statement that locks a row of the table `namespaces` fails
+  `TestNamespaceRowLocksHaveTheQueue`. Take the queue before it, and add it to the list
+  of the test.
+
 ## Schema
 
 - Until the first tag, each dialect has one migration file, the baseline in

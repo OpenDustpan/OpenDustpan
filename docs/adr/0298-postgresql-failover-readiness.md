@@ -12,6 +12,7 @@ Changes:
 Changed by:
 
 - ADR 337 changes decision 9: the record of the last released lock is shown in the workspace API, and not in the inventory.
+- ADR 488 extends decision 3: a third server timeout, for the complete fenced transaction.
 
 ## Context
 

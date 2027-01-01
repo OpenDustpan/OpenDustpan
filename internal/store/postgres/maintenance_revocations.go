@@ -49,7 +49,7 @@ type revocation struct {
 // takes on the journal for its swap, so the change that follows lands in the
 // restored schema, never in the one that the swap drops.
 func (s *Store) inRevokingTx(ctx context.Context, e audit.Entry, rev revocation, fn func(q *db.Queries) error) error {
-	return s.inRevokingTxOf(ctx, &e, rev, fn)
+	return s.inRevokingTxOf(ctx, &e, rev, func(tx serverAuditTx) error { return fn(tx.q) })
 }
 
 // inRevokingTxOf is inRevokingTx with an entry that fn may change before the
@@ -59,7 +59,7 @@ func (s *Store) inRevokingTxOf(
 	ctx context.Context,
 	e *audit.Entry,
 	rev revocation,
-	fn func(q *db.Queries) error,
+	fn func(tx serverAuditTx) error,
 ) error {
 	if err := validServerEntry(*e); err != nil {
 		return err
@@ -75,7 +75,7 @@ func (s *Store) inRevokingTxOf(
 			return err
 		}
 
-		if err := fn(tx.q); err != nil {
+		if err := fn(tx); err != nil {
 			return err
 		}
 
@@ -114,7 +114,7 @@ func (s *Store) inRevokingFencedTx(
 			return err
 		}
 
-		locked, err := auditlock.Fence(ctx, tx.q, fence)
+		locked, err := auditlock.Fence(ctx, tx.open, fence)
 		if err != nil {
 			return err
 		}

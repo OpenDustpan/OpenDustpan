@@ -87,7 +87,7 @@ func (s *Store) RecordUse(ctx context.Context, u mfa.PasskeyUse, regressed audit
 		// under the lock.
 		var useErr error
 
-		suspended, useErr = passkeystore.RecordUse(ctx, passkeyTx(tx), u)
+		suspended, useErr = passkeystore.RecordUse(ctx, passkeyTx{q: tx.q}, u)
 		if useErr != nil {
 			return useErr
 		}
@@ -150,7 +150,7 @@ func (s *Store) AddBreakGlassPerson(
 	}
 
 	return s.inServerAuditTx(ctx, func(tx serverAuditTx) error {
-		if err := passkeystore.AddBreakGlassPerson(ctx, passkeyTx(tx), p, first); err != nil {
+		if err := passkeystore.AddBreakGlassPerson(ctx, passkeyTx{q: tx.q}, p, first); err != nil {
 			return err
 		}
 

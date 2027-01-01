@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -39,6 +38,9 @@ var _ jobstore.ItemKeyTx = itemKeyTx{q: nil, fence: namespace.Fence{Namespace: "
 type itemKeyAttempt struct {
 	deadline time.Time
 	wrote    bool
+	// bounds reports that transaction_timeout ends at the deadline. It is false
+	// when the time limit of a write in a namespace ends the transaction first.
+	bounds bool
 	// now gives the current time of the attempt. newAttempt takes it from
 	// the store. Tests replace it.
 	now func() time.Time
@@ -46,7 +48,7 @@ type itemKeyAttempt struct {
 
 // newAttempt returns the attempt of a transaction that starts now under ctx.
 func (s *Store) newAttempt(ctx context.Context) *itemKeyAttempt {
-	return &itemKeyAttempt{deadline: s.attemptDeadline(ctx, s.now()), wrote: false, now: s.now}
+	return &itemKeyAttempt{deadline: s.attemptDeadline(ctx, s.now()), wrote: false, bounds: false, now: s.now}
 }
 
 // beforeCommit refuses the commit of a transaction that wrote an item key
@@ -60,16 +62,17 @@ func (a *itemKeyAttempt) beforeCommit() error {
 }
 
 // attemptError returns secret.ErrItemKeyAttemptExpired, with no text of the
-// driver, when the database ended the transaction at its transaction_timeout,
-// or when the transaction wrote a record and failed after its deadline. It
-// returns err for any other error.
+// driver, when the database ended the transaction at the attempt deadline, or
+// when the transaction wrote a record and failed after its deadline. It
+// returns err for any other error, for example when the time limit of a write in
+// a namespace ended the transaction: the caller can try that write again.
 func (a *itemKeyAttempt) attemptError(err error) error {
 	if err == nil || a == nil || errors.Is(err, secret.ErrItemKeyAttemptExpired) {
 		return err
 	}
 
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == transactionTimeoutCode {
+	if a.bounds && errors.As(err, &pgErr) && pgErr.Code == transactionTimeoutCode {
 		return fmt.Errorf("%w: the database ended the transaction at its deadline", secret.ErrItemKeyAttemptExpired)
 	}
 
@@ -84,12 +87,24 @@ func (a *itemKeyAttempt) attemptError(err error) error {
 // ended at its transaction_timeout.
 const transactionTimeoutCode = "25P04"
 
-// arm sets transaction_timeout to the time that is left to the deadline. It is
-// the only place that sets it for an item key.
+// arm sets transaction_timeout to the time that is left to the deadline, or to the end
+// of the time limit of a write in a namespace when that comes first. It is the only
+// place that sets it for an item key.
 func (a *itemKeyAttempt) arm(ctx context.Context, q *db.Queries) error {
-	if err := q.SetTransactionTimeout(ctx, transactionTimeoutMs(a.deadline, a.now())); err != nil {
+	start := a.now()
+	left := transactionTimeoutMs(a.deadline, start)
+
+	effective, err := q.SetTransactionTimeout(ctx, left)
+	if err != nil {
+		// The new timer can fire before the statement returns its duration.
+		// An earlier timeout belongs to the previous timer, which may
+		// already be the attempt timer of a previous key in this write.
+		a.bounds = a.bounds || a.now().Sub(start).Milliseconds() >= left
+
 		return fmt.Errorf("set the attempt deadline: %w", err)
 	}
+
+	a.bounds = effective == left
 
 	return nil
 }
@@ -97,8 +112,8 @@ func (a *itemKeyAttempt) arm(ctx context.Context, q *db.Queries) error {
 // transactionTimeoutMs returns the time from now to deadline, in whole
 // milliseconds, as the value of transaction_timeout. It is at least 1, because
 // 0 turns the timeout off.
-func transactionTimeoutMs(deadline, now time.Time) string {
-	return strconv.FormatInt(max(deadline.Sub(now).Milliseconds(), 1), 10)
+func transactionTimeoutMs(deadline, now time.Time) int64 {
+	return max(deadline.Sub(now).Milliseconds(), 1)
 }
 
 // CreateItemKey implements jobstore.ItemKeyTx. From here on, the deadline of p

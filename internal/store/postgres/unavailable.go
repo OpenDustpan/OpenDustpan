@@ -112,6 +112,9 @@ func classifyCode(code string) (storeerr.Class, bool) {
 		// statement timeout of the server or from an operator who canceled
 		// the backend. Both clear when the client tries again.
 		return storeerr.StatementTimeout, true
+	case transactionTimeoutCode:
+		// The transaction did not commit: the server ends it before the commit.
+		return storeerr.TransactionTimeout, true
 	default:
 		return "", false
 	}
