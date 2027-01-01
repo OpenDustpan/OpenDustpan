@@ -25,7 +25,8 @@ var (
 
 // signInOptions returns the console sign-in options of the serve flags: one
 // OpenID Connect provider when --oidc-issuer is set, and the LDAP provider of
-// ldapOptions when --ldap-url is set. A process without the api component
+// ldapOptions when --ldap-url is set, and what the LDAP providers of the API may
+// use of the host. A process without the api component
 // gets none. The client secret and the LDAP password come from lookup, which
 // the start sets to the real environment: f.lookup is the snapshot of the
 // reloads and holds only a fingerprint of a sensitive variable.
@@ -60,7 +61,12 @@ func (f *serveFlags) signInOptions(lookup func(string) (string, bool)) ([]dustpa
 		return nil, err
 	}
 
-	return append(opts, ldap...), nil
+	stored, err := f.ldap.storedLDAPOptions(lookup, os.Unsetenv)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(append(opts, ldap...), stored...), nil
 }
 
 // oidcProviderOption returns the OpenID Connect provider of the serve flags,

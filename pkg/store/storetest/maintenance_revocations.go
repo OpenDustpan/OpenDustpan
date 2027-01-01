@@ -400,7 +400,7 @@ func revMustProviderConfig(t *testing.T, s RevocationStore, id string) {
 		CreatedAt: revAt(0), UpdatedAt: revAt(0), ID: id, Mode: session.ModeOIDC,
 		Issuer: "https://" + id + ".idp.example", DisplayName: "Corporate", ClientID: "dustpan-" + id,
 		SealedSecret: []byte("sealed secret"), Scopes: []string{"profile", "email"},
-		OAuth: session.OAuthSettings{
+		Directory: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",

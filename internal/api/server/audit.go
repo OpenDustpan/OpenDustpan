@@ -210,7 +210,16 @@ func (h *Handler) appendServerChange(r *http.Request, p identity.Principal, c se
 func (h *Handler) appendServerChangeReason(
 	r *http.Request, p identity.Principal, c serverChange, reason string,
 ) {
+	h.appendServerChangeWith(r, p, c, reason, nil)
+}
+
+// appendServerChangeWith is appendServerChangeReason with facts of the refused
+// request, for example its URL. A fact is safe text with no secret.
+func (h *Handler) appendServerChangeWith(
+	r *http.Request, p identity.Principal, c serverChange, reason string, facts []audit.Change,
+) {
 	entry := callerEntry(r, p, c.action)
+	entry.Changes = append(entry.Changes, facts...)
 	entry.At = c.at
 	entry.Namespace = audit.ServerScope
 	entry.Kind = audit.KindChange

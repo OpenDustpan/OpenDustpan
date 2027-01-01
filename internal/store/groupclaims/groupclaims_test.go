@@ -171,6 +171,7 @@ func testEntry() audit.Entry {
 
 func testClaims(groups ...string) principal.GroupClaims {
 	return principal.GroupClaims{
+		SourceCheck: nil,
 		PrincipalID: testPerson, Source: principal.MembershipSourceClaim, SourceID: testSourceID, Groups: groups,
 		Present: true,
 	}

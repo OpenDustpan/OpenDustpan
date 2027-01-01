@@ -96,6 +96,7 @@ func TestProtectedGroupsOfFailsClosed(t *testing.T) {
 	res, err := st.GroupClaimApplier(nil, protectedGroupsOf(nil), nil).ApplyGroupClaims(
 		t.Context(), storetest.ServerChange(at, "principal:prn-alice"),
 		principal.GroupClaims{
+			SourceCheck: nil,
 			PrincipalID: "prn-alice", Source: principal.MembershipSourceClaim, SourceID: "oidc-1",
 			Groups: []string{"team"}, Present: true,
 		},

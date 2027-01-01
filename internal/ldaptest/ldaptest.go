@@ -61,6 +61,9 @@ const (
 	// FaultBindReferral answers each bind that is not the bind of the
 	// service account with the result referral.
 	FaultBindReferral
+	// FaultServiceBindReferral answers the bind of the service account with the
+	// result referral.
+	FaultServiceBindReferral
 	// FaultUserOutsideBase answers each user entry with a DN below
 	// OutsideDN instead of its own DN.
 	FaultUserOutsideBase
@@ -134,6 +137,7 @@ type Server struct {
 	plainLn         net.Listener
 	release         chan struct{}
 	servicePassword string
+	referral        string
 	conns           map[net.Conn]struct{}
 	closeErrs       []error
 	cache           []entry
@@ -211,6 +215,7 @@ func startDirectory(tb testing.TB, peer *tls.Config, ip net.IP) *Server {
 		plainLn:         plainLn,
 		release:         make(chan struct{}),
 		servicePassword: rand.Text(),
+		referral:        "",
 		conns:           map[net.Conn]struct{}{},
 		closeErrs:       nil,
 		cache:           nil,
@@ -376,6 +381,16 @@ func (s *Server) SetFault(f Fault) {
 	defer s.mu.Unlock()
 
 	s.fault = f
+}
+
+// SetReferral sets the URL that each referral and each search reference names. The
+// default is the directory itself. A test gives the URL of another directory, and
+// proves that nothing connects to it.
+func (s *Server) SetReferral(url string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.referral = url
 }
 
 // SetBindHook sets the function that the directory calls before it answers

@@ -67,19 +67,37 @@ func (s *Store) CreateSessionWithAlert(
 	})
 }
 
+// CheckStoredProvider implements session.ProviderSessionStore.
+func (s *Store) CheckStoredProvider(ctx context.Context, used *session.ProviderConfig) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return checkStoredProvider(ctx, s.queries, used)
+}
+
 // CreateProviderSession implements session.ProviderSessionStore.
 func (s *Store) CreateProviderSession(
-	ctx context.Context, ss session.Session, d session.Digest, e audit.Entry,
+	ctx context.Context, ss session.Session, used *session.ProviderConfig, d session.Digest, e audit.Entry,
 ) (session.Session, error) {
 	if err := ss.Validate(); err != nil {
 		return session.Session{}, err
+	}
+
+	// Defense in depth: the sign-in service sets both from one provider. This check
+	// stays so that a check of one provider never starts a session of another one.
+	if used == nil || used.ID != ss.Provider {
+		return session.Session{}, fmt.Errorf(
+			"%w: a session of %q with a check of another provider",
+			session.ErrInvalidProvider,
+			ss.Provider,
+		)
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	return s.storeSession(ctx, e, func(q *db.Queries) (session.Session, error) {
-		if err := checkProviderEnabled(ctx, q, ss.Provider); err != nil {
+		if err := checkStoredProvider(ctx, q, used); err != nil {
 			return session.Session{}, err
 		}
 
@@ -115,23 +133,24 @@ func (s *Store) storeSession(
 	return stored, nil
 }
 
-// checkProviderEnabled returns ErrProviderNotFound when the stored provider
-// id is gone and ErrProviderDisabled when it is disabled.
-func checkProviderEnabled(ctx context.Context, q *db.Queries, id string) error {
-	enabled, err := q.GetSignInProviderEnabled(ctx, id)
+// checkStoredProvider compares used with the stored provider and its record. It
+// returns ErrProviderNotFound when the provider is gone, and else the errors of
+// session.ProviderConfig.CheckCurrent.
+func checkStoredProvider(ctx context.Context, q *db.Queries, used *session.ProviderConfig) error {
+	if used == nil {
+		return fmt.Errorf("%w: a sign-in with no stored provider", session.ErrInvalidProvider)
+	}
+
+	row, err := q.GetSignInProviderState(ctx, used.ID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: %s", session.ErrProviderNotFound, id)
+		return fmt.Errorf("%w: %s", session.ErrProviderNotFound, used.ID)
 	}
 
 	if err != nil {
 		return fmt.Errorf("select sign-in provider: %w", err)
 	}
 
-	if enabled == 0 {
-		return fmt.Errorf("%w: %s", session.ErrProviderDisabled, id)
-	}
-
-	return nil
+	return used.CheckCurrent(row.Binding, row.Version, row.Enabled != 0)
 }
 
 // insertSession inserts ss with the digest d and sets the last sign-in of
@@ -437,6 +456,14 @@ func (s *Store) BindProvider(ctx context.Context, id, issuer string, at time.Tim
 	// refuses writes, still finds the issuer of its first binding.
 	recorded, err := s.queries.GetOIDCProviderIssuer(ctx, id)
 	if err == nil {
+		// Defense in depth: the transaction of the first record refuses the
+		// directory of a stored provider too. This check stays for a stored provider
+		// that came after the record, and it does not rely on that transaction.
+		freeErr := bindingFree(ctx, s.queries, id, issuer)
+		if freeErr != nil {
+			return "", freeErr
+		}
+
 		return recorded, nil
 	}
 

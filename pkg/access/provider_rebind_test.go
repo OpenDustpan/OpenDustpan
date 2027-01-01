@@ -41,7 +41,7 @@ func rebindWith(
 		},
 		CASServerURL: "", CASSubjectAttribute: "", HeaderPreset: "", HeaderName: "",
 		HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "",
-		HeaderTrustedProxies: nil, Unreadable: nil, Version: 1, AutoCreate: false, Enabled: true,
+		HeaderTrustedProxies: nil, Unreadable: nil, Version: 1, AutoCreate: false, Enabled: true, Directory: nil,
 	}
 
 	return st.CreateProviderConfig(t.Context(), p, storetest.ServerChange(at, session.ProviderRef(p.ID)), check)

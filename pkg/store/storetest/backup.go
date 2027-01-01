@@ -34,6 +34,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/session/sessiontest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -1286,7 +1287,7 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			ClientID:     "dustpan",
 			SealedSecret: []byte("sealed secret"),
 			Scopes:       []string{"profile"},
-			OAuth: session.OAuthSettings{
+			Directory:    nil, OAuth: session.OAuthSettings{
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
 			},
@@ -1320,6 +1321,7 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			ClientID:     "dustpan",
 			SealedSecret: []byte("sealed secret of hub"),
 			Scopes:       []string{"read:user"},
+			Directory:    nil,
 			OAuth: session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 				AuthorizationURL: "https://hub.example/login/oauth/authorize",
 				TokenURL:         "https://hub.example/login/oauth/access_token",
@@ -1335,15 +1337,27 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			HeaderKeyURL:         "",
 			HeaderSignerARN:      "",
 			HeaderClientID:       "",
-			HeaderTrustedProxies: nil, Unreadable: nil,
-			Version:    1,
-			AutoCreate: false,
-			Enabled:    true,
+			HeaderTrustedProxies: nil,
+			Unreadable:           nil,
+			Version:              1,
+			AutoCreate:           false,
+			Enabled:              true,
 		}
 
 		e = ServerChange(now(), "sign-in-provider:hub")
 		if err := pc.CreateProviderConfig(ctx, plain, e, allowReach); err != nil {
 			t.Fatalf("create plain OAuth sign-in provider: %v", err)
+		}
+
+		dir := sessiontest.NewDirectoryConfig("dir", "ldaps://dir.example.org")
+		createErr := pc.CreateProviderConfig(
+			ctx,
+			dir,
+			ServerChange(now(), "sign-in-provider:dir"),
+			allowReach,
+		)
+		if createErr != nil {
+			t.Fatalf("create LDAP sign-in provider: %v", createErr)
 		}
 	}
 }

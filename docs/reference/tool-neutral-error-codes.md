@@ -143,6 +143,23 @@ pairs.
 | 409 | `first-administrator.already-made` | The server made the first administrator already, so the offer and the redeem do not work. To get an administrator again, run `opendustpan host create-temp-admin` on the server host |
 | 409 | `first-administrator.grant-exists` | The person holds the `site-administrator` role already. The code is not used |
 
+## Sign-in provider API
+
+The audit entry of a refused create, change, rebind, disable or delete has the same
+code as its reason.
+
+| Status | `errorCode` | Cause |
+| --- | --- | --- |
+| 409 | `provider.password-other-directory` | The operator did not list the bind password reference of the provider for the new directory URL of a rebind. Nothing changed. Ask the operator to add the entry `<new directory URL>=<reference>` to `--stored-ldap-password-refs` |
+| 400 | `provider.rebind-invalid` | The rebind body or subject attribute is not valid |
+| 409 | `provider.directory-fixed` | The change names another directory URL. Only a rebind moves a provider to another directory |
+| 409 | `provider.directory-in-use` | Another provider has this directory URL. One person would get two accounts |
+| 400 | `provider.directory-url-invalid` | The directory URL is not valid |
+| 400 | `audit.reason-invalid` | The audit reason is not valid |
+| 409 | `provider.not-directory` | A rebind works for an LDAP provider only, and the ID belongs to another kind of provider |
+| 409 | `provider.has-people` | People signed in with this provider ID before, and the server has no record of the provider. Use another ID, or restore a backup that has the record |
+| 409 | `provider.subject-fixed` | The rebind names another subject attribute than the recorded one. It never changes: leave `subject` out, or use a new provider ID |
+
 ## Change order API
 
 | Status | `errorCode` | Cause |

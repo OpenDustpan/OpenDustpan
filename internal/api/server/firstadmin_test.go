@@ -349,7 +349,7 @@ func newFAFixture(t *testing.T) faFixture {
 			PasskeySignIn:       nil,
 			PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
 			PasskeyLimiter: nil,
-			SecondFactor:   nil, MFA: nil,
+			SecondFactor:   nil, MFA: nil, Directories: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,

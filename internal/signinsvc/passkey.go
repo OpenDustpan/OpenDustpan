@@ -125,7 +125,7 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 		SourceIP:    e.SourceIP,
 		UserAgent:   e.UserAgent,
 		Generation:  state.Generation,
-		Stored:      false,
+		Stored:      nil,
 		Reason:      "",
 		Alert:       nil,
 	}
@@ -174,7 +174,11 @@ func passkeyAuditRequest(req *PasskeyRequest) *Request {
 		Entry:          req.Entry,
 		Assertion:      req.Assertion,
 		Provider: Provider{
-			ID: session.LocalProviderID, Kind: session.MethodPasskey, AutoCreate: false, Stored: false,
+			ID:             session.LocalProviderID,
+			Kind:           session.MethodPasskey,
+			AutoCreate:     false,
+			Stored:         nil,
+			AddressSetting: "",
 		},
 	}
 }

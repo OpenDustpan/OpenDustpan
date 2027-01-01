@@ -43,7 +43,7 @@ func TestCompleteLocalStartsTheSession(t *testing.T) {
 
 	st := w.starts[0]
 	if st.Generation != 7 || st.Provider != session.LocalProviderID || st.PrincipalID != "prn-1" ||
-		!st.AuthTime.Equal(testNow()) || st.Stored {
+		!st.AuthTime.Equal(testNow()) || st.Stored != nil {
 		t.Errorf("start = %+v, want the local session of prn-1 with generation 7", st)
 	}
 

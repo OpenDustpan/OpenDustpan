@@ -831,6 +831,8 @@ func portableSpec() []PortableTable {
 				{Name: "header_signer_arn", Kind: KindText},
 				{Name: "header_client_id", Kind: KindText},
 				{Name: "header_trusted_proxies", Kind: KindText},
+				{Name: "directory_url", Kind: KindText},
+				{Name: "directory_settings", Kind: KindText},
 			},
 		},
 		{

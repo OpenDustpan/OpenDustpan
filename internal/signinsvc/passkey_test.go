@@ -141,7 +141,7 @@ func checkLocalPasskeyStart(t *testing.T, got *session.Start) {
 	t.Helper()
 
 	if got.Generation != 9 || got.PrincipalID != "prn-1" || got.Provider != session.LocalProviderID ||
-		got.Alert != nil || got.Stored {
+		got.Alert != nil || got.Stored != nil {
 		t.Errorf("start = %+v, want the local session of prn-1 with generation 9 and no alert", *got)
 	}
 }

@@ -131,9 +131,10 @@ func (s *Sessions) Now() time.Time {
 
 // Start names a new session. AuthTime is the time of the authentication at
 // the identity provider; a time after the start of the session takes the
-// start. Stored reports that Provider is a stored provider: the session is
-// then created through ProviderSessionStore, which checks the provider in
-// the same write. Generation is the session generation of the principal
+// start. Stored is what the sign-in read of the stored provider Provider, or nil
+// for a provider that is not stored. When Stored is non-nil, ProviderSessionStore
+// compares it with the provider in the same write that creates the session.
+// Generation is the session generation of the principal
 // that the sign-in read in the same read as the credential, or 0 to take the
 // stored generation in the write that stores the session. A generation that
 // is not the stored one makes Start fail with ErrGenerationChanged.
@@ -144,7 +145,7 @@ type Start struct {
 	SourceIP    string
 	UserAgent   string
 	Generation  uint64
-	Stored      bool
+	Stored      *ProviderConfig
 	// Reason is the text that the person typed at the sign-in of a break-glass
 	// account. The stored session keeps it, and the audit entry of each request
 	// of the session holds it. It is empty for every other sign-in.
@@ -176,7 +177,7 @@ type AlertStore interface {
 // secret. The generation is the stored one, also when in names none. e is the
 // entry of the caller; Start sets its time, scope, kind, outcome and
 // object. It returns the errors of Store.CreateSession, or of
-// ProviderSessionStore.CreateProviderSession when in.Stored.
+// ProviderSessionStore.CreateProviderSession when in.Stored is not nil.
 func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session, Secret, error) {
 	secret, err := NewSecret()
 	if err != nil {
@@ -364,13 +365,13 @@ func entry(e audit.Entry, at time.Time, object string) audit.Entry {
 	return e
 }
 
-// create stores sess, through the provider session store when in.Stored.
+// create stores sess, through the provider session store when in.Stored is non-nil.
 func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest, e audit.Entry) (Session, error) {
 	if in.Alert != nil {
 		return s.createWithAlert(ctx, in, sess, d, e)
 	}
 
-	if !in.Stored {
+	if in.Stored == nil {
 		return s.store.CreateSession(ctx, sess, d, e)
 	}
 
@@ -378,7 +379,7 @@ func (s *Sessions) create(ctx context.Context, in Start, sess Session, d Digest,
 		return Session{}, fmt.Errorf("%w: provider session store", ErrMissingDependency)
 	}
 
-	return s.providers.CreateProviderSession(ctx, sess, d, e)
+	return s.providers.CreateProviderSession(ctx, sess, in.Stored, d, e)
 }
 
 // createWithAlert stores sess and the alert of the Start together. It
@@ -388,7 +389,7 @@ func (s *Sessions) createWithAlert(
 	ctx context.Context, in Start, sess Session, d Digest, e audit.Entry,
 ) (Session, error) {
 	alerts, ok := s.store.(AlertStore)
-	if !ok || in.Stored {
+	if !ok || in.Stored != nil {
 		return Session{}, fmt.Errorf(
 			"%w: a store that writes a session and an alert in one transaction", ErrMissingDependency,
 		)

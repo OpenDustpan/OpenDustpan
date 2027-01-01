@@ -397,6 +397,18 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 		{session.ErrMethodUnavailable, "unavailable", session.MethodOIDC, signinsvc.ReasonUnavailable},
 		{session.ErrProviderDisabled, "provider off", session.MethodOIDC, signinsvc.ReasonProviderOff},
 		{session.ErrMethodRejected, "provider error", session.MethodOIDC, signinsvc.ReasonProviderError},
+		{
+			errors.Join(session.ErrDirectoryAddress, session.ErrMethodUnavailable),
+			"address",
+			session.MethodLDAP,
+			signinsvc.ReasonDirectoryAddress,
+		},
+		{
+			errors.Join(session.ErrDirectoryPlain, session.ErrMethodUnavailable),
+			"plain",
+			session.MethodLDAP,
+			signinsvc.ReasonDirectoryPlain,
+		},
 		{session.ErrMethodRejected, "directory rejected", session.MethodLDAP, signinsvc.ReasonDirectoryRejected},
 		{idToken, "id token of openid connect", session.MethodOIDC, signinsvc.ReasonOpenIDAnswer},
 		{idToken, "id token error on plain oauth", session.MethodOAuth, signinsvc.ReasonAnswer},
@@ -416,6 +428,9 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 
 			w := newWorld()
 			p := oidcProvider()
+			if tc.kind == session.MethodLDAP {
+				p.AddressSetting = "--stored-ldap-allowed-ranges"
+			}
 			p.Kind = tc.kind
 
 			var none session.Assertion
@@ -428,6 +443,7 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 			}
 
 			checkRefusedEntry(t, w, tc.reason, "corp", tc.kind)
+			checkRefusalSetting(t, &w.entries[0], tc.reason, p.AddressSetting)
 
 			if tc.reason == signinsvc.ReasonOpenIDAnswer && tc.kind != session.MethodOIDC {
 				t.Fatal("ID token was refused for a method that is not OpenID Connect")
@@ -437,6 +453,19 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 				t.Fatalf("a method error reached the principal service: %+v", w.signInInputs)
 			}
 		})
+	}
+}
+
+// checkRefusalSetting checks that only a refused directory address names its setting.
+func checkRefusalSetting(t *testing.T, entry *audit.Entry, reason, setting string) {
+	t.Helper()
+
+	want := ""
+	if reason == signinsvc.ReasonDirectoryAddress {
+		want = setting
+	}
+	if got := changeOf(entry, "setting"); got != want {
+		t.Errorf("setting = %q, want %q", got, want)
 	}
 }
 
@@ -654,18 +683,28 @@ func TestCompleteStartRefusals(t *testing.T) {
 	}
 }
 
-// TestCompleteProviderGone checks that a provider that went off between the
-// lookup and the start gives the error for the adapter, not a refusal.
+// TestCompleteProviderGone checks that a provider that went off between the first check
+// and the start is a refused sign-in with one audit entry, and that the refusal keeps
+// the cause for the adapter.
 func TestCompleteProviderGone(t *testing.T) {
 	t.Parallel()
 
-	for _, startErr := range []error{session.ErrProviderDisabled, session.ErrProviderNotFound} {
+	for startErr, reason := range map[error]string{
+		session.ErrProviderDisabled: signinsvc.ReasonProviderOff,
+		session.ErrProviderNotFound: signinsvc.ReasonProviderBinding,
+	} {
 		w := newWorld()
 		w.startErr = startErr
 
 		_, err := w.service(t).Complete(t.Context(), requestOf(oidcProvider(), oidcAssertion(), nil))
-		if !errors.Is(err, startErr) || signinsvc.IsRefusal(err) {
-			t.Fatalf("Complete() = %v, want %v for the adapter and no refusal", err, startErr)
+		if got := refusalOf(t, err); got.Reason != reason || got.Answer != signinsvc.AnswerFailed {
+			t.Fatalf("%v: refusal = %+v, want %q", startErr, got, reason)
+		}
+
+		checkRefusalCause(t, err, startErr)
+		checkRefusedEntry(t, w, reason, "corp", session.MethodOIDC)
+		if w.entries[0].IDPSubject != "sub-1" {
+			t.Error("the refusal lost the subject")
 		}
 	}
 }

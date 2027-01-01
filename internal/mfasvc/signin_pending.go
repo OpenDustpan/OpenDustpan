@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/directoryconf"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -147,6 +148,9 @@ type FirstFactor struct {
 	PersonID string
 	// Provider is the sign-in provider that the session will name.
 	Provider string
+	// Stored is the provider used for the directory password, or nil for a
+	// local password or a provider of the configuration.
+	Stored *session.ProviderConfig
 	// Generation is the session generation that the read of the password
 	// returned.
 	Generation uint64
@@ -195,11 +199,24 @@ func (g *Gate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (Pen
 	at := g.cfg.Sessions.Now()
 	expires := at.Add(mfa.PendingLifetime)
 
-	cookie, err := g.cfg.Sealer.SealPending(ctx, session.PendingClaims{
+	claims := session.PendingClaims{
 		CreatedAt: at, ExpiresAt: expires, AuthTime: f.AuthTime, PrincipalID: f.PersonID, Provider: f.Provider,
 		Restriction: session.RestrictionNone, Generation: f.Generation, RefreshKey: session.Thumbprint{},
-		Counts: wireCounts(f.Counts),
-	})
+		Counts: wireCounts(f.Counts), DirectoryURL: "", DirectorySubject: "", DirectoryVersion: 0,
+	}
+	if f.Stored != nil {
+		// The caller already checked this provider. Check the ID again before
+		// sealing so a check of another directory cannot reach the session write.
+		if f.Stored.ID != f.Provider || f.Stored.Mode != session.ModeLDAP || !f.Stored.CanSignIn() {
+			return none, g.refuse(ctx, base, f.PersonID, "the directory of the password is not valid")
+		}
+
+		binding := f.Stored.Binding()
+		claims.DirectoryURL, claims.DirectorySubject = binding.DirectoryURL, binding.DirectorySubject
+		claims.DirectoryVersion = f.Stored.Version
+	}
+
+	cookie, err := g.cfg.Sealer.SealPending(ctx, claims)
 	if err != nil {
 		return none, g.unavailable(ctx, base, f.PersonID, "the pending cookie cannot be sealed", err)
 	}
@@ -607,15 +624,23 @@ func (g *Gate) complete(
 		{Key: "secondFactor", Old: nil, New: string(factor), Layer: "", TakesEffect: ""},
 	}
 
+	used, valid := pendingProvider(&o.claims)
+	if !valid {
+		return none, g.refuse(ctx, base, person, "the pending directory is not valid")
+	}
+
 	sess, secret, err := g.cfg.Sessions.Start(ctx, e, session.Start{
 		AuthTime: o.claims.AuthTime, PrincipalID: person, Provider: o.claims.Provider, SourceIP: base.SourceIP,
-		UserAgent: base.UserAgent, Generation: o.claims.Generation, Stored: false, Reason: "", Alert: nil,
+		UserAgent: base.UserAgent, Generation: o.claims.Generation, Stored: used, Reason: "", Alert: nil,
 	})
 
 	switch {
 	case errors.Is(err, session.ErrGenerationChanged), errors.Is(err, session.ErrPrincipalDisabled),
 		errors.Is(err, session.ErrPrincipalNotFound):
 		return none, g.refuse(ctx, base, person, "the person changed after the password")
+	case errors.Is(err, session.ErrProviderChanged), errors.Is(err, session.ErrProviderDisabled),
+		errors.Is(err, session.ErrProviderNotFound), errors.Is(err, session.ErrBindingLost), errors.Is(err, session.ErrIssuerChanged):
+		return none, g.refuse(ctx, base, person, "the directory changed after the password")
 	case err != nil:
 		return none, g.unavailable(ctx, base, person, "the session cannot be stored", err)
 	}
@@ -623,6 +648,37 @@ func (g *Gate) complete(
 	g.clearCounts(ctx, person, countsOfWire(o.claims.Counts))
 
 	return SecondFactorSignIn{Session: sess, Secret: secret, Method: method, Factor: factor}, nil
+}
+
+// pendingProvider reconstructs only the fields that the session store
+// compares in the transaction of the write. A second read of the current
+// provider here would lose the version and binding of the first factor.
+// The second result reports whether the claims are consistent. A local
+// or static password has no stored provider and returns nil, true.
+func pendingProvider(c *session.PendingClaims) (*session.ProviderConfig, bool) {
+	if c.DirectoryVersion == 0 && c.DirectoryURL == "" && c.DirectorySubject == "" {
+		return nil, true
+	}
+
+	// A bad cookie must not omit a field of the comparison, even if the
+	// check at the first factor failed to refuse it.
+	if c.Provider == session.LocalProviderID || !session.ValidProviderID(c.Provider) ||
+		c.DirectoryVersion < 1 || c.DirectoryURL == "" || !session.ValidDirectorySubject(c.DirectorySubject) {
+		return nil, false
+	}
+
+	var settings directoryconf.Settings
+	settings.URL, settings.Subject = c.DirectoryURL, c.DirectorySubject
+
+	var p session.ProviderConfig
+	p.ID, p.Mode, p.Version = c.Provider, session.ModeLDAP, c.DirectoryVersion
+	doc, err := settings.Document()
+	if err != nil {
+		return nil, false
+	}
+
+	p.Directory = doc
+	return &p, true
 }
 
 // methodOf returns the first method of a sign-in of the provider. A password

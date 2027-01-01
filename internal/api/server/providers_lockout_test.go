@@ -124,14 +124,30 @@ func newLockoutEnvWith(
 
 	for _, id := range ids {
 		_, err := e.admin.Create(t.Context(), lockoutEntry(e.clock.Now()), session.ProviderInput{
-			ID: id, Mode: session.ModeOIDC, Issuer: e.beta.Issuer(), DisplayName: id, ClientID: "dustpan-beta",
-			ClientSecret: betaSecret, Scopes: []string{"profile", "email"}, OAuth: session.OAuthSettings{
+			ID:           id,
+			Mode:         session.ModeOIDC,
+			Issuer:       e.beta.Issuer(),
+			DisplayName:  id,
+			ClientID:     "dustpan-beta",
+			ClientSecret: betaSecret,
+			Scopes:       []string{"profile", "email"},
+			Directory:    nil,
+			OAuth: session.OAuthSettings{
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
-			}, CASServerURL: "", CASSubjectAttribute: "",
-			HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
-			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
-			AutoCreate: true, Enabled: true,
+			},
+			CASServerURL:         "",
+			CASSubjectAttribute:  "",
+			HeaderPreset:         "",
+			HeaderName:           "",
+			HeaderIssuer:         "",
+			HeaderAudience:       "",
+			HeaderKeyURL:         "",
+			HeaderSignerARN:      "",
+			HeaderClientID:       "",
+			HeaderTrustedProxies: nil,
+			AutoCreate:           true,
+			Enabled:              true,
 		}, allowReach)
 		if err != nil {
 			t.Fatalf("create %s: %v", id, err)
@@ -369,7 +385,7 @@ func TestSettingsPatchPasswordSignInOffCountsEnabledProvidersOnly(t *testing.T) 
 					ClientID:     nil,
 					ClientSecret: nil,
 					Scopes:       nil,
-					OAuth: session.OAuthChange{
+					Directory:    nil, OAuth: session.OAuthChange{
 						AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 						UsernameClaim: nil, EmailClaim: nil,
 					},

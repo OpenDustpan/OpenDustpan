@@ -2485,6 +2485,20 @@ func (q *Queries) CountProviderMembersOfGroup(ctx context.Context, groupID strin
 	return count, err
 }
 
+const countProviderMemberships = `-- name: CountProviderMemberships :one
+SELECT COUNT(*) FROM group_members m JOIN principals p ON p.id = m.principal_id
+WHERE m.source = 'ldap' AND m.source_id = ?1 AND m.removed_at_ms IS NULL AND p.deleted_at_ms IS NULL
+`
+
+// Counts the memberships that sign-ins through the provider gave and that did not
+// end, also the suspended ones. A rebind keeps them.
+func (q *Queries) CountProviderMemberships(ctx context.Context, providerID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProviderMemberships, providerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countProviderPrincipals = `-- name: CountProviderPrincipals :one
 SELECT COUNT(*) AS total,
   CAST(COALESCE(SUM(CASE WHEN source = 'ldap' THEN 1 ELSE 0 END), 0) AS INTEGER) AS directory,
@@ -4095,8 +4109,8 @@ INSERT INTO sign_in_providers (
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
     username_claim, email_claim, cas_server_url, cas_subject_attribute,
     header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
-    header_client_id, header_trusted_proxies
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    header_client_id, header_trusted_proxies, directory_url, directory_settings
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING
 `
 
@@ -4129,6 +4143,8 @@ type CreateSignInProviderParams struct {
 	HeaderSignerArn      string
 	HeaderClientID       string
 	HeaderTrustedProxies string
+	DirectoryUrl         string
+	DirectorySettings    string
 }
 
 func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProviderParams) (int64, error) {
@@ -4161,6 +4177,8 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 		arg.HeaderSignerArn,
 		arg.HeaderClientID,
 		arg.HeaderTrustedProxies,
+		arg.DirectoryUrl,
+		arg.DirectorySettings,
 	)
 	if err != nil {
 		return 0, err
@@ -12772,6 +12790,51 @@ func (q *Queries) GetOIDCProviderIssuer(ctx context.Context, providerID string) 
 	return issuer, err
 }
 
+const getOtherDirectoryProvider = `-- name: GetOtherDirectoryProvider :one
+SELECT provider_id FROM sign_in_providers
+WHERE directory_url = ?1 AND provider_id <> ?2
+ORDER BY provider_id LIMIT 1
+`
+
+type GetOtherDirectoryProviderParams struct {
+	DirectoryUrl string
+	ProviderID   string
+}
+
+// The other stored provider that has the directory URL.
+func (q *Queries) GetOtherDirectoryProvider(ctx context.Context, arg GetOtherDirectoryProviderParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getOtherDirectoryProvider, arg.DirectoryUrl, arg.ProviderID)
+	var provider_id string
+	err := row.Scan(&provider_id)
+	return provider_id, err
+}
+
+const getOtherDirectoryRecord = `-- name: GetOtherDirectoryRecord :one
+SELECT r.provider_id FROM oidc_providers r
+WHERE (r.issuer = ?1 OR substr(r.issuer, 1, length(?2)) = ?2)
+  AND r.provider_id <> ?3
+  AND NOT EXISTS (SELECT 1 FROM sign_in_providers s WHERE s.provider_id = r.provider_id)
+  AND EXISTS (SELECT 1 FROM principals p WHERE substr(p.subject, 1, length(r.provider_id || ':')) = r.provider_id || ':')
+ORDER BY r.provider_id LIMIT 1
+`
+
+type GetOtherDirectoryRecordParams struct {
+	Binding    string
+	Prefix     interface{}
+	ProviderID string
+}
+
+// Another provider ID that has a record of the directory, no stored provider and
+// at least one principal: a provider of the configuration. binding is the record
+// with no subject attribute, and prefix is the record up to that attribute. An ID
+// with no principal does not count, because no person can get two accounts.
+func (q *Queries) GetOtherDirectoryRecord(ctx context.Context, arg GetOtherDirectoryRecordParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getOtherDirectoryRecord, arg.Binding, arg.Prefix, arg.ProviderID)
+	var provider_id string
+	err := row.Scan(&provider_id)
+	return provider_id, err
+}
+
 const getOutputSharingRule = `-- name: GetOutputSharingRule :one
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
     r.created_by, r.created_at_ms, r.shares_each_plain, r.version,
@@ -15073,7 +15136,7 @@ SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
     username_claim, email_claim, cas_server_url, cas_subject_attribute,
     header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
-    header_client_id, header_trusted_proxies
+    header_client_id, header_trusted_proxies, directory_url, directory_settings
 FROM sign_in_providers
 WHERE provider_id = ?
 `
@@ -15110,21 +15173,32 @@ func (q *Queries) GetSignInProvider(ctx context.Context, providerID string) (Sig
 		&i.HeaderSignerArn,
 		&i.HeaderClientID,
 		&i.HeaderTrustedProxies,
+		&i.DirectoryUrl,
+		&i.DirectorySettings,
 	)
 	return i, err
 }
 
-const getSignInProviderEnabled = `-- name: GetSignInProviderEnabled :one
-SELECT enabled FROM sign_in_providers WHERE provider_id = ?
+const getSignInProviderState = `-- name: GetSignInProviderState :one
+SELECT p.enabled, p.version, COALESCE(r.issuer, '') AS binding
+FROM sign_in_providers p LEFT JOIN oidc_providers r ON r.provider_id = p.provider_id
+WHERE p.provider_id = ?
 `
 
-// Reads whether a stored provider is enabled, in the transaction that
-// inserts a session of it. SQLite has one writer, so no lock is needed.
-func (q *Queries) GetSignInProviderEnabled(ctx context.Context, providerID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getSignInProviderEnabled, providerID)
-	var enabled int64
-	err := row.Scan(&enabled)
-	return enabled, err
+type GetSignInProviderStateRow struct {
+	Enabled int64
+	Version int64
+	Binding string
+}
+
+// Reads the state of a stored provider and its record, in the transaction that
+// inserts a session of it. SQLite has one writer, so no lock is needed. The
+// record is empty when it is lost.
+func (q *Queries) GetSignInProviderState(ctx context.Context, providerID string) (GetSignInProviderStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getSignInProviderState, providerID)
+	var i GetSignInProviderStateRow
+	err := row.Scan(&i.Enabled, &i.Version, &i.Binding)
+	return i, err
 }
 
 const getSourceSnapshot = `-- name: GetSourceSnapshot :one
@@ -30667,7 +30741,7 @@ SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
     username_claim, email_claim, cas_server_url, cas_subject_attribute,
     header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
-    header_client_id, header_trusted_proxies
+    header_client_id, header_trusted_proxies, directory_url, directory_settings
 FROM sign_in_providers
 ORDER BY provider_id
 `
@@ -30710,6 +30784,8 @@ func (q *Queries) ListSignInProviders(ctx context.Context) ([]SignInProvider, er
 			&i.HeaderSignerArn,
 			&i.HeaderClientID,
 			&i.HeaderTrustedProxies,
+			&i.DirectoryUrl,
+			&i.DirectorySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -35041,6 +35117,29 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 		return nil, err
 	}
 	return items, nil
+}
+
+const rebindSignInProvider = `-- name: RebindSignInProvider :execrows
+UPDATE sign_in_providers
+SET directory_url = ?1, updated_at_ms = CAST(?2 AS INTEGER), version = version + 1
+WHERE provider_id = ?3 AND mode = 'ldap'
+`
+
+type RebindSignInProviderParams struct {
+	DirectoryUrl string
+	UpdatedAtMs  int64
+	ProviderID   string
+}
+
+// Gives the stored LDAP provider the directory URL of a rebind. A provider of
+// another mode does not change. The new version refuses each change that read the
+// old URL.
+func (q *Queries) RebindSignInProvider(ctx context.Context, arg RebindSignInProviderParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rebindSignInProvider, arg.DirectoryUrl, arg.UpdatedAtMs, arg.ProviderID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const recordAcceptedChangeResult = `-- name: RecordAcceptedChangeResult :exec
@@ -40002,8 +40101,9 @@ SET issuer = ?1, display_name = ?2, client_id = ?3,
     header_issuer = ?18, header_audience = ?19,
     header_key_url = ?20, header_signer_arn = ?21,
     header_client_id = ?22, header_trusted_proxies = ?23,
-    updated_at_ms = ?24, version = ?25
-WHERE provider_id = ?26 AND version = ?25 - 1
+    directory_settings = ?24,
+    updated_at_ms = ?25, version = ?26
+WHERE provider_id = ?27 AND version = ?26 - 1
 `
 
 type UpdateSignInProviderParams struct {
@@ -40030,13 +40130,14 @@ type UpdateSignInProviderParams struct {
 	HeaderSignerArn      string
 	HeaderClientID       string
 	HeaderTrustedProxies string
+	DirectorySettings    string
 	UpdatedAtMs          int64
 	Version              int64
 	ProviderID           string
 }
 
 // The update applies only to the version that the change read. The mode
-// never changes.
+// never changes. A rebind alone changes the directory URL.
 func (q *Queries) UpdateSignInProvider(ctx context.Context, arg UpdateSignInProviderParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateSignInProvider,
 		arg.Issuer,
@@ -40062,6 +40163,7 @@ func (q *Queries) UpdateSignInProvider(ctx context.Context, arg UpdateSignInProv
 		arg.HeaderSignerArn,
 		arg.HeaderClientID,
 		arg.HeaderTrustedProxies,
+		arg.DirectorySettings,
 		arg.UpdatedAtMs,
 		arg.Version,
 		arg.ProviderID,

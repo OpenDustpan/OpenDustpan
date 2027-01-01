@@ -61,6 +61,13 @@ func TestEveryEnvVarHasADeclaration(t *testing.T) {
 			continue
 		}
 
+		// The operator chooses the end of the name of a variable with the bind
+		// password of a stored LDAP provider, and lists the name in the setting
+		// storedLDAP.passwordRefs. So no declaration can hold it.
+		if strings.HasPrefix(name, "DUSTPAN_LDAP_PASSWORD_") {
+			continue
+		}
+
 		if !declared[name] {
 			missing = append(missing, name)
 		}

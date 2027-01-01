@@ -1163,6 +1163,8 @@ func sqliteProviderBackupTable() sqliteBackupTable {
 			"header_signer_arn",
 			"header_client_id",
 			"header_trusted_proxies",
+			"directory_url",
+			"directory_settings",
 		},
 	}
 }

@@ -13,7 +13,9 @@ package server
 // needs a sign-in inside the fresh-authentication window.
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -52,7 +54,10 @@ var (
 		`"subjectAttribute":"..."}}, or {"id":"...","mode":"header","header":{"issuer":"...","audience":"...",` +
 		`"keyURL":"https://...","trustedProxies":["..."]}}, and optionally displayName, scopes, autoCreate and enabled`)
 	errProviderChangeBody = errors.New(`invalid sign-in provider change: provide "version" and one or more of ` +
-		`issuer, displayName, clientID, clientSecret, scopes, cas, header, autoCreate and enabled`)
+		`issuer, displayName, clientID, clientSecret, scopes, cas, header, ldap, autoCreate and enabled`)
+	errProviderLDAPBody = errors.New(`invalid LDAP provider body: provide {"id":"...","mode":"ldap","ldap":{"url":` +
+		`"ldaps://...","bindDn":"...","bindPasswordRef":"env:... or file:/...","baseDn":"...","userFilter":"..."}} ` +
+		`and optionally displayName, autoCreate, enabled and the other ldap fields, and no field of another mode`)
 )
 
 // providerResponse is one sign-in provider on the wire. Source is "api"
@@ -94,6 +99,11 @@ type providerResponse struct {
 	// also when enabled is true. PATCH the setting that it names, disable the
 	// provider or delete it.
 	Damage string `json:"damage"`
+	// SettingsRefused is true for a stored LDAP provider whose settings the
+	// server cannot read, for example a row from another version or a restored
+	// backup. Such a provider has no ldap field and cannot sign a person in. PATCH
+	// it with {"version": <current version>, "enabled": false} to disable it.
+	SettingsRefused bool `json:"settingsRefused"`
 	// Mode is "oidc", "oauth", "cas", "header" or "ldap". The four fields
 	// below are set for "oauth" only, CAS for "cas" only, Header for "header"
 	// only, and LDAP for "ldap" only.
@@ -182,6 +192,7 @@ type providerCreateRequest struct {
 	ClientID         *string               `json:"clientID"`
 	ClientSecret     *string               `json:"clientSecret"`
 	Scopes           *[]string             `json:"scopes"`
+	LDAP             *providerLDAPRequest  `json:"ldap"`
 	AutoCreate       *bool                 `json:"autoCreate"`
 	Enabled          *bool                 `json:"enabled"`
 }
@@ -201,6 +212,7 @@ type providerChangeRequest struct {
 	ClientID         *string               `json:"clientID"`
 	ClientSecret     *string               `json:"clientSecret"`
 	Scopes           *[]string             `json:"scopes"`
+	LDAP             *providerLDAPRequest  `json:"ldap"`
 	AutoCreate       *bool                 `json:"autoCreate"`
 	Enabled          *bool                 `json:"enabled"`
 	Version          *int64                `json:"version"`
@@ -275,7 +287,7 @@ func (h *Handler) listSignInProviders(w http.ResponseWriter, r *http.Request, _ 
 
 	for i := range stored {
 		if _, isStatic := static[stored[i].ID]; !isStatic {
-			out.Providers = append(out.Providers, h.storedProviderOf(&stored[i]))
+			out.Providers = append(out.Providers, h.storedProvider(&stored[i]))
 		}
 	}
 
@@ -309,7 +321,7 @@ func (h *Handler) readSignInProvider(w http.ResponseWriter, r *http.Request, _ i
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	h.writeJSON(ctx, w, http.StatusOK, h.storedProviderOf(&p))
+	h.writeJSON(ctx, w, http.StatusOK, h.storedProvider(&p))
 }
 
 // createSignInProvider serves POST /api/server/sign-in-providers: it
@@ -326,8 +338,17 @@ func (h *Handler) createSignInProvider(
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusCreated, h.storedProviderOf(&p))
+	h.writeJSON(ctx, w, http.StatusCreated, h.storedProvider(&p))
 }
+
+const (
+	// maxBundleBodyBytes is the space of a certificate bundle in a body: a bundle
+	// has at most 64 KiB, and JSON writes a line break as two bytes.
+	maxBundleBodyBytes = 128 << 10
+	// maxProviderBodyBytes bounds the body of a create and of a change of a sign-in
+	// provider. The fields next to the bundle have the space of a principal body.
+	maxProviderBodyBytes = maxBundleBodyBytes + maxPrincipalBodyBytes
+)
 
 // createProvider checks the freshness of a console session, decodes the
 // body of r and creates the provider. On an error, the ID of the result is
@@ -342,7 +363,7 @@ func (h *Handler) createProvider(
 	}
 
 	var req providerCreateRequest
-	if err := decodeStrict(w, r, &req, errProviderCreateBody); err != nil {
+	if err := decodeStrictUpTo(w, r, maxProviderBodyBytes, &req, errProviderCreateBody); err != nil {
 		return none, err
 	}
 
@@ -350,12 +371,38 @@ func (h *Handler) createProvider(
 		return none, errProviderCreateBody
 	}
 
-	mode := session.ProviderMode(valueOr(req.Mode, string(session.ModeOIDC)))
-	if !req.fits(mode) {
-		return none, errProviderCreateBody
+	none.ID = *req.ID
+
+	in, err := req.input()
+	if err != nil {
+		return none, withRefusedURL(req.LDAP.refusedURL(), err)
 	}
 
-	none.ID = *req.ID
+	p, err := h.signIn.admin.Create(
+		r.Context(),
+		callerEntry(r, caller, identity.ActionServerManageSignIn),
+		in,
+		h.providerReach(r, caller),
+	)
+	if err != nil {
+		return none, withRefusedURL(req.LDAP.refusedURL(), err)
+	}
+
+	return p, nil
+}
+
+// input returns the input of the new provider of req, which has an ID.
+func (req *providerCreateRequest) input() (session.ProviderInput, error) {
+	var none session.ProviderInput
+
+	mode := session.ProviderMode(valueOr(req.Mode, string(session.ModeOIDC)))
+	if mode == session.ModeLDAP {
+		return req.directoryCreate()
+	}
+
+	if req.LDAP != nil || !req.fits(mode) {
+		return none, errProviderCreateBody
+	}
 
 	if mode == session.ModeOIDC {
 		if err := checkProviderIssuer(req.Issuer); err != nil {
@@ -370,7 +417,7 @@ func (h *Handler) createProvider(
 
 	header := req.Header.orEmpty()
 
-	in := session.ProviderInput{
+	return session.ProviderInput{
 		ID: *req.ID, Mode: mode, Issuer: valueOr(req.Issuer, ""), DisplayName: valueOr(req.DisplayName, *req.ID),
 		ClientID: valueOr(req.ClientID, ""), ClientSecret: valueOr(req.ClientSecret, ""),
 		Scopes: valueOr(req.Scopes, []string{}), CASServerURL: valueOr(req.CAS.serverURL(), ""),
@@ -379,22 +426,13 @@ func (h *Handler) createProvider(
 		HeaderIssuer: valueOr(header.Issuer, ""), HeaderAudience: valueOr(header.Audience, ""),
 		HeaderKeyURL: valueOr(header.KeyURL, ""), HeaderSignerARN: valueOr(header.SignerARN, ""),
 		HeaderClientID: valueOr(header.ClientID, ""), HeaderTrustedProxies: valueOr(proxies, nil),
-		OAuth: session.OAuthSettings{
+		Directory: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: valueOr(req.AuthorizationURL, ""), TokenURL: valueOr(req.TokenURL, ""),
 			UserinfoURL: valueOr(req.UserinfoURL, ""), NameClaim: req.Claims.name(),
 			UsernameClaim: req.Claims.username(), EmailClaim: req.Claims.email(),
 		},
 		AutoCreate: valueOr(req.AutoCreate, mode != session.ModeOAuth), Enabled: valueOr(req.Enabled, true),
-	}
-
-	p, err := h.signIn.admin.Create(
-		r.Context(), callerEntry(r, caller, identity.ActionServerManageSignIn), in, h.providerReach(r, caller),
-	)
-	if err != nil {
-		return none, err
-	}
-
-	return p, nil
+	}, nil
 }
 
 // changeSignInProvider serves PATCH /api/server/sign-in-providers/{id}:
@@ -412,7 +450,7 @@ func (h *Handler) changeSignInProvider(
 		return
 	}
 
-	answer := h.storedProviderOf(&p)
+	answer := h.storedProvider(&p)
 	if noneLeft {
 		answer.Warnings = []string{warningNoAdministratorLeft}
 	}
@@ -432,11 +470,15 @@ func (h *Handler) changeProvider(
 
 	var req providerChangeRequest
 
-	if err := decodeChange(w, r, &req, errProviderChangeBody, req.empty); err != nil {
+	if err := decodeStrictUpTo(w, r, maxProviderBodyBytes, &req, errProviderChangeBody); err != nil {
 		return session.ProviderConfig{}, false, err
 	}
 
-	if req.Mode == nil || session.ProviderMode(*req.Mode) == session.ModeOIDC {
+	if req.empty() {
+		return session.ProviderConfig{}, false, errProviderChangeBody
+	}
+
+	if req.checksIssuer() {
 		if err := checkProviderIssuer(req.Issuer); err != nil {
 			return session.ProviderConfig{}, false, err
 		}
@@ -455,6 +497,11 @@ func (h *Handler) changeProvider(
 
 	header := req.Header.orEmpty()
 
+	directory, err := req.directoryChange()
+	if err != nil {
+		return session.ProviderConfig{}, false, withRefusedURL(req.LDAP.refusedURL(), err)
+	}
+
 	c := session.ProviderChange{
 		Mode: (*session.ProviderMode)(req.Mode), Issuer: req.Issuer, DisplayName: req.DisplayName,
 		ClientID: req.ClientID, ClientSecret: req.ClientSecret, Scopes: req.Scopes, OAuth: req.oauthChange(),
@@ -462,6 +509,7 @@ func (h *Handler) changeProvider(
 		HeaderPreset: header.Preset, HeaderName: header.Name, HeaderIssuer: header.Issuer,
 		HeaderAudience: header.Audience, HeaderKeyURL: header.KeyURL, HeaderSignerARN: header.SignerARN,
 		HeaderClientID: header.ClientID, HeaderTrustedProxies: proxies,
+		Directory:  directory,
 		AutoCreate: req.AutoCreate, Enabled: req.Enabled, Version: *req.Version,
 	}
 
@@ -469,7 +517,7 @@ func (h *Handler) changeProvider(
 		r.Context(), callerEntry(r, caller, identity.ActionServerManageSignIn), id, c, h.providerReach(r, caller),
 	)
 	if err != nil {
-		return session.ProviderConfig{}, false, err
+		return session.ProviderConfig{}, false, withRefusedURL(req.LDAP.refusedURL(), err)
 	}
 
 	return p, noneLeft, nil
@@ -486,6 +534,16 @@ func (h *Handler) providerReach(
 	}
 
 	return h.access.ProviderRebindCheck(r.Context(), caller)
+}
+
+// directoryChange returns the change of the directory settings of req, or nil for
+// none.
+func (req *providerChangeRequest) directoryChange() (json.RawMessage, error) {
+	if req.LDAP == nil {
+		return nil, nil
+	}
+
+	return req.LDAP.change()
 }
 
 // checkProviderIssuer refuses an issuer of a request body that
@@ -533,8 +591,57 @@ func (h *Handler) deleteSignInProvider(
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// refusedURLError is the refusal of a request that names the directory URL url, in
+// its normal form.
+type refusedURLError struct {
+	err error
+	url string
+}
+
+func (e refusedURLError) Error() string { return e.err.Error() }
+
+func (e refusedURLError) Unwrap() error { return e.err }
+
+// withRefusedURL returns err with the directory URL raw of the request, for the audit
+// entry. A URL that has no normal form, for example one with user information or a
+// query, stays out, because it can hold a secret.
+func withRefusedURL(raw *string, err error) error {
+	if raw == nil {
+		return err
+	}
+
+	n, normalErr := session.NormalizeDirectoryURL(*raw)
+	if normalErr != nil || !session.ValidDirectoryHost(n) {
+		return err
+	}
+
+	return refusedURLError{err: err, url: n}
+}
+
+// refusedURLChanges returns the audit change with the directory URL of the refusal
+// err, or none.
+func refusedURLChanges(err error) []audit.Change {
+	refused, ok := errors.AsType[refusedURLError](err)
+	if !ok {
+		return nil
+	}
+
+	return []audit.Change{{
+		Key: dirrebind.AuditKeyRefusedURL, Old: nil, New: refused.url, Layer: "", TakesEffect: "",
+	}}
+}
+
+// refusalCode returns the error code of the answer to err. An error that the server
+// does not classify answers 500, so its code is the one of an internal error.
+func refusalCode(err error) string {
+	p, _ := problemFor(err)
+
+	return cmp.Or(p.Code, errcode.ServerInternal)
+}
+
 // failProviderChange writes the failure entry of a refused change of the
-// provider id and answers err. The entry names an invalid ID with
+// provider id and answers err. The reason of the entry is the error code of the
+// answer, and the entry has the directory URL of the request. The entry names an invalid ID with
 // invalidProviderRef, so a request cannot put text of any length into
 // the audit log.
 func (h *Handler) failProviderChange(
@@ -547,8 +654,9 @@ func (h *Handler) failProviderChange(
 
 	err = providerLockoutError(err)
 
-	outcome, reason := audit.OutcomeFailure, providerLockoutReason(err)
-	if reason != "" {
+	outcome, reason := audit.OutcomeFailure, refusalCode(err)
+	if lockout := providerLockoutReason(err); lockout != "" {
+		reason = lockout
 		// The server refused the change on a rule, or could not check the
 		// rule, so the entry says denied and names the rule by its error code.
 		outcome = audit.OutcomeDenied
@@ -563,10 +671,10 @@ func (h *Handler) failProviderChange(
 		}
 	}
 
-	h.appendServerChangeReason(r, caller, serverChange{
+	h.appendServerChangeWith(r, caller, serverChange{
 		at: h.signIn.sessions.Now(), action: identity.ActionServerManageSignIn, object: object,
 		outcome: outcome,
-	}, reason)
+	}, reason, refusedURLChanges(err))
 	h.writeError(r.Context(), w, err)
 }
 
@@ -612,6 +720,7 @@ func (h *Handler) storedProviderOf(p *session.ProviderConfig) providerResponse {
 		OffReason:        "",
 		Unreadable:       append([]string{}, p.Unreadable...),
 		Damage:           "",
+		SettingsRefused:  false,
 		Mode:             string(p.Mode),
 		AuthorizationURL: "",
 		TokenURL:         "",
@@ -627,6 +736,7 @@ func (h *Handler) storedProviderOf(p *session.ProviderConfig) providerResponse {
 		out.Damage = err.Error()
 	}
 
+	out.SettingsRefused = p.SettingsRefused()
 	out.IssuerRefused = p.Mode == session.ModeOIDC && session.CheckIssuer(p.Issuer) != nil
 
 	if p.Mode == session.ModeOAuth {
@@ -692,9 +802,16 @@ func (req *providerChangeRequest) empty() bool {
 }
 
 // noMode reports whether req changes neither the mode nor the settings of the
-// CAS and header modes.
+// CAS, LDAP and header modes.
 func (req *providerChangeRequest) noMode() bool {
-	return req.Mode == nil && req.CAS.serverURL() == nil && req.CAS.attribute() == nil && req.Header.empty()
+	return req.Mode == nil && req.LDAP.empty() && req.CAS.serverURL() == nil && req.CAS.attribute() == nil &&
+		req.Header.empty()
+}
+
+// checksIssuer reports whether req keeps the mode or sets the oidc mode, so
+// the issuer input must be checked.
+func (req *providerChangeRequest) checksIssuer() bool {
+	return req.Mode == nil || session.ProviderMode(*req.Mode) == session.ModeOIDC
 }
 
 // noOAuth reports whether req changes no OAuth setting.
@@ -763,6 +880,7 @@ func staticProviderOf(p SignInProvider, off ProviderOffReason) providerResponse 
 		OffReason:        string(off),
 		Unreadable:       []string{},
 		Damage:           "",
+		SettingsRefused:  false,
 		Mode:             string(session.ModeOIDC),
 		AuthorizationURL: "",
 		TokenURL:         "",
@@ -801,27 +919,67 @@ func publicIssuer(issuer string) string {
 // message.
 func classifyProviders(err error) (failure, bool) {
 	switch {
-	case errors.Is(err, errProviderRebindBody):
+	case errors.Is(err, session.ErrDirectoryURLFixed):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderDirectoryFixed), true
+	case errors.Is(err, session.ErrDirectoryPassword):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderPasswordOtherDirectory), true
+	case errors.Is(err, session.ErrDirectoryInUse):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderDirectoryInUse), true
+	case errors.Is(err, dirrebind.ErrSubjectFixed), errors.Is(err, session.ErrDirectorySubjectFixed):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderSubjectFixed), true
+	case errors.Is(err, dirrebind.ErrNotDirectory):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderNotDirectory), true
+	case errors.Is(err, session.ErrProviderHasPeople), errors.Is(err, session.ErrBindingLost):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderHasPeople), true
+	case errors.Is(err, session.ErrProviderNotFound):
+		return failCoded(http.StatusNotFound, "sign-in provider not found", errcode.ProviderNotFound), true
+	case errors.Is(err, secret.ErrKeyNotConfigured):
+		return failCoded(http.StatusConflict, secret.ErrKeyNotConfigured.Error(), errcode.SecretKeyNotConfigured), true
+	default:
+		if f, ok := classifyProviderRequest(err); ok {
+			return f, true
+		}
+
+		return classifyProviderConflict(err)
+	}
+}
+
+// classifyProviderRequest maps the sign-in provider errors that are a request
+// that the server refuses.
+func classifyProviderRequest(err error) (failure, bool) {
+	switch {
+	case errors.Is(err, errProviderRebindBody),
+		errors.Is(err, session.ErrDirectorySubject),
+		errors.Is(err, dirrebind.ErrSubjectMissing):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.ProviderRebindInvalid), true
 	case errors.Is(err, session.ErrDirectoryURL):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.ProviderDirectoryURLInvalid), true
 	case errors.Is(err, dirrebind.ErrReason), errors.Is(err, audit.ErrInvalidReason):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.AuditReasonInvalid), true
-	case errors.Is(err, dirrebind.ErrNotDirectory):
-		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderNotDirectory), true
-	case errors.Is(err, session.ErrProviderHasPeople):
-		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderHasPeople), true
-	case errors.Is(err, errProviderCreateBody), errors.Is(err, errProviderChangeBody),
+	case errors.Is(err, errProviderCreateBody),
+		errors.Is(err, errProviderChangeBody),
+		errors.Is(err, errProviderLDAPBody),
 		errors.Is(err, session.ErrInvalidProvider):
-		return fail(http.StatusBadRequest, err.Error()), true
-	case errors.Is(err, session.ErrProviderNotFound):
-		return fail(http.StatusNotFound, "sign-in provider not found"), true
-	case errors.Is(err, session.ErrProviderStatic), errors.Is(err, session.ErrProviderInUse),
-		errors.Is(err, session.ErrIssuerChanged), errors.Is(err, session.ErrProviderChanged),
-		errors.Is(err, session.ErrProviderExists):
-		return fail(http.StatusConflict, err.Error()), true
-	case errors.Is(err, secret.ErrKeyNotConfigured):
-		return fail(http.StatusConflict, secret.ErrKeyNotConfigured.Error()), true
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.ProviderInvalid), true
+	}
+
+	return fail(0, ""), false
+}
+
+// classifyProviderConflict maps the sign-in provider errors that are a conflict with
+// the stored provider or with the configuration.
+func classifyProviderConflict(err error) (failure, bool) {
+	switch {
+	case errors.Is(err, session.ErrProviderStatic):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderStatic), true
+	case errors.Is(err, session.ErrProviderInUse):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderInUse), true
+	case errors.Is(err, session.ErrIssuerChanged):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderIssuerChanged), true
+	case errors.Is(err, session.ErrProviderChanged):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderChanged), true
+	case errors.Is(err, session.ErrProviderExists):
+		return failCoded(http.StatusConflict, err.Error(), errcode.ProviderExists), true
 	default:
 		return fail(0, ""), false
 	}

@@ -3,6 +3,7 @@
 package dirrebindtest
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -29,6 +30,9 @@ type Harness struct {
 	Outbox   notify.Outbox
 	Audit    audit.Store
 	State    maintenance.Store
+	// Groups returns the applier of the group claims with the mapper m,
+	// NoProtectedGroups and CoverAll.
+	Groups func(m principal.GroupMapper) principal.GroupClaimApplier
 	// Exec runs one statement that both SQL dialects take. A suspended
 	// membership has no other way in.
 	Exec func(t *testing.T, statement string)
@@ -36,8 +40,8 @@ type Harness struct {
 
 const (
 	rebindID     = "corp-ldap"
-	oldDirectory = "ldap:ldaps://ldap.example.org"
-	newDirectory = "ldap:ldaps://ldap.new.example"
+	oldDirectory = "ldap:ldaps://ldap.example.org#entryUUID"
+	newDirectory = "ldap:ldaps://ldap.new.example#entryUUID"
 	newURL       = "ldaps://ldap.new.example"
 )
 
@@ -65,6 +69,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		{name: "a nil check and an empty rebind change nothing", test: testRebindNoCheck},
 		{name: "a rebind of another kind of provider is refused", test: testRebindOtherKind},
 		{name: "a rebind restores a lost record", test: testRebindLost},
+		{name: "the subject attribute stays", test: testRebindSubject},
 		{name: "a lost record with other principals is refused", test: testRebindLostOther},
 		{name: "an entry that is not valid changes nothing", test: testRebindInvalidEntry},
 		{name: "a rebind is refused in maintenance mode", test: testRebindMaintenance},
@@ -74,6 +79,30 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		{name: "a deleted person and a sign-in count for a lost record", test: testBindLostRecords},
 		{name: "another kind of provider cannot take a directory", test: testBindOtherTakesDirectory},
 		{name: "a stored provider of another kind is refused", test: testRebindStoredKind},
+		{name: "a rebind of a stored provider changes its URL", test: testRebindStored},
+		{name: "a rebind to the URL of another provider is refused", test: testRebindStoredTaken},
+		{name: "a provider of the configuration cannot take a stored directory", test: testRebindStaticTaken},
+		{name: "a first record of a stored directory is refused", test: testBindStoredTaken},
+		{name: "a stored provider cannot take the directory of a record with people", test: testRecordTaken},
+		{name: "a sign-in that read the provider before a rebind gets no session", test: testStoredSessionRebind},
+		{name: "a stored provider with no record or another one gets no session", test: testStoredSessionRecord},
+		{name: "a rebind of a lost record keeps the attribute of the stored provider", test: testRebindStoredLost},
+		{name: "a rebind refuses a record and a stored provider that differ", test: testRebindStoredDiffers},
+		{name: "a sign-in through the old directory changes no membership", test: testGroupsAfterRebind},
+		{name: "settings that the store cannot read stop only their provider", test: testDamagedSettings},
+		{name: "a provider with settings that nobody can read is no sign-in path", test: testDamagedPath},
+		{name: "each change of an LDAP provider writes one alert", test: testChangeAlerts},
+		{name: "a refused change writes no alert", test: testChangeRefused},
+		{name: "a change of another kind of provider writes no alert", test: testChangeOtherKind},
+		{name: "a change of who can answer as the directory needs the reach", test: testChangeNeedsReach},
+		{name: "an enable needs the reach of the people", test: testEnableNeedsReach},
+		{name: "a create needs the reach of the people of the ID", test: testCreateNeedsReach},
+		{name: "a change of an old version runs no check", test: testChangeOldVersion},
+		{name: "a change of settings that nobody can read needs the reach", test: testChangeDamaged},
+		{name: "a change of another setting runs no check", test: testChangeNeedsNoReach},
+		{name: "a rebind to clear text names the transport of the password", test: testRebindTransport},
+		{name: "a rebind counts the memberships that stay", test: testRebindKeptMemberships},
+		{name: "a disable in maintenance mode writes its alert", test: testChangeMaintenance},
 	}
 
 	for _, tc := range cases {
@@ -88,6 +117,7 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 type SessionStore interface {
 	session.Store
 	session.ProviderStore
+	session.ProviderSessionStore
 	principal.RecordStore
 }
 
@@ -187,7 +217,14 @@ func allowRebind(context.Context, principal.GroupReads, []string, []string) erro
 func newRebind(t *testing.T) dirrebind.Rebind {
 	t.Helper()
 
-	r, err := dirrebind.New(rebindID, newURL, "the directory moved", at(30))
+	return newRebindWith(t, "")
+}
+
+// newRebindWith returns newRebind with the subject attribute subject.
+func newRebindWith(t *testing.T, subject string) dirrebind.Rebind {
+	t.Helper()
+
+	r, err := dirrebind.New(rebindID, newURL, subject, "the directory moved", at(30))
 	if err != nil {
 		t.Fatalf("new rebind: %v", err)
 	}
@@ -230,7 +267,7 @@ func mustBind(t *testing.T, s SessionStore, id, binding string) {
 func recordOf(t *testing.T, s SessionStore, id string) string {
 	t.Helper()
 
-	got, err := s.BindProvider(t.Context(), id, "ldap:ldaps://probe.example", at(40))
+	got, err := s.BindProvider(t.Context(), id, "ldap:ldaps://probe.example#entryUUID", at(40))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", id, err)
 	}
@@ -292,7 +329,9 @@ func testRebind(t *testing.T, h Harness) {
 	}
 
 	want := dirrebind.Result{
-		OldURL: "ldaps://ldap.example.org", NewURL: newURL, SessionsEnded: 1, Principals: 1,
+		KeptMemberships: 0, OldTransport: "", NewTransport: "",
+		OldURL: "ldaps://ldap.example.org", NewURL: newURL, Subject: "entryUUID", SubjectWritten: false,
+		SessionsEnded: 1, Principals: 1,
 	}
 	if res != want {
 		t.Errorf("result = %+v, want %+v", res, want)
@@ -443,7 +482,10 @@ func testRebindLost(t *testing.T, h Harness) {
 	mustSubject(t, h.Store, "prn-1", rebindID+":one", principal.SourceLDAP)
 	mustSubject(t, h.Store, "prn-2", rebindID+":two", principal.SourceLocal)
 
-	res, err := h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind)
+	_, err = h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind)
+	wantErr(t, "a lost record with no subject attribute", err, dirrebind.ErrSubjectMissing)
+
+	res, err := h.Rebinder.RebindDirectory(t.Context(), newRebindWith(t, "entryUUID"), rebindEntry(), allowRebind)
 	if err != nil {
 		t.Fatalf("rebind of a lost record: %v", err)
 	}
@@ -454,6 +496,40 @@ func testRebindLost(t *testing.T, h Harness) {
 
 	if got := recordOf(t, h.Store, rebindID); got != newDirectory {
 		t.Errorf("record = %q, want %q", got, newDirectory)
+	}
+
+	written := slices.ContainsFunc(serverEntries(t, h), func(e audit.Entry) bool {
+		return slices.ContainsFunc(e.Changes, func(c audit.Change) bool {
+			return c.Key == dirrebind.AuditKeySubject && c.Old == nil && c.New == "entryUUID"
+		})
+	})
+	if !written {
+		t.Error("no audit entry has the subject attribute that the rebind wrote")
+	}
+}
+
+// testRebindSubject proves that a rebind keeps the recorded subject attribute
+// and refuses another one, with no change.
+func testRebindSubject(t *testing.T, h Harness) {
+	t.Helper()
+
+	const guid = "ldap:ldaps://ldap.example.org#objectGUID"
+
+	mustBind(t, h.Store, rebindID, guid)
+
+	_, err := h.Rebinder.RebindDirectory(t.Context(), newRebindWith(t, "entryUUID"), rebindEntry(), allowRebind)
+	wantErr(t, "another subject attribute", err, dirrebind.ErrSubjectFixed)
+
+	if got := recordOf(t, h.Store, rebindID); got != guid {
+		t.Errorf("record = %q, want %q", got, guid)
+	}
+
+	if _, err := h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind); err != nil {
+		t.Fatalf("rebind: %v", err)
+	}
+
+	if got, want := recordOf(t, h.Store, rebindID), "ldap:"+newURL+"#objectGUID"; got != want {
+		t.Errorf("record = %q, want %q", got, want)
 	}
 }
 
@@ -526,6 +602,70 @@ func seedHolders(t *testing.T, h Harness) {
 
 	h.Exec(t, mapping+`('identity-provider', '`+rebindID+`', 'a', 'grp-mapped', 'admin', 1)`)
 	h.Exec(t, mapping+`('identity-provider', 'corp', 'a', 'grp-other', 'admin', 1)`)
+}
+
+// testRebindTransport proves that the entry of a rebind of a stored provider tells when
+// the bind password goes in clear text from now on, and only then.
+func testRebindTransport(t *testing.T, h Harness) {
+	t.Helper()
+
+	p := newStored(1)
+	p.Directory = bytes.Replace(p.Directory, []byte(`"startTLS":true`), []byte(`"startTLS":false`), 1)
+	createStored(t, h, p)
+
+	for i, tc := range []struct{ url, want string }{
+		{"ldaps://second.example.org", ""},
+		{"ldap://third.example.org", "TLS to clear text"},
+		{"ldap://fourth.example.org", ""},
+		{"ldaps://fifth.example.org", "clear text to TLS"},
+	} {
+		r, err := dirrebind.New(rebindID, tc.url, "", "moved", at(40+i))
+		if err != nil {
+			t.Fatalf("new rebind: %v", err)
+		}
+
+		if _, err = h.Rebinder.RebindDirectory(t.Context(), r, rebindEntry(), allowRebind); err != nil {
+			t.Fatalf("rebind to %s: %v", tc.url, err)
+		}
+
+		got := ""
+
+		for _, c := range serverEntries(t, h)[0].Changes {
+			if c.Key == "ldap.bindPasswordTransport" {
+				got = *c.Old + " to " + c.New
+			}
+		}
+
+		if got != tc.want {
+			t.Errorf("transport in the entry of the rebind to %s = %q, want %q", tc.url, got, tc.want)
+		}
+	}
+}
+
+// testRebindKeptMemberships proves that the result of a rebind counts the memberships
+// that sign-ins through the provider gave and that did not end, and that they stay.
+func testRebindKeptMemberships(t *testing.T, h Harness) {
+	t.Helper()
+	boundPerson(t, h)
+	mustSubject(t, h.Store, "prn-other", "corp:one", principal.SourceLDAP)
+	seedHolders(t, h)
+
+	h.Exec(t, `UPDATE group_members SET source = 'ldap', source_id = '`+rebindID+`'
+		WHERE group_id IN ('grp-ended', 'grp-suspended')`)
+	h.Exec(t, `UPDATE group_members SET source = 'ldap', source_id = 'corp' WHERE group_id = 'grp-other'`)
+	h.Exec(t, `UPDATE group_members SET source = 'scim', source_id = '`+rebindID+`' WHERE group_id = 'grp-active'`)
+
+	for range 2 {
+		got, err := h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind)
+		if err != nil {
+			t.Fatalf("rebind: %v", err)
+		}
+
+		if got.KeptMemberships != 1 {
+			t.Errorf("kept memberships = %d, want the suspended one: not an ended one, one of another source, "+
+				"or one of another provider", got.KeptMemberships)
+		}
+	}
 }
 
 func testRebindHolders(t *testing.T, h Harness) {
@@ -642,7 +782,8 @@ func testBindOtherTakesDirectory(t *testing.T, h Harness) {
 	wantErr(t, "no provider after the refusal", err, session.ErrProviderNotFound)
 
 	// The refused calls wrote no record, so a rebind restores the directory.
-	if _, err := h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind); err != nil {
+	_, err = h.Rebinder.RebindDirectory(t.Context(), newRebindWith(t, "entryUUID"), rebindEntry(), allowRebind)
+	if err != nil {
 		t.Fatalf("rebind: %v", err)
 	}
 }
@@ -673,6 +814,7 @@ func storedOIDC() session.ProviderConfig {
 		CreatedAt:    at(0),
 		UpdatedAt:    at(0),
 		ID:           rebindID,
+		Directory:    nil,
 		Mode:         session.ModeOIDC,
 		Issuer:       "https://idp.example",
 		DisplayName:  "Corp",

@@ -46,7 +46,7 @@ func TestServerAuditConcurrentWritersSQLite(t *testing.T) {
 				ClientID:     "dustpan-" + id,
 				SealedSecret: []byte("sealed secret"),
 				Scopes:       []string{"profile"},
-				OAuth: session.OAuthSettings{
+				Directory:    nil, OAuth: session.OAuthSettings{
 					AuthorizationURL: "", TokenURL: "", UserinfoURL: "",
 					NameClaim: "", UsernameClaim: "", EmailClaim: "",
 				}, CASServerURL: "", CASSubjectAttribute: "",

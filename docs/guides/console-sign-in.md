@@ -224,6 +224,12 @@ The rules:
   and names a list that the server cannot read in `unreadable`: `scopes` or
   `header.trustedProxies`. Set the wrong setting again with a `PATCH`, or
   disable or delete the provider.
+- A stored LDAP provider can have settings that this version of the server
+  cannot read, for example after a restore of another version. The answer
+  shows `settingsRefused: true` and no `ldap` field. That provider cannot
+  sign a person in, and it does not count as a sign-in path when you turn off
+  the password sign-in. Disable it with `"enabled": false`, or restore a backup
+  that this version can read.
 - Disable a provider with `"enabled": false`. A disabled provider answers
   404 at the start of a sign-in. The disable also ends every active
   session of a person with a subject of the provider, and its audit entry
@@ -387,6 +393,17 @@ refuses the sign-in. Restore a backup with the original record or use
 a new provider ID. When the backup has another issuer, the server
 refuses each sign-in of the provider until you correct the setting or
 restore another backup.
+
+The server also stops at the start when people signed in with the provider ID
+before and the database has no recorded issuer for it. The record was lost, for
+example by a manual change of the database. No route writes the issuer of such a
+provider again. You have two ways back:
+
+- Restore a backup that has the record. Each person keeps the grants of that
+  backup.
+- Set a new provider ID. Each person then gets a new principal with no grant,
+  and an administrator gives the roles again. When no administrator can sign in,
+  make a temporary one with [the host command](host-recovery.md).
 
 If the issuer changed by mistake, set `--oidc-issuer` back to the
 recorded issuer. Set a new provider ID only when you move to another
@@ -682,6 +699,9 @@ the keys `reason`, `provider` and `method`. The reason is one of these:
   issuer or directory URL for the provider, for example after a restore or a
   rebind. Or the record is gone and people signed in before. The server log has the
   values and says what to do.
+- `sign-in provider changed during the sign-in`: an administrator changed or
+  rebound the provider after the sign-in started to use it. The person signs in
+  again.
 - `assertion names another provider than the route` and `assertion method is
   not the method of the provider`: the method returned a person of another
   provider or of another kind than the provider of the route.

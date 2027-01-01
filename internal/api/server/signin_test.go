@@ -441,11 +441,11 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 				ClientID:    "dustpan",
 				Scopes:      []string{"profile"},
 				AutoCreate:  opts.autoCreate,
-				Stored:      false,
+				Stored:      nil,
 			},
 		},
 		SecondFactor: nil,
-		MFA:          nil,
+		MFA:          nil, Directories: nil,
 	}
 
 	settings := lockoutSettings(t, st, signIn, opts.lockout)
@@ -1790,11 +1790,11 @@ func TestSignInProviderDown(t *testing.T) {
 					ClientID:    "",
 					Scopes:      nil,
 					AutoCreate:  true,
-					Stored:      false,
+					Stored:      nil,
 				},
 			},
 			SecondFactor: nil,
-			MFA:          nil,
+			MFA:          nil, Directories: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,

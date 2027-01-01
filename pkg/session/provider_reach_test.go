@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -122,6 +123,7 @@ func guardedFields() []string {
 		"AutoCreate", "ClientID", "Enabled", "ID", "Issuer", "Mode", "OAuth.AuthorizationURL", "OAuth.TokenURL",
 		"OAuth.UserinfoURL", "Scopes", "SealedSecret", "CASServerURL", "CASSubjectAttribute",
 		"HeaderPreset", "HeaderName", "HeaderIssuer", "HeaderAudience", "HeaderKeyURL",
+		"Directory",
 		"HeaderSignerARN", "HeaderClientID", "HeaderTrustedProxies", "Unreadable",
 	}
 }
@@ -181,6 +183,8 @@ func changeValue(t *testing.T, name string, v reflect.Value) {
 		v.Set(reflect.ValueOf([]netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}))
 	case []byte:
 		v.SetBytes([]byte("another secret"))
+	case json.RawMessage:
+		v.Set(reflect.ValueOf(json.RawMessage(`{"url":"ldaps://other.example.org"}`)))
 	case int64:
 		v.SetInt(old + 1)
 	case bool:
