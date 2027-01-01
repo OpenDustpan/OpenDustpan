@@ -450,7 +450,7 @@ func TestLeaseRenewalsCannotHideARefusedCheckpoint(t *testing.T) {
 			kinds = append(kinds, e.Reason)
 		}
 	}
-	if !strings.Contains(kinds[0], "renewal") || !strings.Contains(kinds[1], "checkpoint") {
+	if len(kinds) != 2 || !strings.Contains(kinds[0], "renewal") || !strings.Contains(kinds[1], "checkpoint") {
 		t.Errorf("denials = %q, want a renewal and a checkpoint", kinds)
 	}
 }
