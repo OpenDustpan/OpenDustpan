@@ -295,6 +295,10 @@ func realRunnerPlan(t *testing.T, env *e2e.Env, runs *realRunTool, parts *realRu
 
 	realRunCancels(t, env, runs, held, first)
 
+	// A tool that a cancel ended can ask for the file again before it stops.
+	// Drop the leftover request and hangup of the canceled job.
+	held.drain()
+
 	jobID := realRunStart(t, env, runs.unit, "")
 
 	// The server of the test holds the file, so the tool waits inside its first step.
@@ -790,13 +794,30 @@ func (h *heldFile) waitForRequest(t *testing.T, env *e2e.Env, id string) {
 	for {
 		select {
 		case <-h.requested:
-			return
+			// A tool that a cancel ended can ask again before it stops. Only a
+			// running job with a claim has a tool, and its phase has a log.
+			if doc := realRunRead(t, env, id); doc.State == "running" && len(doc.Phases) > 0 &&
+				doc.Phases[0].Claims > 0 {
+				return
+			}
 		case <-tick.C:
 			if state := realRunRead(t, env, id).State; realRunEnded(state) {
 				t.Fatalf("the job ended %s before the tool asked for the file:\n%s", state, realRunLog(t, env, id))
 			}
 		case <-ctx.Done():
 			t.Fatalf("no tool asked for the file in %v", realRunLimit)
+		}
+	}
+}
+
+// drain drops the requests and hangups of the held file that are already waiting.
+func (h *heldFile) drain() {
+	for {
+		select {
+		case <-h.requested:
+		case <-h.hungUp:
+		default:
+			return
 		}
 	}
 }

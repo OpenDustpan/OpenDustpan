@@ -56,34 +56,63 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		return Job{}, fmt.Errorf("%w: reason: %w", ErrInvalid, err)
 	}
 
+	var last error
+
+	// A runner can change the job between the read and the write, for example
+	// while it claims the phase. The cancel then reads the job again, with the
+	// state that the change left.
+	for range maxCancelAttempts {
+		stored, retry, err := s.cancelAttempt(ctx, a, id, reason)
+		if !retry || ctx.Err() != nil {
+			return stored, err
+		}
+
+		last = err
+	}
+
+	return Job{}, last
+}
+
+// maxCancelAttempts is the number of reads of a cancel that the store may
+// refuse with ErrConflict for a change of its job.
+const maxCancelAttempts = 5
+
+// cancelAttempt reads the job and applies its cancel once. retry is true when
+// another change wrote the job before the cancel, so the caller reads again.
+func (s *service) cancelAttempt(ctx context.Context, a Actor, id ID, reason string) (Job, bool, error) {
 	j, err := s.authorizedFor(ctx, a, id, ActionJobCancel)
 	if errors.Is(err, ErrDamaged) {
-		return s.cancelDamaged(ctx, a, id, reason)
+		stored, cancelErr := s.cancelDamaged(ctx, a, id, reason)
+
+		return stored, false, cancelErr
 	}
 
 	if err != nil {
-		return Job{}, err
+		return Job{}, false, err
 	}
 
 	err = CheckCancel(&j)
 	if err != nil {
-		return Job{}, err
+		return Job{}, false, err
 	}
 
 	// A second cancel changes nothing, so it leaves no second entry.
 	if j.State == StateCanceling {
-		return j, nil
+		return j, false, nil
 	}
 
 	fence, err := s.fences.Fence(ctx, j.Spec.Unit.Namespace())
 	if err != nil {
-		return Job{}, fmt.Errorf("fence of %s: %w", j.Spec.Unit.Namespace(), err)
+		return Job{}, false, fmt.Errorf("fence of %s: %w", j.Spec.Unit.Namespace(), err)
 	}
 
 	// A merge puts the change in git for good, so the cancel must not hide it.
 	seen := reviewFirst(ctx, s.reviews, s.log, &j, s.now)
 	if seen.change != nil {
-		return s.reviewed(ctx, &j, seen.change, fence, s.cancelEntry(ctx, &j, a, seen.change.Event, reason))
+		stored, reviewErr := s.reviewed(ctx, &j, seen.change, fence,
+			s.cancelEntry(ctx, &j, a, seen.change.Event, reason))
+
+		return stored, errors.Is(reviewErr, ErrConflict), reviewErr
 	}
 
 	c := cancelOf(&j, &a, s.now(), reason)
@@ -91,10 +120,10 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 
 	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{entry})
 	if err != nil {
-		return Job{}, fmt.Errorf("cancel job: %w", err)
+		return Job{}, errors.Is(err, ErrConflict), fmt.Errorf("cancel job: %w", err)
 	}
 
-	return stored, nil
+	return stored, false, nil
 }
 
 // cancelOf returns the change that cancels j for the reason that a gave at the time at.
