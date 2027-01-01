@@ -4449,6 +4449,7 @@ func (pkg/gate.Scope).Blueprint() (pkg/gate.BlueprintVersion, bool)
 func (pkg/gate.Scope).Collection() string
 func (pkg/gate.Scope).Expect(id string) (pkg/gate.Scope, error)
 func (pkg/gate.Scope).ExpectedID() string
+func (pkg/gate.Scope).ExpectsNoCollection() bool
 func (pkg/gate.Scope).HoldsApprovalDefault() bool
 func (pkg/gate.Scope).HoldsConfig() bool
 func (pkg/gate.Scope).IsZero() bool
