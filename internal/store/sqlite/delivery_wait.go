@@ -42,9 +42,13 @@ func (t triggers) waitInTx(ctx context.Context, q *db.Queries, d triggerstore.De
 	if namespace.ID(ns) != row.NamespaceID {
 		return trigger.ErrDeliveryLost
 	}
-	current, err := q.LockFollowsDelivery(
+	current, err := q.SelectFollowsDeliveryForUpdate(
 		ctx,
-		db.LockFollowsDeliveryParams{NamespaceID: ns, TriggerID: string(row.TriggerID), VersionID: row.VersionID},
+		db.SelectFollowsDeliveryForUpdateParams{
+			NamespaceID: ns,
+			TriggerID:   string(row.TriggerID),
+			VersionID:   row.VersionID,
+		},
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return trigger.ErrDeliveryLost
