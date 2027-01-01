@@ -364,6 +364,7 @@ SQLite store declares none of these settings.
 | --- | --- | --- | --- | --- |
 | `database.postgres.statementTimeout` | `string` | `25s` | `restart` | The statement timeout of each connection of the PostgreSQL store. |
 | `database.postgres.idleInTransactionTimeout` | `string` | `1m0s` | `restart` | The idle-in-transaction timeout of each connection of the PostgreSQL store. |
+| `database.postgres.fencedWriteTimeout` | `string` | `20s` | `restart` | The longest time that a write keeps a namespace in the PostgreSQL store, from the moment that the write holds the namespace. |
 | `database.postgres.clientConnectionCheckInterval` | `string` | `5s` | `restart` | The interval at which the PostgreSQL server checks that a client of a connection of the store is still there. |
 | `database.postgres.backup.statementTimeout` | `string` | `1h0m0s` | `restart` | The statement timeout of a backup, a restore and the copy of the rows of a backup in the PostgreSQL store. |
 | `database.postgres.backup.idleInTransactionTimeout` | `string` | `15m0s` | `restart` | The idle-in-transaction timeout of a backup, a restore and the copy of the rows of a backup in the PostgreSQL store. |

@@ -1,9 +1,11 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -484,7 +486,7 @@ func TestItemKeyTransactionTimeoutEndsALateTransaction(t *testing.T) {
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 
 	err = s.inFencedTx(t.Context(), fence, func(q *db.Queries) error {
-		if setErr := q.SetTransactionTimeout(t.Context(), "200"); setErr != nil {
+		if _, setErr := q.SetTransactionTimeout(t.Context(), 200); setErr != nil {
 			return setErr
 		}
 
@@ -530,7 +532,10 @@ func TestItemKeyTransactionTimeoutEndsALateTransaction(t *testing.T) {
 func TestTheDatabaseEndsALateJobWrite(t *testing.T) {
 	t.Parallel()
 
+	var logs bytes.Buffer
+
 	s := openForSavedViews(t)
+	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	ref := seedItemKey(t, s)
 	late := lateItemKey(t, ref)
 	first := late
@@ -571,6 +576,10 @@ func TestTheDatabaseEndsALateJobWrite(t *testing.T) {
 	if writeErr == nil || !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
 		t.Fatalf("a write after the deadline = %v, transaction = %v, want both to fail, the transaction "+
 			"with ErrItemKeyAttemptExpired", writeErr, err)
+	}
+
+	if strings.Contains(logs.String(), "write reached its time limit") {
+		t.Error("the log attributed the item key deadline to the namespace hold limit")
 	}
 
 	for _, ref := range []secret.ItemRef{first.Ref, late.Ref} {

@@ -58,7 +58,7 @@ func (s *Store) CreateUpdate(
 ) error {
 	attempt := s.newAttempt(ctx)
 
-	err := s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedAttemptTx(ctx, fence, attempt, func(q *db.Queries) error {
 		stackID, err := placedStackIDFor(ctx, q, u.Ref)
 		if err != nil {
 			return err
@@ -129,8 +129,6 @@ func (s *Store) CreateUpdate(
 
 		return attempt.beforeCommit()
 	})
-
-	return attempt.attemptError(err)
 }
 
 // foreignKeyViolation is the SQLSTATE of a PostgreSQL foreign-key violation.

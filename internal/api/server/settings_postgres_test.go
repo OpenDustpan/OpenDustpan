@@ -63,6 +63,7 @@ func TestSettingsShowThePostgresBounds(t *testing.T) {
 	}{
 		{"database.postgres.statementTimeout", "25s"},
 		{"database.postgres.idleInTransactionTimeout", "1m0s"},
+		{"database.postgres.fencedWriteTimeout", "20s"},
 		{"database.postgres.clientConnectionCheckInterval", "5s"},
 		{"database.postgres.backup.statementTimeout", "1h0m0s"},
 		{"database.postgres.backup.idleInTransactionTimeout", "15m0s"},

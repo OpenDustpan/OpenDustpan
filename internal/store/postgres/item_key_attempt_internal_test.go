@@ -26,21 +26,21 @@ func TestTransactionTimeoutMsFloor(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		deadline time.Time
-		want     string
+		want     int64
 	}{
-		{"the deadline is now", now, "1"},
-		{"the deadline is less than 1 ms away", now.Add(500 * time.Microsecond), "1"},
-		{"the deadline passed", now.Add(-time.Hour), "1"},
-		{"the deadline is 1.5 s away", now.Add(1500 * time.Millisecond), "1500"},
+		{"the deadline is now", now, 1},
+		{"the deadline is less than 1 ms away", now.Add(500 * time.Microsecond), 1},
+		{"the deadline passed", now.Add(-time.Hour), 1},
+		{"the deadline is 1.5 s away", now.Add(1500 * time.Millisecond), 1500},
 	} {
 		if got := transactionTimeoutMs(tc.deadline, now); got != tc.want {
-			t.Errorf("%s: transactionTimeoutMs = %q, want %q", tc.name, got, tc.want)
+			t.Errorf("%s: transactionTimeoutMs = %d, want %d", tc.name, got, tc.want)
 		}
 	}
 }
 
 // TestAttemptErrorMapsTheTimeout sends errors straight to attemptError: the
-// SQLSTATE of transaction_timeout, and any error after the deadline of a
+// SQLSTATE of transaction_timeout at the attempt deadline, and any error after the deadline of a
 // transaction that wrote a record, become ErrItemKeyAttemptExpired with no
 // text of the driver. Other errors pass.
 func TestAttemptErrorMapsTheTimeout(t *testing.T) {
@@ -62,11 +62,12 @@ func TestAttemptErrorMapsTheTimeout(t *testing.T) {
 		err     error
 		expired bool
 	}{
-		{"the timeout of the database", &itemKeyAttempt{deadline: future, wrote: false, now: atNow}, timeout, true},
-		{"another SQLSTATE before the deadline", &itemKeyAttempt{deadline: future, wrote: true, now: atNow}, other, false},
-		{"an error after the deadline of a write", &itemKeyAttempt{deadline: past, wrote: true, now: atNow}, plain, true},
-		{"an error after the deadline with no write", &itemKeyAttempt{deadline: past, wrote: false, now: atNow}, plain, false},
-		{"no error", &itemKeyAttempt{deadline: past, wrote: true, now: atNow}, nil, false},
+		{"the timeout of the database", &itemKeyAttempt{deadline: future, wrote: false, bounds: true, now: atNow}, timeout, true},
+		{"the time limit of a write", &itemKeyAttempt{deadline: future, wrote: true, bounds: false, now: atNow}, timeout, false},
+		{"another SQLSTATE before the deadline", &itemKeyAttempt{deadline: future, wrote: true, bounds: true, now: atNow}, other, false},
+		{"an error after the deadline of a write", &itemKeyAttempt{deadline: past, wrote: true, bounds: true, now: atNow}, plain, true},
+		{"an error after the deadline with no write", &itemKeyAttempt{deadline: past, wrote: false, bounds: true, now: atNow}, plain, false},
+		{"no error", &itemKeyAttempt{deadline: past, wrote: true, bounds: true, now: atNow}, nil, false},
 	} {
 		got := tc.attempt.attemptError(tc.err)
 		if errors.Is(got, secret.ErrItemKeyAttemptExpired) != tc.expired {
@@ -92,15 +93,15 @@ func TestBeforeCommitRefusesALateWrite(t *testing.T) {
 
 	var none *itemKeyAttempt
 
-	if err := (&itemKeyAttempt{deadline: past, wrote: true, now: atNow}).beforeCommit(); !errors.Is(
+	if err := (&itemKeyAttempt{deadline: past, wrote: true, bounds: true, now: atNow}).beforeCommit(); !errors.Is(
 		err, secret.ErrItemKeyAttemptExpired,
 	) {
 		t.Errorf("a late write: %v, want ErrItemKeyAttemptExpired", err)
 	}
 
 	for name, a := range map[string]*itemKeyAttempt{
-		"a write in time": {deadline: future, wrote: true, now: atNow},
-		"no write":        {deadline: past, wrote: false, now: atNow},
+		"a write in time": {deadline: future, wrote: true, bounds: true, now: atNow},
+		"no write":        {deadline: past, wrote: false, bounds: true, now: atNow},
 		"none":            none,
 	} {
 		if err := a.beforeCommit(); err != nil {
@@ -208,5 +209,38 @@ func TestItemKeyWriteUsesTheTimeOfTheStatement(t *testing.T) {
 
 	if err = write(func() time.Time { return databaseTime(t, s) }); err != nil {
 		t.Errorf("write of an attempt that is younger than its transaction: %v", err)
+	}
+}
+
+// TestAttemptEndsDuringArm gives the arming query a timeout instead of
+// the effective duration. An earlier operator timeout must stay retryable.
+func TestAttemptEndsDuringArm(t *testing.T) {
+	t.Parallel()
+
+	const remaining = 2 * time.Millisecond
+	start := time.UnixMilli(1_700_000_000_000)
+	for name, elapsed := range map[string]time.Duration{
+		"operator": time.Millisecond, "attempt": remaining,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			at := start
+			a := &itemKeyAttempt{deadline: start.Add(remaining), wrote: false, bounds: false, now: func() time.Time {
+				now := at
+				at = start.Add(elapsed)
+				return now
+			}}
+			timeout := pgError(transactionTimeoutCode)
+			q := db.New(lockFailTx{lockErr: nil, otherErr: timeout})
+			err := a.attemptError(a.arm(t.Context(), q))
+			if elapsed < remaining {
+				if !errors.Is(err, timeout) {
+					t.Fatalf("early timeout = %v, want the database error", err)
+				}
+			} else if !errors.Is(err, secret.ErrItemKeyAttemptExpired) || errors.Is(err, timeout) {
+				t.Fatalf("attempt timeout = %v, want just the attempt error", err)
+			}
+		})
 	}
 }

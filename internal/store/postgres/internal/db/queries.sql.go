@@ -8982,7 +8982,7 @@ type GetActiveJobFreezeParams struct {
 // active, so the read locks the row either way. A lock on a freeze row alone
 // locks an existing row only.
 // Defense in depth: the fence check of a write transaction locks the same
-// namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
+// namespace row FOR UPDATE (LockNamespaceQueueExclusive); this lock stays so
 // that a read outside a fenced write cannot pass a freeze create.
 func (q *Queries) GetActiveJobFreeze(ctx context.Context, arg GetActiveJobFreezeParams) (pgtype.Text, error) {
 	row := q.db.QueryRow(ctx, getActiveJobFreeze, arg.NowMs, arg.Namespace)
@@ -10659,23 +10659,6 @@ FOR SHARE
 // Locks the namespace row so a concurrent promotion waits for this write.
 func (q *Queries) GetFailoverVersionForShare(ctx context.Context, name string) (int64, error) {
 	row := q.db.QueryRow(ctx, getFailoverVersionForShare, name)
-	var failover_version int64
-	err := row.Scan(&failover_version)
-	return failover_version, err
-}
-
-const getFailoverVersionForUpdate = `-- name: GetFailoverVersionForUpdate :one
-SELECT failover_version
-FROM namespaces
-WHERE name = $1
-FOR UPDATE
-`
-
-// Locks the namespace row FOR UPDATE so concurrent audit appends of one
-// namespace wait for each other: the next append reads the new last entry.
-// A promotion still waits the same way, so the fence still holds.
-func (q *Queries) GetFailoverVersionForUpdate(ctx context.Context, name string) (int64, error) {
-	row := q.db.QueryRow(ctx, getFailoverVersionForUpdate, name)
 	var failover_version int64
 	err := row.Scan(&failover_version)
 	return failover_version, err
@@ -19535,7 +19518,7 @@ type InsertJobFreezeParams struct {
 // and a freeze that this insert makes cannot pass a dispatch that read no
 // freeze. A lock on the freeze row alone locks an existing row only.
 // Defense in depth: the fence check of a write transaction locks the same
-// namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
+// namespace row FOR UPDATE (LockNamespaceQueueExclusive); this lock stays so
 // that an insert without that fence lock cannot pass a dispatch.
 func (q *Queries) InsertJobFreeze(ctx context.Context, arg InsertJobFreezeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertJobFreeze,
@@ -33776,6 +33759,118 @@ func (q *Queries) LockNamespaceCreatesShared(ctx context.Context, namespace stri
 	return err
 }
 
+const lockNamespaceQueueExclusive = `-- name: LockNamespaceQueueExclusive :one
+WITH held AS MATERIALIZED (
+    SELECT pg_advisory_xact_lock(k.key)::text AS lock
+    FROM (
+        SELECT hashtextextended(NULLIF(current_setting('search_path'), '') || ':namespace write queue:' || $1::text, 0) AS key
+    ) AS k
+    WHERE k.key IS NOT NULL
+), limited AS MATERIALIZED (
+    SELECT (CASE
+        WHEN starts_with(current_setting('opendustpan.hold_end', true),
+            (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':')
+        THEN current_setting('opendustpan.hold_end')
+        WHEN current_setting('transaction_timeout')::interval > '0'
+            AND current_setting('transaction_timeout')::interval <= '20s'
+        THEN set_config('opendustpan.hold_end', held.lock
+            || (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':'
+            || (extract(epoch FROM
+            transaction_timestamp() + current_setting('transaction_timeout')::interval) * 1000)::bigint::text, true)
+        ELSE left(set_config('transaction_timeout',
+            held.lock || left(set_config('transaction_timeout', '0', true), 0) || '20s', true), 0)
+            || set_config('opendustpan.hold_end',
+                held.lock || (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':'
+                    || (extract(epoch FROM clock_timestamp()) * 1000 + 20000)::bigint::text, true)
+    END)::text AS hold_limit
+    FROM held
+)
+SELECT COALESCE((
+    SELECT n.failover_version FROM namespaces AS n
+    WHERE n.name = $1::text AND limited.hold_limit <> ''
+    FOR UPDATE
+), -1)::bigint AS failover_version
+FROM limited
+`
+
+// Takes the write queue of a namespace alone, starts the limit of the time that
+// a write keeps a namespace, and then locks the row of the namespace FOR UPDATE. Each
+// part reads the answer of the part before it, so the order is fixed. It is one
+// statement, so that a write does not need another round trip.
+//
+// A row lock at READ COMMITTED reads the newest committed version of the row, also when
+// the statement waited in the queue. So the version is the one that a promotion wrote.
+//
+// The answer is no row, and no lock, when the connection has no search path. The version
+// is -1 for a namespace that does not exist.
+// The setting opendustpan.hold_end holds the start of the transaction and the time at
+// which the hold ends, in epoch milliseconds. A value that does not name the start of
+// this transaction does not count, so a preset value cannot turn the limit off. A second queue
+// finds its own value and does not start the limit again. PostgreSQL does not restart a running timer for a new value, so the
+// statement turns the timer off first. A smaller value of the operator keeps its timer.
+func (q *Queries) LockNamespaceQueueExclusive(ctx context.Context, name string) (int64, error) {
+	row := q.db.QueryRow(ctx, lockNamespaceQueueExclusive, name)
+	var failover_version int64
+	err := row.Scan(&failover_version)
+	return failover_version, err
+}
+
+const lockNamespaceQueueShared = `-- name: LockNamespaceQueueShared :one
+WITH held AS MATERIALIZED (
+    SELECT pg_advisory_xact_lock_shared(k.key)::text AS lock
+    FROM (
+        SELECT hashtextextended(NULLIF(current_setting('search_path'), '') || ':namespace write queue:' || $1::text, 0) AS key
+    ) AS k
+    WHERE k.key IS NOT NULL
+), limited AS MATERIALIZED (
+    SELECT (CASE
+        WHEN starts_with(current_setting('opendustpan.hold_end', true),
+            (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':')
+        THEN current_setting('opendustpan.hold_end')
+        WHEN current_setting('transaction_timeout')::interval > '0'
+            AND current_setting('transaction_timeout')::interval <= '20s'
+        THEN set_config('opendustpan.hold_end', held.lock
+            || (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':'
+            || (extract(epoch FROM
+            transaction_timestamp() + current_setting('transaction_timeout')::interval) * 1000)::bigint::text, true)
+        ELSE left(set_config('transaction_timeout',
+            held.lock || left(set_config('transaction_timeout', '0', true), 0) || '20s', true), 0)
+            || set_config('opendustpan.hold_end',
+                held.lock || (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':'
+                    || (extract(epoch FROM clock_timestamp()) * 1000 + 20000)::bigint::text, true)
+    END)::text AS hold_limit
+    FROM held
+)
+SELECT COALESCE((
+    SELECT n.failover_version FROM namespaces AS n
+    WHERE n.name = $1::text AND limited.hold_limit <> ''
+    FOR SHARE
+), -1)::bigint AS failover_version
+FROM limited
+`
+
+// Takes the write queue of a namespace next to other shared writes, starts the limit of
+// the time that a write keeps a namespace, and then locks the row of the namespace FOR SHARE. Each
+// part reads the answer of the part before it, so the order is fixed. It is one
+// statement, so that a write does not need another round trip.
+//
+// A row lock at READ COMMITTED reads the newest committed version of the row, also when
+// the statement waited in the queue. So the version is the one that a promotion wrote.
+//
+// The answer is no row, and no lock, when the connection has no search path. The version
+// is -1 for a namespace that does not exist.
+// The setting opendustpan.hold_end holds the start of the transaction and the time at
+// which the hold ends, in epoch milliseconds. A value that does not name the start of
+// this transaction does not count, so a preset value cannot turn the limit off. A second queue
+// finds its own value and does not start the limit again. PostgreSQL does not restart a running timer for a new value, so the
+// statement turns the timer off first. A smaller value of the operator keeps its timer.
+func (q *Queries) LockNamespaceQueueShared(ctx context.Context, name string) (int64, error) {
+	row := q.db.QueryRow(ctx, lockNamespaceQueueShared, name)
+	var failover_version int64
+	err := row.Scan(&failover_version)
+	return failover_version, err
+}
+
 const lockOIDCProviderIssuer = `-- name: LockOIDCProviderIssuer :one
 SELECT issuer FROM oidc_providers WHERE provider_id = $1 FOR UPDATE
 `
@@ -33838,6 +33933,20 @@ func (q *Queries) LockQuotaKey(ctx context.Context, arg LockQuotaKeyParams) (int
 	var settled_count int64
 	err := row.Scan(&settled_count)
 	return settled_count, err
+}
+
+const lockRestoredNamespace = `-- name: LockRestoredNamespace :one
+SELECT failover_version FROM namespaces WHERE name = $1 FOR UPDATE
+`
+
+// Locks the row of a namespace FOR UPDATE for the swap of a restore. It takes no place in
+// the write queue and starts no limit: a swap can take longer than the limit, and it wrote
+// this row before in its own transaction.
+func (q *Queries) LockRestoredNamespace(ctx context.Context, name string) (int64, error) {
+	row := q.db.QueryRow(ctx, lockRestoredNamespace, name)
+	var failover_version int64
+	err := row.Scan(&failover_version)
+	return failover_version, err
 }
 
 const lockRunnerHandoffToken = `-- name: LockRunnerHandoffToken :one
@@ -39233,15 +39342,30 @@ func (q *Queries) SetStackVersion(ctx context.Context, arg SetStackVersionParams
 	return err
 }
 
-const setTransactionTimeout = `-- name: SetTransactionTimeout :exec
-SELECT set_config('transaction_timeout', $1::text, true)
+const setTransactionTimeout = `-- name: SetTransactionTimeout :one
+SELECT (extract(epoch FROM set_config('transaction_timeout',
+    left(set_config('transaction_timeout', '0', true), 0) || GREATEST(1, LEAST(
+        $1::bigint,
+        20000,
+        CASE WHEN starts_with(current_setting('opendustpan.hold_end', true),
+            (extract(epoch FROM transaction_timestamp()) * 1000000)::bigint::text || ':')
+        THEN split_part(current_setting('opendustpan.hold_end'), ':', 2)::bigint
+            - (extract(epoch FROM clock_timestamp()) * 1000)::bigint
+        END
+    ))::text, true)::interval) * 1000)::bigint AS effective
 `
 
 // The attempt deadline of an item key transaction, on the clock of the
 // database. The setting ends with the transaction. The value is milliseconds.
-func (q *Queries) SetTransactionTimeout(ctx context.Context, timeoutMs string) error {
-	_, err := q.db.Exec(ctx, setTransactionTimeout, timeoutMs)
-	return err
+// It never goes past the end of the hold of the namespace, and it is at most 20 seconds,
+// also when the clock of the database host goes back. The answer is the
+// value that it set, in milliseconds. PostgreSQL does not restart a running timer for a new value,
+// so the statement turns the timer off first.
+func (q *Queries) SetTransactionTimeout(ctx context.Context, timeoutMs int64) (int64, error) {
+	row := q.db.QueryRow(ctx, setTransactionTimeout, timeoutMs)
+	var effective int64
+	err := row.Scan(&effective)
+	return effective, err
 }
 
 const setVersionClaim = `-- name: SetVersionClaim :execrows
