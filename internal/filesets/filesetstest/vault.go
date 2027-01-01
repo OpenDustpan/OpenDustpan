@@ -45,6 +45,7 @@ func RunVault(t *testing.T, newFixture Factory) {
 		"redacted file set":               vaultRedacted,
 		"TestRedactListsCopies":           redactListsCopies,
 		"TestRedactForeignManifest":       redactForeignManifest,
+		"TestRedactInvalidCandidates":     redactInvalidCandidates,
 		"TestRedactDamagedTarget":         redactDamagedTarget,
 		"TestRedactForeignTarget":         redactForeignTarget,
 		"redaction during an upload":      vaultRedactRace,

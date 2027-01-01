@@ -34704,6 +34704,12 @@ FROM file_sets AS f
 JOIN namespaces AS n ON n.id = f.namespace_id
 WHERE n.name = $1 AND f.tool = $2 AND f.unit_id = $3
   AND f.item > $4 AND f.tar_blob <> '' AND f.redacted_at_ms = 0
+  -- Defense in depth: the manifest survives redaction even if the row loses its mark.
+  AND NOT EXISTS (
+      SELECT 1 FROM redactions AS r
+      WHERE r.namespace_id = f.namespace_id AND r.tool = f.tool AND r.unit_id = f.unit_id
+        AND r.kind = 'file-set' AND r.item_id = f.item
+  )
 ORDER BY f.item
 LIMIT 1
 `
