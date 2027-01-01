@@ -5777,6 +5777,9 @@
           "purpose": {
             "type": "string"
           },
+          "push": {
+            "$ref": "#/components/schemas/JobPush"
+          },
           "reason": {
             "type": "string"
           },
@@ -6848,6 +6851,28 @@
           "records",
           "refused",
           "rulesDigest"
+        ],
+        "type": "object"
+      },
+      "JobPush": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "result"
         ],
         "type": "object"
       },

@@ -58,6 +58,7 @@ func withoutPersons(in *jobResponse) jobResponse {
 		AgentMode:          "",
 		// A step needs nothing of a write-back: its files, its branch or the text about them.
 		WriteBack: nil,
+		Push:      nil,
 		Notice:    "",
 		Cleanup:   nil,
 	}

@@ -675,6 +675,12 @@ func (f *gitHub) createCommit(
 // error is never a commit, also when it holds data.
 func commitOf(answer gqlAnswer) (forge.Commit, error) {
 	if len(answer.Errors) > 0 {
+		// GitHub can make the commit and also give an error. The caller must then look for
+		// the commit, so this answer is not a refusal.
+		if answer.Data.Create != nil {
+			return forge.Commit{}, forge.Unavailable(0, "GitHub gave an error next to a result of the commit")
+		}
+
 		return forge.Commit{}, gqlFailure(answer.Errors)
 	}
 
@@ -691,8 +697,9 @@ func commitOf(answer gqlAnswer) (forge.Commit, error) {
 }
 
 // gqlFailure maps the errors of an answer to a sentinel of the port. It
-// returns the error of the highest rank first, and ErrUnavailable for a type
-// that it does not know, so that no unknown error counts as a commit. The
+// returns the error of the highest rank first. When one type is not known, it returns
+// ErrUnavailable, also next to a known type, so that no unknown error counts as a
+// commit or as a refusal. The
 // text of the answer is not in the error.
 func gqlFailure(errs []gqlError) error {
 	has := func(types ...string) bool {
@@ -705,7 +712,13 @@ func gqlFailure(errs []gqlError) error {
 		return false
 	}
 
+	unknown := slices.ContainsFunc(errs, func(e gqlError) bool {
+		return !slices.Contains([]string{gqlStale, gqlNotFound, gqlForbidden, gqlScopes, gqlUnprocessble}, e.Type)
+	})
+
 	switch {
+	case unknown:
+		return forge.Unavailable(0, "GitHub gave an error for the commit")
 	case has(gqlStale):
 		return fmt.Errorf("%w: the branch moved after the base commit", forge.ErrConflict)
 	case has(gqlNotFound):

@@ -166,7 +166,7 @@ func storeDriftJob(t *testing.T, b DriftBackend, u graph.Unit, purpose job.Purpo
 			Earlier:    nil,
 			ReportedAt: time.Time{},
 		}},
-		Intent:           nil,
+		Intent: nil, NoPush: nil,
 		Cleanup:          nil,
 		Current:          0,
 		StartedBy:        "al",

@@ -73,6 +73,7 @@ type delivery struct {
 	outcome     *job.Outcome
 	released    int
 	postponed   []time.Duration
+	noPush      job.NoPushCause
 	logger      *slog.Logger
 	// needsLimit makes each call of a store check that it has a time limit.
 	needsLimit bool
@@ -548,6 +549,23 @@ func (c claimer) Postpone(_ context.Context, _ job.PhaseClaim, d time.Duration, 
 
 	c.w.postponed = append(c.w.postponed, d)
 	c.w.job.Phases[0].Waits++
+
+	return nil
+}
+
+func (c claimer) EndWithoutPush(
+	_ context.Context, _ job.PhaseClaim, cause job.NoPushCause, message string,
+) error {
+	if c.w.intent == nil {
+		c.w.t.Error("EndWithoutPush before BeginCommit")
+	}
+
+	c.w.noPush = cause
+	if !c.w.cancel {
+		c.w.outcome = &job.Outcome{
+			LeaseLost: false, Succeeded: false, Message: message, ResourcesLeft: nil, UnstoredState: nil,
+		}
+	}
 
 	return nil
 }
