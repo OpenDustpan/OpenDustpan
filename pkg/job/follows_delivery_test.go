@@ -157,9 +157,7 @@ func TestFollowsDeliveryReplay(t *testing.T) {
 				}
 			})
 			if tc.replay {
-				if _, _, err := job.StartFollows(t.Context(), x.svc, x.admission); err != nil {
-					t.Fatal(err)
-				}
+				x.seedReplay(t)
 			}
 			calls, asked, fetched := x.planner.calls, len(p.asked), len(p.fetched)
 			filters = 0
@@ -226,5 +224,12 @@ func (x *followsFixture) loseDeliveryAt(p *codePorts, at string, lookups *int) {
 			return job.ErrDeliveryLost
 		}
 		return nil
+	}
+}
+
+func (x *followsFixture) seedReplay(t *testing.T) {
+	t.Helper()
+	if _, created, err := job.StartFollows(t.Context(), x.svc, x.admission); err != nil || !created {
+		t.Fatalf("first start = %v, created %v", err, created)
 	}
 }
