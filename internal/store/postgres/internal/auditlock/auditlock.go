@@ -43,28 +43,24 @@ func (t Tx) Check(ns namespace.Name) error {
 	return nil
 }
 
-// Fence locks the row of the namespace of fence. It returns
+// Fence takes the write queue of the namespace of fence alone, and then its row. It returns
 // namespace.ErrNotFound for a missing namespace and namespace.ErrFenced for
 // another failover version. A write takes this lock before it reads or locks
 // another row of the namespace. A shared lock that becomes exclusive later can
 // deadlock with another write that does the same.
-func Fence(ctx context.Context, q *db.Queries, fence namespace.Fence) (Tx, error) {
+func Fence(ctx context.Context, open Open, fence namespace.Fence) (Tx, error) {
 	var none Tx
 
-	version, err := q.GetFailoverVersionForUpdate(ctx, fence.Namespace.String())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return none, namespace.ErrNotFound
-	}
-
+	version, err := open.lock(ctx, fence.Namespace)
 	if err != nil {
-		return none, fmt.Errorf("read failover version: %w", err)
+		return none, err
 	}
 
 	if version != fence.FailoverVersion {
 		return none, namespace.ErrFenced
 	}
 
-	return Tx{q: q, ns: fence.Namespace}, nil
+	return Tx{q: open.q, ns: fence.Namespace}, nil
 }
 
 // orderSQL takes the advisory lock that orders the appends of the transactions that
@@ -113,30 +109,25 @@ func Shared(
 	return Tx{q: db.New(tx), ns: fence.Namespace}, nil
 }
 
-// Existing locks the row of the namespace ns and compares no version, for a
+// Existing takes the locks of Fence for the namespace ns and compares no version, for a
 // write that has no fence of ns. It returns namespace.ErrNotFound for a missing
 // namespace.
-func Existing(ctx context.Context, q *db.Queries, ns namespace.Name) (Tx, error) {
+func Existing(ctx context.Context, open Open, ns namespace.Name) (Tx, error) {
 	var none Tx
 
-	_, err := q.GetFailoverVersionForUpdate(ctx, ns.String())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return none, namespace.ErrNotFound
+	if _, err := open.lock(ctx, ns); err != nil {
+		return none, fmt.Errorf("lock the namespace %q: %w", ns, err)
 	}
 
-	if err != nil {
-		return none, fmt.Errorf("read failover version of %q: %w", ns, err)
-	}
-
-	return Tx{q: q, ns: ns}, nil
+	return Tx{q: open.q, ns: ns}, nil
 }
 
 // Namespace is Existing for a write whose caller checks the fence itself. A
 // missing row is not an error: an audit log can stay after its namespace.
-func Namespace(ctx context.Context, q *db.Queries, ns namespace.Name) (Tx, error) {
-	tx, err := Existing(ctx, q, ns)
+func Namespace(ctx context.Context, open Open, ns namespace.Name) (Tx, error) {
+	tx, err := Existing(ctx, open, ns)
 	if errors.Is(err, namespace.ErrNotFound) {
-		return Tx{q: q, ns: ns}, nil
+		return Tx{q: open.q, ns: ns}, nil
 	}
 
 	return tx, err

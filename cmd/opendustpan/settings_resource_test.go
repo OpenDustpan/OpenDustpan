@@ -155,6 +155,7 @@ func TestStoreSettingDeclarations(t *testing.T) {
 	}{
 		{name: "statement timeout", key: postgres.SettingStatementTimeout},
 		{name: "idle-in-transaction timeout", key: postgres.SettingIdleInTransactionTimeout},
+		{name: "fenced write timeout", key: postgres.SettingFencedWriteTimeout},
 		{name: "client connection check interval", key: postgres.SettingClientConnectionCheckInterval},
 		{name: "backup statement timeout", key: postgres.SettingBackupStatementTimeout},
 		{name: "backup idle-in-transaction timeout", key: postgres.SettingBackupIdleInTransactionTimeout},
@@ -185,6 +186,7 @@ func TestStoreSettingDeclarations(t *testing.T) {
 	want := []string{
 		postgres.SettingStatementTimeout,
 		postgres.SettingIdleInTransactionTimeout,
+		postgres.SettingFencedWriteTimeout,
 		postgres.SettingClientConnectionCheckInterval,
 		postgres.SettingBackupStatementTimeout,
 		postgres.SettingBackupIdleInTransactionTimeout,

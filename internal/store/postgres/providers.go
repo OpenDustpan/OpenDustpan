@@ -425,7 +425,7 @@ func endDisabledProvider(ctx context.Context, tx serverAuditTx, id string, guard
 
 	*e = session.WithSessionsEnded(*e, ended)
 
-	if err := signinpath.CheckWrite(ctx, guard, signInPathReader(tx)); err != nil {
+	if err := signinpath.CheckWrite(ctx, guard, signInPathReader{q: tx.q}); err != nil {
 		return fmt.Errorf("disable sign-in provider %s: %w", id, err)
 	}
 
@@ -497,7 +497,7 @@ func (s *Store) DisableProviderConfig(
 		return nil
 	}
 
-	err := s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministratorExcept(ctx, facts, keepSound, allowed))
+	err := s.inRevokingTxOf(ctx, &e, rev, onQueries(guardSiteAdministratorExcept(ctx, facts, keepSound, allowed)))
 	if err != nil {
 		return false, err
 	}
@@ -540,7 +540,7 @@ func (s *Store) DeleteProviderConfig(
 ) error {
 	rev := revocation{kind: maintenance.RevokedProvider, target: id, endReason: string(session.ReasonEnded)}
 
-	return s.inRevokingTxOf(ctx, &e, rev, keepSoundProvider(ctx, s.facts(), func(q *db.Queries) error {
+	return s.inRevokingTxOf(ctx, &e, rev, onQueries(keepSoundProvider(ctx, s.facts(), func(q *db.Queries) error {
 		principals, err := q.CountPrincipalsWithSubjectPrefix(ctx, session.SubjectPrefix(id))
 		if err != nil {
 			return fmt.Errorf("count principals of sign-in provider: %w", err)
@@ -566,7 +566,7 @@ func (s *Store) DeleteProviderConfig(
 		}
 
 		return alertProviderChange(ctx, q, dirrebind.Change{Mode: mode, Kind: dirrebind.ChangeDeleted, ID: id}, e)
-	}, nil))
+	}, nil)))
 }
 
 // existingProvider returns the reason why the provider id was not inserted:

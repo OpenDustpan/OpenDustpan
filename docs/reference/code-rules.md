@@ -734,6 +734,18 @@ records `unit:write` with outcome `denied` in the audit log.
   Pulumi CLI tries a 503 again for about 7 seconds.
 - Only the size of the budget is a setting. The other values are fixed.
 
+## Time limit of a write in a namespace
+
+- On PostgreSQL, a write keeps its namespace for at most 20 seconds, from the moment
+  that it holds the namespace. Then the database ends the transaction. Nothing of the
+  write is stored, and the server answers 503 with `Retry-After`. The log names the
+  operation. No grant, setting or administrator makes the limit longer. A smaller
+  `transaction_timeout` of the database or of its role stays.
+- The limit does not include the wait of a commit for a synchronous standby.
+- A backup, the restore swap and the migrations have their own limits.
+- The settings of the installation show the limit as
+  `database.postgres.fencedWriteTimeout`.
+
 ## Background operations
 
 - A background operation (a durable operation) whose holder cannot renew its
