@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -677,26 +678,52 @@ func serveOwn(
 	return newFloodClient(t, auth, own.URL), stop
 }
 
-// serveDraining runs a server with the store st and gives it the stop signal. The
-// client talks to it during the drain. The function waits for the end of the server.
+// drainLog holds the server after it marks readiness unavailable and before
+// it closes the listener. Only the goroutine announcing the drain waits.
+type drainLog struct {
+	slog.Handler
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (l *drainLog) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "draining: readiness answers 503" {
+		close(l.started)
+		<-l.resume
+	}
+
+	return nil
+}
+
+// serveDraining starts the real drain and keeps it open until the test
+// has received all the sign-in answers, regardless of the database speed.
 func serveDraining(
 	t *testing.T, st floodStore, settings setting.Store, auth *webauthntest.Authenticator,
 ) (*floodClient, func()) {
 	t.Helper()
 
 	ln := openTestListener(t)
-	srv := newFloodServer(t, st, settings, dustpan.WithListener(ln), dustpan.WithDrainPeriod(3*time.Second))
+	drain := &drainLog{
+		Handler: slog.NewTextHandler(io.Discard, nil),
+		started: make(chan struct{}), resume: make(chan struct{}),
+	}
+	srv := newFloodServer(t, st, settings, dustpan.WithListener(ln), dustpan.WithLogger(slog.New(drain)))
 
 	ctx, cancel := context.WithCancel(t.Context())
-	done := runServer(ctx, srv)
-	stop := sync.OnceFunc(func() {
-		if runErr := <-done; runErr != nil {
-			t.Errorf("run: %v", runErr)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := srv.Run(ctx); err != nil {
+			t.Errorf("run: %v", err)
 		}
-	})
+	}()
 
+	stop := sync.OnceFunc(func() {
+		cancel()
+		close(drain.resume)
+		<-done
+	})
 	t.Cleanup(stop)
-	t.Cleanup(cancel)
 
 	client := newFloodClient(t, auth, "http://"+ln.Addr().String())
 
@@ -706,6 +733,14 @@ func serveDraining(
 	}
 
 	cancel()
+	select {
+	case <-drain.started:
+	case <-done:
+		t.Fatal("the server stopped before it announced the drain")
+	}
+	if !srv.Draining() {
+		t.Fatal("the server still accepts new work")
+	}
 
 	return client, stop
 }
@@ -732,9 +767,15 @@ func failAsGlass(t *testing.T, st *sqlite.Store, serve serveFunc) func() {
 
 	stolen.ID = glass.ID
 
-	for range authgate.BreakGlassAlertLimit {
-		if !client.refusedWith(t.Context(), stolen, http.StatusUnauthorized) {
-			t.Fatal("a bad end did not get 401")
+	for i := range authgate.BreakGlassAlertLimit {
+		in, startErr := client.start(t.Context(), stolen)
+		if startErr != nil {
+			t.Fatalf("start sign-in %d: %v", i+1, startErr)
+		}
+
+		got, endErr := client.post(t.Context(), webauthnFinishRoute, in.body, in.cookie)
+		if endErr != nil || got.status != http.StatusUnauthorized {
+			t.Fatalf("finish sign-in %d: status %d, %v, want 401", i+1, got.status, endErr)
 		}
 	}
 
