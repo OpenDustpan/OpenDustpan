@@ -434,6 +434,11 @@ func (t triggers) writeTrigger(
 	})
 }
 
+// Classified implements triggerstore.PutTx.
+func (x triggerTx) Classified(ctx context.Context, principalID string) (bool, error) {
+	return isClassified(ctx, x.q, principalID)
+}
+
 // SourceLive implements triggerstore.PutTx.
 func (x triggerTx) SourceLive(ctx context.Context, u graph.Unit) (bool, error) {
 	n, err := x.q.CountLiveInventoryUnit(

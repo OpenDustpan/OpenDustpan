@@ -387,6 +387,7 @@ func refusedActionsWanted() []identity.Action {
 		"namespace:start-sweep",
 		"namespace:triage-unmanaged",
 		"namespace:use-git-host-connection",
+		"principal:issue-enrollment-code",
 		"principal:manage-tokens",
 		"profile:attach",
 		"profile:manage",

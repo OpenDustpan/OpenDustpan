@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/serviceclass"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -201,7 +202,11 @@ func checkStoredFollows(t *testing.T, st *BuiltinStore) {
 	if !ok {
 		t.Fatal("missing audit store")
 	}
-	ports := triggerPorts{records: st, entries: entries}
+	classes, ok := cfg.namespaceStore.(serviceclass.ClassReader)
+	if !ok {
+		t.Fatal("missing the reader of the classifications")
+	}
+	ports := triggerPorts{records: st, entries: entries, classes: classes}
 	var trace followsTrace
 	var jobs countedStarts
 	var d trigger.Dispatcher

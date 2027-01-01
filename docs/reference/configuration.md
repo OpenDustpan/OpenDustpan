@@ -88,7 +88,7 @@ the same list.
 | `--ldap-bind-dn` | `DUSTPAN_LDAP_BIND_DN` | `ldap.bindDN` | (none) |
 | `--ldap-base-dn` | `DUSTPAN_LDAP_BASE_DN` | `ldap.baseDN` | (none) |
 | `--ldap-user-filter` | `DUSTPAN_LDAP_USER_FILTER` | `ldap.userFilter` | (none). The server escapes the user name before it puts it in place of `{user}`. |
-| `--ldap-user-name-attribute` | `DUSTPAN_LDAP_USER_NAME_ATTRIBUTE` | `ldap.userNameAttribute` | (none: the user name that the person typed) |
+| `--ldap-user-name-attribute` | `DUSTPAN_LDAP_USER_NAME_ATTRIBUTE` | `ldap.userNameAttribute` | (none: no user name). The server never takes the name that the person typed as the user name of the directory. |
 | `--ldap-email-attribute` | `DUSTPAN_LDAP_EMAIL_ATTRIBUTE` | `ldap.emailAttribute` | (none: no email) |
 | `--ldap-name-attribute` | `DUSTPAN_LDAP_NAME_ATTRIBUTE` | `ldap.nameAttribute` | (none: no name) |
 | `--ldap-subject` | `DUSTPAN_LDAP_SUBJECT` | `ldap.subject` | `entryUUID`. Use `objectGUID` for Active Directory. The server refuses each other attribute. The subject must not change when a person changes a name or an email. |

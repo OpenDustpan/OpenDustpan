@@ -55,6 +55,7 @@ type world struct {
 	bindErr        error
 	withGroupsPort bool
 	withRemovals   bool
+	accounts       accounts
 
 	// What the ports saw.
 	signInInputs []principal.SignInInput
@@ -325,6 +326,7 @@ func (w *world) service(t *testing.T) *signinsvc.Service {
 	svc, err := signinsvc.New(signinsvc.Config{
 		Bindings:       w,
 		Principals:     w,
+		Accounts:       w,
 		Disabler:       w,
 		Generations:    w,
 		Sessions:       w,

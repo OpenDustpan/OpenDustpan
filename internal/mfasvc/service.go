@@ -26,13 +26,10 @@ import (
 	"strconv"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
-	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -133,19 +130,11 @@ var ErrMissingActor = errors.New("mfasvc: missing actor")
 
 // Service is the service of the passkeys.
 type Service struct {
+	guards
+
 	store mfa.PasskeyStore
 	used  UsedResponses
 	rp    mfa.RelyingParty
-	audit Auditor
-	now   func() time.Time
-	log   *slog.Logger
-	// authz decides the action of the route on the installation. Nil means
-	// that only an administrator passes the check of the action.
-	authz identity.Authorizer
-	// reach reads the reaches that checkTargetReach compares. Nil refuses.
-	reach *access.ReachConfig
-	// freshWindow returns the freshness window. Nil means a window of 0.
-	freshWindow func(ctx context.Context) time.Duration
 	// watch counts the failed assertions for break-glass accounts. Nil
 	// counts nothing.
 	watch *breakGlassWatch
@@ -159,6 +148,9 @@ type Service struct {
 	failures *glassFailures
 	// decoy is the public key for the check of a passkey that does not exist.
 	decoy []byte
+	// first lets a person with no factor add the first passkey with an
+	// enrollment code. Nil means that each registration needs a fresh step.
+	first *FirstEnrollment
 }
 
 // New returns a Service. It returns ErrMissingDependency for a required
@@ -198,9 +190,22 @@ func New(cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		store: cfg.Store, used: cfg.Used, rp: cfg.RP, audit: cfg.Audit, now: now, log: log,
-		authz: cfg.Authorizer, reach: cfg.Reach, freshWindow: cfg.FreshWindow, watch: nil,
-		principals: cfg.Principals, lanes: lanes, glass: newGlassHints(), failures: newGlassFailures(), decoy: decoy,
+		audit:       cfg.Audit,
+		now:         now,
+		log:         log,
+		authz:       cfg.Authorizer,
+		reach:       cfg.Reach,
+		freshWindow: cfg.FreshWindow,
+		store:       cfg.Store,
+		rp:          cfg.RP,
+		watch:       nil,
+		first:       nil,
+		used:        cfg.Used,
+		principals:  cfg.Principals,
+		lanes:       lanes,
+		glass:       newGlassHints(),
+		failures:    newGlassFailures(),
+		decoy:       decoy,
 	}, nil
 }
 
@@ -228,6 +233,10 @@ type Actor struct {
 	// Fresh is true when the caller passed a fresh step; the handler sets
 	// it from a check that the installation setting never turns off.
 	Fresh bool
+	// Generation is the session generation of the sign-in of the caller. An add
+	// and a remove of a passkey need it: when another change ended the sign-in,
+	// they change nothing.
+	Generation uint64
 }
 
 // Binding names what an assertion ceremony belongs to: the person and the
@@ -240,7 +249,9 @@ type Binding struct {
 
 // BeginRegistration starts a register ceremony of the caller, who adds a
 // passkey to its own account in its session, and returns the JSON of the
-// creation options. p is the person of the caller.
+// creation options. p is the person of the caller. The caller needs a fresh
+// step, or has no second factor yet: the end of the ceremony then needs the
+// enrollment code.
 func (s *Service) BeginRegistration(ctx context.Context, a Actor, p mfa.Person) ([]byte, error) {
 	object := principal.Ref(p.ID)
 
@@ -249,10 +260,8 @@ func (s *Service) BeginRegistration(ctx context.Context, a Actor, p mfa.Person) 
 			mfa.ErrWrongPerson)
 	}
 
-	// Defense in depth: the handler checks the fresh step too; this check
-	// stays so that a caller with no fresh step gets no ceremony at all.
-	if !a.Fresh {
-		return nil, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no fresh step", mfa.ErrFreshStep)
+	if err := s.checkProof(ctx, &a, on(ActionAddRefused, object)); err != nil {
+		return nil, err
 	}
 
 	keys, err := s.store.Passkeys(ctx, p.ID)
@@ -291,30 +300,34 @@ func registerOfCaller(c mfa.Challenge, a Actor, p mfa.Person) bool {
 		c.PersonID == a.PrincipalID && c.SessionID == a.SessionID && p.ID == a.PrincipalID
 }
 
+// NewPasskey is the end of a register ceremony: the name of the passkey and the
+// response of the authenticator. EnrollmentCode is the proof of a person with no
+// factor and no fresh step. The service ignores it after a fresh step.
+type NewPasskey struct {
+	Name           string
+	EnrollmentCode string
+	Response       []byte
+}
+
 // FinishRegistration ends the register ceremony of the response, checks
-// it, and stores the passkey for the caller under the given name. p is the
-// person of the caller.
+// it, and stores the passkey for the caller under the name of in. p is the
+// person of the caller. The add ends every session of the person, and
+// FinishRegistration returns the new session generation for the new cookies of
+// the caller.
 func (s *Service) FinishRegistration(
-	ctx context.Context, a Actor, p mfa.Person, name string, response []byte,
-) (mfa.Passkey, error) {
+	ctx context.Context, a Actor, p mfa.Person, in NewPasskey,
+) (mfa.Passkey, uint64, error) {
 	var none mfa.Passkey
 
 	object := principal.Ref(p.ID)
 
-	// Defense in depth: the handler checks the fresh step too, and the begin
-	// call checks it as well; this check stays so that a finish call from a
-	// caller with no fresh step never reaches the store.
-	if !a.Fresh {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no fresh step", mfa.ErrFreshStep)
+	if err := s.checkFinish(ctx, &a, on(ActionAddRefused, object), in.Name); err != nil {
+		return none, 0, err
 	}
 
-	if err := mfa.ValidatePasskeyName(name); err != nil {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "name not valid", err)
-	}
-
-	h, c, err := s.take(ctx, response)
+	h, c, err := s.take(ctx, in.Response)
 	if err != nil {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no open register ceremony", err)
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no open register ceremony", err)
 	}
 
 	// The challenge is gone now, so a response works once. The checks below
@@ -326,20 +339,30 @@ func (s *Service) FinishRegistration(
 	// with no person or no session, never reaches the check of a
 	// registration.
 	if !registerOfCaller(c, a, p) {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "ceremony of another person or session",
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "ceremony of another person or session",
 			mfa.ErrWrongPerson)
 	}
 
-	reg, err := s.rp.VerifyCreation(p, h.Challenge, response)
+	reg, err := s.rp.VerifyCreation(p, h.Challenge, in.Response)
 	if err != nil {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "response failed a check", err)
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "response failed a check", err)
 	}
 
 	// Defense in depth: the relying party adapter requires user
 	// verification of a registration. This check stays so that a passkey
 	// that can sign in alone always had it.
 	if !reg.UserVerified {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "no user verification", mfa.ErrVerification)
+		return none, 0, s.refuse(
+			ctx,
+			a.Entry,
+			on(ActionAddRefused, object),
+			"no user verification",
+			mfa.ErrVerification,
+		)
+	}
+
+	if codeErr := s.useCode(ctx, &a, on(ActionAddRefused, object), in.EnrollmentCode); codeErr != nil {
+		return none, 0, codeErr
 	}
 
 	key := mfa.Passkey{
@@ -348,7 +371,7 @@ func (s *Service) FinishRegistration(
 		SuspendedAt:    time.Time{},
 		ID:             ident.NewID(mfa.PasskeyIDPrefix),
 		PersonID:       p.ID,
-		Name:           name,
+		Name:           in.Name,
 		CredentialID:   reg.CredentialID,
 		PublicKey:      reg.PublicKey,
 		Transports:     reg.Transports,
@@ -359,18 +382,19 @@ func (s *Service) FinishRegistration(
 
 	e := s.entry(a.Entry, ActionPasskeyAdded, Object(key.ID), audit.KindChange, audit.OutcomeSuccess)
 	e.Changes = []audit.Change{
-		{Key: "name", Old: nil, New: name, Layer: "", TakesEffect: ""},
+		{Key: "name", Old: nil, New: in.Name, Layer: "", TakesEffect: ""},
 		{Key: "person", Old: nil, New: p.ID, Layer: "", TakesEffect: ""},
 		{Key: "backupEligible", Old: nil, New: strconv.FormatBool(key.BackupEligible), Layer: "", TakesEffect: ""},
 	}
 
-	if err := s.store.AddPasskey(ctx, key, e); err != nil {
-		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "store refused the passkey", err)
+	generation, err := s.store.AddPasskey(ctx, key, a.Generation, e)
+	if err != nil {
+		return none, 0, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "store refused the passkey", err)
 	}
 
 	s.noteGlassPasskey(ctx, key.PersonID, key.CredentialID)
 
-	return key, nil
+	return key, generation, nil
 }
 
 // BeginAssertion starts an assertion ceremony of the kind k and returns the
@@ -742,34 +766,50 @@ func (s *Service) Passkeys(ctx context.Context, a Actor) ([]mfa.Passkey, error) 
 
 // RemovePasskey deletes the passkey id of the caller. The store refuses the
 // last passkey of a local user with no password, and of a break-glass
-// person.
-func (s *Service) RemovePasskey(ctx context.Context, a Actor, id string) error {
+// person. The remove ends every session of the person, and RemovePasskey
+// returns the new session generation for the new cookies of the caller.
+func (s *Service) RemovePasskey(ctx context.Context, a Actor, id string) (uint64, error) {
 	object := Object(id)
 
 	if a.PrincipalID == "" {
-		return s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "no caller", mfa.ErrWrongPerson)
+		return 0, s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "no caller", mfa.ErrWrongPerson)
 	}
 
 	// Defense in depth: the handler checks the fresh step too; this check
 	// stays so that a caller with no fresh step removes nothing.
 	if !a.Fresh {
-		return s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "no fresh step", mfa.ErrFreshStep)
+		return 0, s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "no fresh step", mfa.ErrFreshStep)
+	}
+
+	// Defense in depth: the HTTP adapter passes the generation of the session
+	// that it authenticated, never 0. This check stays so that a caller with no
+	// generation never makes an unconditional change.
+	if a.Generation == 0 {
+		return 0, s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "no session generation",
+			session.ErrGenerationChanged)
 	}
 
 	// Defense in depth: the HTTP adapter checks the ID of the path. This
 	// check stays so that no ID that no passkey can have reaches the store
 	// or the audit object.
 	if !ident.Valid(id, mfa.MaxIDLength) {
-		return s.refuse(ctx, a.Entry, on(ActionRemoveRefused, unknownObject), "passkey ID not valid", mfa.ErrNotFound)
+		return 0, s.refuse(
+			ctx,
+			a.Entry,
+			on(ActionRemoveRefused, unknownObject),
+			"passkey ID not valid",
+			mfa.ErrNotFound,
+		)
 	}
 
 	e := s.entry(a.Entry, ActionPasskeyRemoved, object, audit.KindChange, audit.OutcomeSuccess)
 
-	if err := s.store.RemovePasskey(ctx, a.PrincipalID, id, e); err != nil {
-		return s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "store refused the removal", err)
+	generation, err := s.store.RemovePasskey(ctx, a.PrincipalID, id, a.Generation, e)
+	if err != nil {
+		return 0, s.refuse(ctx, a.Entry, on(ActionRemoveRefused, object), "store refused the removal", err)
 	}
 
-	return nil
+	return generation, nil
 }
 
 // AddBreakGlassPerson stores a new break-glass person and its first passkey in
@@ -896,7 +936,7 @@ func (s *Service) RotatePasskey(ctx context.Context, a *Actor, personID, oldID s
 		return err
 	}
 
-	if err := s.checkTargetReach(ctx, a, object, personID); err != nil {
+	if err := s.checkTargetReach(ctx, a, ActionRotateRefused, object, personID); err != nil {
 		return err
 	}
 
@@ -929,6 +969,29 @@ func (s *Service) RotatePasskey(ctx context.Context, a *Actor, personID, oldID s
 	}
 
 	s.glass.add(next.CredentialID)
+
+	return nil
+}
+
+// checkFinish runs the checks of the end of a register ceremony that need no
+// store write.
+func (s *Service) checkFinish(ctx context.Context, a *Actor, refused target, name string) error {
+	// Defense in depth: the begin call checks the proof too. This check stays so
+	// that a finish call from a caller with no proof never reaches the store.
+	if err := s.checkProof(ctx, a, refused); err != nil {
+		return err
+	}
+
+	// Defense in depth: the HTTP adapter passes the generation of the session
+	// that it authenticated, never 0. This check stays so that a caller with no
+	// generation never makes an unconditional change.
+	if a.Generation == 0 {
+		return s.refuse(ctx, a.Entry, refused, "no session generation", session.ErrGenerationChanged)
+	}
+
+	if err := mfa.ValidatePasskeyName(name); err != nil {
+		return s.refuse(ctx, a.Entry, refused, "name not valid", err)
+	}
 
 	return nil
 }
@@ -1005,211 +1068,6 @@ func (s *Service) checkAddCaller(ctx context.Context, a *Actor, kind principal.K
 	}
 
 	return nil
-}
-
-// checkManagePrincipals refuses a caller that does not hold
-// server:manage-principals on the installation. The refusal entry has the
-// action refused. With no Authorizer wired, only an administrator of the
-// identity layer passes. A caller with no principal record refuses. This
-// fails closed.
-func (s *Service) checkManagePrincipals(ctx context.Context, a *Actor, refused, object string) error {
-	// Defense in depth: the HTTP handler always sets the caller of a change of
-	// a break-glass account. This check stays so that a new caller with no
-	// principal record is refused and never reaches the authorizer.
-	if a.Caller == nil {
-		return s.refuse(ctx, a.Entry, on(refused, object), "the caller does not hold the action",
-			fmt.Errorf("%w: the caller has no principal record", identity.ErrDenied))
-	}
-
-	if s.authz == nil {
-		// Defense in depth: the Config keeps the Authorizer optional, so a
-		// Service can be built without one. This check stays so that such a
-		// Service lets only an administrator rotate a break-glass passkey.
-		if a.Caller.Admin {
-			return nil
-		}
-
-		return s.refuse(ctx, a.Entry, on(refused, object), "the caller does not hold the action",
-			fmt.Errorf("%w: only an administrator changes a break-glass account "+
-				"when the service cannot check the action", identity.ErrDenied))
-	}
-
-	err := s.authz.Authorize(ctx, *a.Caller, identity.ActionServerManagePrincipals, identity.ServerObject())
-	if err != nil {
-		return s.refuse(ctx, a.Entry, on(refused, object), "the caller does not hold the action",
-			fmt.Errorf("%w: %s does not hold %s on the installation: %w",
-				identity.ErrDenied, a.Caller.Subject, identity.ActionServerManagePrincipals, err))
-	}
-
-	return nil
-}
-
-// checkFreshSignIn refuses a caller whose console session has no sign-in in
-// the window: a zero time, a sign-in older than the window, and a sign-in
-// after now all refuse, and so does an actor whose fresh step did not count
-// (Actor.Fresh), for example a sign-in with a recovery code. The HTTP adapter checks the same session; this check
-// does not rely on it. The window is the fresh-authentication window of the session
-// policy, passed through Config.FreshWindow; no second window exists. With no
-// window wired, or a window of 0, no sign-in is fresh: this fails closed. The
-// refusal entry has the action refused.
-func (s *Service) checkFreshSignIn(ctx context.Context, a *Actor, refused, object string) error {
-	var window time.Duration
-	if s.freshWindow != nil {
-		window = s.freshWindow(ctx)
-	}
-
-	if a.Fresh && sessionauth.Fresh(s.now(), a.SignedInAt, window) {
-		return nil
-	}
-
-	return s.refuse(ctx, a.Entry, on(refused, object), "no fresh sign-in",
-		fmt.Errorf("%w: the sign-in of the console session of the caller is missing or older than %s",
-			identity.ErrDenied, window))
-}
-
-// checkTargetReach returns nil only when the reach of the caller covers the
-// reach of the person personID, as Service.checkReach of the local user
-// service does for a reset. A rotation hands the caller the account at its
-// next sign-in, so the caller must already hold what the person holds. An
-// empty ID, a caller with no principal, no reach config and a reach that
-// cannot be read refuse with mfa.ErrOutsideReach. Each refusal writes one
-// denial entry through refuse. If that write fails, the error still holds
-// mfa.ErrOutsideReach, so the rotation is refused.
-func (s *Service) checkTargetReach(ctx context.Context, a *Actor, object, personID string) error {
-	const cause = "the reach of the caller does not cover the reach of the person"
-
-	err := s.coverReach(ctx, a.PrincipalID, personID)
-	if err == nil {
-		return nil
-	}
-
-	return s.refuse(ctx, a.Entry, on(ActionRotateRefused, object), cause, err)
-}
-
-// coverReach compares the reach of the principal holder with the reach of the
-// principal target. It wraps each failure in mfa.ErrOutsideReach.
-func (s *Service) coverReach(ctx context.Context, holder, target string) error {
-	// Defense in depth: RotatePasskey and the HTTP adapter refuse an empty ID
-	// and a caller with no principal. These checks stay so that a new caller
-	// cannot reach a reach read with an empty ID, and they do not rely on them.
-	// No exported method reaches this check alone, because RotatePasskey
-	// refuses both empty IDs first, so its test calls coverReach directly.
-	if holder == "" || target == "" {
-		return fmt.Errorf("%w: the caller or the person has no principal ID", mfa.ErrOutsideReach)
-	}
-
-	if s.reach == nil {
-		return fmt.Errorf("%w: the service has no reach config", mfa.ErrOutsideReach)
-	}
-
-	callerReach, err := access.ReachOf(ctx, *s.reach, holder)
-	if err != nil {
-		return fmt.Errorf("%w: read the reach of the caller: %w", mfa.ErrOutsideReach, err)
-	}
-
-	personReach, err := access.TargetReachOf(ctx, *s.reach, target)
-	if err != nil {
-		return fmt.Errorf("%w: read the reach of the person: %w", mfa.ErrOutsideReach, err)
-	}
-
-	missing, err := callerReach.Missing(ctx, personReach)
-	if err != nil {
-		return fmt.Errorf("%w: compare the reaches: %w", mfa.ErrOutsideReach, err)
-	}
-
-	if len(missing) > 0 {
-		return access.WithBreakGlassHint(ctx, mfa.ErrOutsideReach, callerReach, personReach, missing)
-	}
-
-	return nil
-}
-
-// entry returns the entry of base of the action on object at the time of the
-// service, with the kind and the outcome.
-func (s *Service) entry(base audit.Entry, action, object string, kind audit.Kind, outcome audit.Outcome) audit.Entry {
-	e := base
-	e.At = s.now()
-	e.Namespace = audit.ServerScope
-	e.Kind = kind
-	e.Outcome = outcome
-	e.Action = action
-	e.Object = object
-
-	return e
-}
-
-// target is the action and the object of an audit entry.
-type target struct {
-	action string
-	object string
-}
-
-// on returns the target of action on object.
-func on(action, object string) target {
-	return target{action: action, object: object}
-}
-
-// denyTimeout is the longest time that the append of a refusal takes.
-const denyTimeout = 5 * time.Second
-
-// finishTimeout is the longest time that the checks of the end of a sign-in
-// take. It applies also to a client that waits.
-const finishTimeout = 10 * time.Second
-
-// refuse appends the entry of a refusal of the target with the cause, and
-// returns err. A refusal that shows a check of a response or of the owner of
-// a ceremony is a security entry. A refused append joins its error to err:
-// the refusal changed nothing, and the caller still refuses.
-func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause string, err error) error {
-	outcome := audit.OutcomeDenied
-	if errors.Is(err, mfa.ErrUnavailable) {
-		outcome = audit.OutcomeFailure
-	}
-
-	kind := audit.KindChange
-	if errors.Is(err, mfa.ErrVerification) || errors.Is(err, mfa.ErrWrongPerson) ||
-		errors.Is(err, mfa.ErrSuspended) {
-		kind = audit.KindSecurity
-	}
-
-	e := s.entry(base, tg.action, tg.object, kind, outcome)
-	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
-
-	// A client that goes away cannot stop the entry of its own refusal.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
-	defer cancel()
-
-	if errors.Is(err, access.ErrLastSiteAdministrator) {
-		// The provider and the settings routes write the same reason, so one
-		// search finds each refusal of the rule.
-		e.Reason = errcode.AccessLastSiteAdministrator
-	}
-
-	if _, appendErr := s.audit.AppendServer(ctx, e); appendErr != nil {
-		s.log.ErrorContext(ctx, "append the audit entry of a passkey refusal", slog.String("action", tg.action),
-			slog.String("error", appendErr.Error()))
-
-		return errors.Join(err, fmt.Errorf("append the audit entry of a refusal: %w", appendErr))
-	}
-
-	return err
-}
-
-// refuseNilActor appends the denial entry of a call with a nil Actor for the
-// refused action, and returns ErrMissingActor. With no Actor there is no
-// caller and no request data, so the entry has the subject of the server and
-// the API channel. A refused append is joined to ErrMissingActor, so the
-// caller still refuses.
-func (s *Service) refuseNilActor(ctx context.Context, refused string) error {
-	base := audit.Entry{
-		At: time.Time{}, Namespace: audit.ServerScope, Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
-		Action: "", Object: "", Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "",
-		UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeDenied,
-		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "",
-		JobID: "", Reason: "", Origin: nil,
-	}
-
-	return s.refuse(ctx, base, on(refused, unknownObject), "no actor", ErrMissingActor)
 }
 
 // newChallenge stores a new challenge for the kind, the person, the pending

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/serviceclass/serviceclasstest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
@@ -193,6 +194,15 @@ func triggerHarness(base string) triggertest.Factory {
 				t.Helper()
 
 				plantTrigger(t, s, tr)
+			},
+			Classify: func(t *testing.T, principalID string) {
+				t.Helper()
+
+				for _, statement := range serviceclasstest.ClassifiedSQL(principalID) {
+					if err := s.ExecForTest(t.Context(), statement); err != nil {
+						t.Fatalf("classify %s: %v", principalID, err)
+					}
+				}
 			},
 			Limits: s.TriggerLimits(),
 			SetLimit: func(t *testing.T, key, value string) {

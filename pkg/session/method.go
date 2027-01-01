@@ -169,7 +169,8 @@ type Assertion struct {
 	// the person can change, such as an email, unless an administrator
 	// names such an attribute.
 	Subject string
-	// UserName is the user name at the identity provider, or empty.
+	// UserName is the user name at the identity provider, or empty when the
+	// identity provider gave none. It is never the name that the person typed.
 	UserName string
 	// Email is the email at the identity provider, or empty.
 	Email string

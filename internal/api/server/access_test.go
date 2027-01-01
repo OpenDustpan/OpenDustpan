@@ -446,7 +446,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		PasskeySignIn:       nil,
 		PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
 		PasskeyLimiter: nil,
-		SecondFactor:   nil, MFA: nil,
+		SecondFactor:   nil, MFA: nil, EnrollmentCodes: nil, TOTPEnrollment: nil,
 	}
 	if parts.tweak != nil {
 		parts.tweak(signIn, st)

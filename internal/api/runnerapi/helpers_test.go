@@ -28,6 +28,8 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
+	"opendustpan.org/opendustpan/internal/serviceclass"
+	"opendustpan.org/opendustpan/internal/serviceclass/serviceclasstest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -182,6 +184,8 @@ type stores struct {
 	runners    runnerStores
 	// expireClaim moves the deadline of one running claim into the past.
 	expireClaim func(durable.Claim)
+	// classify gives a stored person a classification, on its own connection.
+	classify func(principalID string)
 	// ageCancel sets the time of the cancel of an operation to age before the
 	// clock of the database, with a direct SQL update on its own connection.
 	ageCancel func(ctx context.Context, operation string, age time.Duration) error
@@ -242,7 +246,38 @@ func openSQLite(t *testing.T) stores {
 		namespaces: s, operations: s.DurableOperations(), jobs: s.Jobs(), jobtokens: s.JobTokens(), units: s,
 		runners: s.Runners(), audit: s, ageCancel: ageCancelSQLite(path),
 		expireClaim: func(c durable.Claim) { expireLease(t, "sqlite3", "file:"+path, c) },
+		classify:    func(id string) { classifyPrincipal(t, "sqlite3", "file:"+path, id) },
 	}
+}
+
+// classifyPrincipal gives the person id a classification.
+func classifyPrincipal(t *testing.T, driver, dsn, id string) {
+	t.Helper()
+
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		t.Fatalf("open the database: %v", err)
+	}
+
+	for _, statement := range serviceclasstest.ClassifySQL(id) {
+		if _, err = db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatalf("classify %s: %v", id, err)
+		}
+	}
+
+	if err = db.Close(); err != nil {
+		t.Fatalf("close the database: %v", err)
+	}
+}
+
+// readsStarters gives a claimer the reader of the classifications of s.
+func readsStarters(s stores) job.ClaimerOption {
+	classes, ok := s.namespaces.(serviceclass.ClassReader)
+	if !ok {
+		return job.WithStarterClasses(nil)
+	}
+
+	return job.WithStarterClasses(classes)
 }
 
 // operationID is the allowlist of the operation id that ageCancel takes.

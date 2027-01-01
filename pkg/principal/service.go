@@ -897,7 +897,13 @@ type SignInInput struct {
 // principal that is not a person, a principal of a namespace, a
 // break-glass account or a temporary administrator, ErrTempAdminRead when
 // the read of the temporary administrators fails, and ErrInvalid or
-// ErrReservedSubject for a subject that is not valid.
+// ErrReservedSubject for a subject that is not valid. With ErrNotSignInTarget
+// and ErrDisabled it returns the stored principal too, so that the caller can
+// name it in the audit entry of the refusal.
+//
+// It runs no classification rule. The sign-in service therefore never sets
+// in.Create: it makes the person with NewSignInPerson and stores it in the
+// transaction that runs the rules.
 func (s *Service) SignInPrincipal(ctx context.Context, e audit.Entry, in SignInInput) (Principal, bool, error) {
 	// Defense in depth: Validate refuses the subject too, but only for a
 	// principal that this call makes. This check runs before the read, so
@@ -1025,24 +1031,13 @@ func (s *Service) signIn(
 		return Principal{}, false, fmt.Errorf("principal %q: %w", in.Subject, ErrNotFound)
 	}
 
-	at := s.Now()
-	p = Principal{
-		CreatedAt:   at,
-		UpdatedAt:   at,
-		DisabledAt:  time.Time{},
-		ID:          s.newID(principalIDPrefix),
-		Subject:     in.Subject,
-		DisplayName: signInDisplayName(in),
-		Kind:        KindPerson,
-		Source:      in.Source,
-		Namespace:   "", GroupCount: 0, BreakGlass: false, name: "",
-	}
+	p = s.signInPerson(in)
 
 	if validErr := validate(p); validErr != nil {
 		return Principal{}, false, validErr
 	}
 
-	err = s.store.CreatePrincipal(ctx, p, change(e, at, Ref(p.ID)))
+	err = s.store.CreatePrincipal(ctx, p, change(e, p.CreatedAt, Ref(p.ID)))
 	if errors.Is(err, ErrAlreadyExists) {
 		// A parallel first sign-in of the same person made it.
 		return s.existingSignIn(ctx, in.Subject)

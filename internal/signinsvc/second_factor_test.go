@@ -194,9 +194,22 @@ func TestNewNeedsStatesForTheGate(t *testing.T) {
 	w := newWorld()
 
 	_, err := signinsvc.New(signinsvc.Config{
-		Bindings:   w,
-		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil, Removals: nil,
-		States: nil, SecondFactor: w.gate(), NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
+		Bindings:       w,
+		Principals:     w,
+		Accounts:       w,
+		Disabler:       w,
+		Generations:    w,
+		Sessions:       w,
+		Audit:          w,
+		TempAdmins:     w,
+		Groups:         nil,
+		Removals:       nil,
+		States:         nil,
+		SecondFactor:   w.gate(),
+		NextToSSO:      nil,
+		Locks:          nil,
+		NameKeys:       nil,
+		Logger:         slog.New(w.logs),
 		OnAuditFailure: nil,
 	})
 	if !errors.Is(err, signinsvc.ErrMissingDependency) {

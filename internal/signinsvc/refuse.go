@@ -85,6 +85,7 @@ func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 	e.Changes = []audit.Change{
 		change("reason", r.reason), change("provider", req.Provider.ID), change("method", string(req.Provider.Kind)),
 	}
+	e.Changes = append(e.Changes, accountChanges(r.cause)...)
 
 	if r.reason == ReasonDirectoryAddress && req.Provider.AddressSetting != "" {
 		e.Changes = append(e.Changes, change("setting", req.Provider.AddressSetting))

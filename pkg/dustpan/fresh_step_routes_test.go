@@ -374,12 +374,13 @@ func (c staleSession) probes() map[string]string {
 		"POST /api/v2/state-versions/{state_version_id}/actions/reveal":         c.signIn,
 		"POST /api/server/first-administrator/redeem":                           c.signIn,
 
-		"PATCH /api/dustpan/v1/settings":                  c.step,
-		"PUT /api/dustpan/v1/gates/{id}":                  c.step,
-		"POST /api/dustpan/v1/audit/chain":                c.step,
-		"POST /api/dustpan/v1/break-glass/accounts":       c.step,
-		"POST /api/dustpan/v1/me/passkeys/register/begin": c.step,
-		"POST /api/dustpan/v1/me/tokens":                  c.step,
+		"PATCH /api/dustpan/v1/settings":            c.step,
+		"PUT /api/dustpan/v1/gates/{id}":            c.step,
+		"POST /api/dustpan/v1/audit/chain":          c.step,
+		"POST /api/dustpan/v1/break-glass/accounts": c.step,
+		// The begin of a first passkey is the exception of a person with no
+		// factor: it takes an enrollment code instead of a fresh step.
+		"POST /api/dustpan/v1/me/tokens": c.step,
 	}
 }
 

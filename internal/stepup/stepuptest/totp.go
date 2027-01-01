@@ -26,6 +26,20 @@ const (
 	entrySecond        = 40
 )
 
+// The generations and the counts of the checks of one factor.
+const (
+	// secondGeneration is the session generation after the fixture confirms one factor.
+	secondGeneration uint64 = 2
+	// thirdGeneration is the generation after a remove or a confirm.
+	thirdGeneration uint64 = 3
+	// otherGeneration is a generation that the stores refuse.
+	otherGeneration uint64 = 9
+	// twoEntries is the count of entries of one ended code.
+	twoEntries = 2
+	// bumpRounds is the count of confirms in TestConfirmBumps.
+	bumpRounds uint64 = 2
+)
+
 // TOTPFactory returns a fresh, empty store for one subtest.
 type TOTPFactory func(t *testing.T) TOTPStore
 
@@ -36,6 +50,10 @@ type totpCase struct {
 }
 
 func totpFactorCases() []totpCase {
+	return append(totpFactorKindCases(), totpFactorReservationCases()...)
+}
+
+func totpFactorKindCases() []totpCase {
 	return []totpCase{
 		{
 			name: "an enrolled factor is pending and stores and returns the sealed bytes unchanged",
@@ -55,6 +73,19 @@ func totpFactorCases() []totpCase {
 			test: testConfirmActivates,
 		},
 		{name: "a confirm after the pending expiry fails with ErrExpired", test: testConfirmExpired},
+		{name: "a confirm with a step below 1 fails with ErrInvalid and activates nothing", test: testConfirmBadStep},
+		{name: "the code of a confirm works once", test: testConfirmStepOnce},
+		{name: "a confirm adds 1 to the session generation of the person", test: testConfirmBumps},
+		{
+			name: "a confirm that expects another session generation fails with ErrGenerationChanged and writes nothing",
+			test: testConfirmOtherGeneration,
+		},
+		{name: "the pending factor can be read, and is gone after its confirm", test: testPendingRead},
+	}
+}
+
+func totpFactorReservationCases() []totpCase {
+	return []totpCase{
 		{name: "a confirm with no pending factor fails with ErrNotFound", test: testConfirmNoPending},
 		{name: "a person with no active factor is ErrNotFound", test: testNoActiveFactor},
 		{name: "an accepted step cannot be accepted again", test: testAcceptedStepOnce},
@@ -190,6 +221,10 @@ func totpSignInCases() []totpCase {
 }
 
 func totpRefusalCases() []totpCase {
+	return append(totpRefusalCoreCases(), totpRefusalEntryCases()...)
+}
+
+func totpRefusalCoreCases() []totpCase {
 	return []totpCase{
 		{
 			name: "EnrollTOTP: a person that does not exist fails with ErrInvalid and appends one entry",
@@ -212,9 +247,30 @@ func totpRefusalCases() []totpCase {
 			test: testAcceptForeignRefusal,
 		},
 		{
+			name: "RemoveTOTP: a remove deletes the active factor, ends the pending one and adds 1 to the session generation",
+			test: testRemove,
+		},
+		{
+			name: "RemoveTOTP: a remove of another factor, of a pending one or of another person fails with ErrNotFound",
+			test: testRemoveOther,
+		},
+		{
+			name: "RemoveTOTP: a remove that expects another session generation changes nothing and appends no entry",
+			test: testRemoveOtherGeneration,
+		},
+		{
+			name: "RemoveTOTP: an ID that is not valid fails with ErrInvalid and appends one entry",
+			test: testRemoveBadID,
+		},
+		{
 			name: "ResetTOTP: a person ID that is not valid fails with ErrInvalid and appends one entry",
 			test: testResetBadID,
 		},
+	}
+}
+
+func totpRefusalEntryCases() []totpCase {
+	return []totpCase{
 		{
 			name: "AcceptStep: a copy of a live reservation with a changed count, time, expiry or factor ID fails with ErrNotFound and does not consume the reservation",
 			test: testAcceptChangedCopy,

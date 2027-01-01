@@ -19,7 +19,7 @@ func (s *Store) ReplaceRecoveryCodes(
 		ctx,
 		personID,
 		mfa.ErrInvalid,
-		&personEntries{success: e, denial: denial},
+		&personEntries{success: e, denial: denial, before: nil},
 		func(q *db.Queries) error {
 			// Defense in depth: the service makes the codes. This check does
 			// not rely on it, so that a new caller cannot store a short or a
@@ -85,7 +85,7 @@ func (s *Store) UseRecoveryCode(
 		ctx,
 		personID,
 		mfa.ErrInvalid,
-		&personEntries{success: e, denial: denial},
+		&personEntries{success: e, denial: denial, before: nil},
 		func(q *db.Queries) error {
 			n, err := q.DeleteMFARecoveryCode(
 				ctx,

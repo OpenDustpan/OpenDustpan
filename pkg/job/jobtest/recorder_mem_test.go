@@ -63,6 +63,7 @@ func buildRecorderHarness(t *testing.T, db *memDB, keys *memKeyIndex, blobs blob
 
 	return jobtest.NewRecorderHarness(t, jobtest.RecorderParts{
 		Harness: jobtest.Harness{
+			Classes: nil, Classify: nil, Tokens: nil,
 			Claims:     nil,
 			Jobs:       db,
 			Durable:    db.durable,

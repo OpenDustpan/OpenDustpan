@@ -892,8 +892,14 @@ func addPasskey(t *testing.T, h LastingAdministratorHarness, id string) {
 		AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := h.Store.AddPasskey(t.Context(), key, storetest.ServerChange(caseTime(), "passkey:pky-"+id)); err != nil {
-		t.Fatalf("add the passkey: %v", err)
+	_, addErr := h.Store.AddPasskey(
+		t.Context(),
+		key,
+		0,
+		storetest.ServerChange(caseTime(), "passkey:pky-"+id),
+	)
+	if addErr != nil {
+		t.Fatalf("add the passkey: %v", addErr)
 	}
 }
 
