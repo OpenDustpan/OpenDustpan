@@ -33,6 +33,10 @@ const (
 	// StatementTimeout means that the server ended a statement at its
 	// statement timeout.
 	StatementTimeout Class = "statement timeout"
+	// TransactionTimeout means that the database ended the transaction at
+	// its time limit. A shorter operator limit can expire while a write
+	// waits for its namespace. Nothing of the write is stored.
+	TransactionTimeout Class = "transaction timeout"
 )
 
 // Unreachable reports whether class means that the database cannot be

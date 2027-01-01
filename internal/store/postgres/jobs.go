@@ -86,14 +86,14 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 
 	var write jobTx
 
-	err := pgx.BeginTxFunc(ctx, r.s.txs, writeTxOptions(), func(tx pgx.Tx) error {
+	err := r.s.runAttemptTx(ctx, attempt, func(tx pgx.Tx) error {
 		if _, err := readWritable(ctx, tx, readStateSQL, nil, r.s.binaryVersion); err != nil {
 			return err
 		}
 
 		q := r.s.queries.WithTx(tx)
 
-		locked, err := auditlock.Fence(ctx, q, fence)
+		locked, err := auditlock.Fence(ctx, auditlock.NewOpen(q), fence)
 		if err != nil {
 			return err
 		}
@@ -108,7 +108,7 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 		return attempt.beforeCommit()
 	})
 	if err != nil {
-		return fmt.Errorf("transaction: %w", attempt.attemptError(err))
+		return err
 	}
 
 	r.s.starts.Publish(write.starts...)

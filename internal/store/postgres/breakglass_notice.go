@@ -34,7 +34,7 @@ func (s *Store) DisableBreakGlassWithNotice(
 		return err
 	}
 	rev := revocation{kind: maintenance.RevokedPrincipal, target: id, endReason: ""}
-	return s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
+	return s.inRevokingTxOf(ctx, &e, rev, onQueries(guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		if err := checkDisableActor(ctx, q, e, n); err != nil {
 			return err
 		}
@@ -49,7 +49,7 @@ func (s *Store) DisableBreakGlassWithNotice(
 			return err
 		}
 		return writeDisableNotices(ctx, q, row, &e, n)
-	}))
+	})))
 }
 
 func checkDisableActor(ctx context.Context, q *db.Queries, e audit.Entry, n notify.Notification) error {
