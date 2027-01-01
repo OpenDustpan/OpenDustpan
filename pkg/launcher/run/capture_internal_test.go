@@ -3,8 +3,10 @@ package run
 import (
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -161,5 +163,40 @@ func TestCaptureLostClaim(t *testing.T) {
 	reason := r.previewReason(k, log)
 	if err = log.Close(); err != nil || reason != claimLostReason {
 		t.Fatalf("reason %q, close %v", reason, err)
+	}
+}
+
+// TestCaptureChecksAfterFirstNote ends the phase while the first log write
+// has control, after the check at entry to execStarted.
+func TestCaptureChecksAfterFirstNote(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		end  func(*phaseRun)
+		want string
+	}{
+		{"lost", (*phaseRun).markLost, claimLostReason},
+		{"expired", func(r *phaseRun) { r.phaseEnd = time.Unix(1, 0) }, phaseLimitReason(0)},
+		{"cancel", func(r *phaseRun) { r.set(func() { r.canceled = true }) }, canceledReason},
+		{"stop", func(r *phaseRun) { stop := make(chan struct{}); close(stop); r.cfg.Stop = stop }, stopReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, s := captureRun(t)
+			r.start = func(*exec.Cmd) error { t.Error("start called after the phase ended"); return errFull }
+			noted := false
+			log := launcher.NewMasker(func([]byte) error {
+				if !noted {
+					noted = true
+					tc.end(r)
+				}
+				return nil
+			})
+			cmd := exec.CommandContext(t.Context(), "true")
+			res, ran := r.execStarted(t.Context(), s, cmd, log, nil)
+			if !noted || ran || cmd.Process != nil || res.reason != tc.want {
+				t.Fatalf("note %v, ran %v, result %+v, want %q", noted, ran, res, tc.want)
+			}
+		})
 	}
 }

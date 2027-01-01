@@ -30,6 +30,13 @@ func (r *phaseRun) capturePreview(
 		return stepResult{exitCode: -1, reason: "the launcher could not make the error pipe", unstored: nil}, false
 	}
 	r.note(log, "the launcher keeps the standard output of the preview out of the log")
+	// Defense in depth: the check in execStarted precedes file setup and
+	// the first log write. A retry of that write can outlast the claim or phase.
+	if reason := r.startRefusal(ctx, step, log); reason != "" {
+		r.closeFile(pw)
+		r.closeFile(pr)
+		return stepResult{exitCode: -1, reason: reason, unstored: nil}, false
+	}
 	done := make(chan error, 1)
 	go func() { done <- pump(pr, log) }()
 	cmd.Stderr = pw

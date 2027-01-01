@@ -1078,19 +1078,14 @@ func (r *phaseRun) execStepProcess(ctx context.Context, step *protocol.Step, log
 	return r.storePlan(ctx, &ended, log, res), ran
 }
 
-// execStarted starts the process of the step with its command and waits for
-// its end. The output of the process goes to the log. With keep, the standard
-// output goes to keep and the error output is dropped, so that neither reaches
-// the log.
-func (r *phaseRun) execStarted(
-	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, keep *keptOutput,
-) (stepResult, bool) {
+// startRefusal checks the claim and phase before a process starts.
+func (r *phaseRun) startRefusal(ctx context.Context, step *protocol.Step, log launcher.Masker) string {
 	// Defense in depth: refuseStep and refusePlan check the claim too, and the
 	// wait loop ends a step that runs; this check stays because the launcher
 	// gets the credentials of the step after them, and the claim can end there.
 	// It comes before the limit: with both, the cancel is the reason.
 	if reason := r.endReason(); reason != "" {
-		return stepResult{exitCode: -1, reason: reason, unstored: nil}, false
+		return reason
 	}
 
 	// Defense in depth: runSteps checks the limit before it begins the step. This check
@@ -1101,6 +1096,20 @@ func (r *phaseRun) execStarted(
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 		r.note(log, reason)
 
+		return reason
+	}
+
+	return ""
+}
+
+// execStarted starts the process of the step with its command and waits for
+// its end. The output of the process goes to the log. With keep, the standard
+// output goes to keep and the error output is dropped, so that neither reaches
+// the log.
+func (r *phaseRun) execStarted(
+	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, keep *keptOutput,
+) (stepResult, bool) {
+	if reason := r.startRefusal(ctx, step, log); reason != "" {
 		return stepResult{exitCode: -1, reason: reason, unstored: nil}, false
 	}
 
