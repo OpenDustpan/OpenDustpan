@@ -161,12 +161,10 @@ func deletePerson(id, subject string, ns namespace.Name, breakGlass bool) princi
 }
 
 // bootstrapCaller returns the full bootstrap identity and its entry.
-func bootstrapCaller() (identity.Principal, audit.Entry) {
-	var caller identity.Principal
-	caller.Admin = true
-	caller.Subject = "admin"
+func bootstrapCaller(t *testing.T) (identity.Principal, audit.Entry) {
+	t.Helper()
 
-	return caller, testEntry()
+	return bootstrapAdmin(t), testEntry()
 }
 
 // operatorCaller returns a stored person that is not an administrator, and
@@ -188,7 +186,7 @@ func operatorCaller() (identity.Principal, audit.Entry) {
 func TestDeleteBreakGlassServiceGuards(t *testing.T) {
 	t.Parallel()
 
-	bootstrap, e := bootstrapCaller()
+	bootstrap, e := bootstrapCaller(t)
 
 	for _, tc := range []struct {
 		run  func(f *deleteFixture) error
@@ -233,6 +231,9 @@ func TestDeleteBreakGlassServiceGuards(t *testing.T) {
 
 			return f.svc.DeleteBreakGlass(t.Context(), entry, caller, "prn-target")
 		}},
+		{name: "administrator of another authenticator", want: principal.ErrBreakGlassActorRefused, run: func(f *deleteFixture) error {
+			return f.svc.DeleteBreakGlass(t.Context(), e, embedderAdmin(), "prn-target")
+		}},
 		{name: "person with no stored record", want: principal.ErrBreakGlassActorRefused, run: func(f *deleteFixture) error {
 			caller := bootstrap
 			caller.Kind = identity.KindPerson
@@ -268,7 +269,7 @@ func TestDeleteBreakGlassServiceGuards(t *testing.T) {
 func TestDeleteBreakGlassNotice(t *testing.T) {
 	t.Parallel()
 
-	bootstrap, e := bootstrapCaller()
+	bootstrap, e := bootstrapCaller(t)
 
 	for _, tc := range []struct {
 		run    func(f *deleteFixture) error
@@ -373,7 +374,7 @@ func checkDeleteNoticeShape(t *testing.T, n notify.Notification, id string) {
 func TestDeleteBreakGlassPassesStoreErrors(t *testing.T) {
 	t.Parallel()
 
-	bootstrap, e := bootstrapCaller()
+	bootstrap, e := bootstrapCaller(t)
 
 	for _, want := range []error{
 		maintenance.ErrInMaintenance,
@@ -410,7 +411,7 @@ func TestDeleteBreakGlassNeedsTheStorePort(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bootstrap, e := bootstrapCaller()
+	bootstrap, e := bootstrapCaller(t)
 
 	for _, run := range []func() error{
 		func() error { return hidden.DeleteBreakGlass(t.Context(), e, bootstrap, "prn-target") },
@@ -432,7 +433,7 @@ func TestDeleteBreakGlassNeedsTheStorePort(t *testing.T) {
 func TestPlainDeleteRefusesBreakGlass(t *testing.T) {
 	t.Parallel()
 
-	bootstrap, e := bootstrapCaller()
+	bootstrap, e := bootstrapCaller(t)
 
 	t.Run("DeletePrincipal of a break-glass record", func(t *testing.T) {
 		t.Parallel()
@@ -511,7 +512,7 @@ func wantNeedsNotice(t *testing.T, err error, f *deleteFixture) {
 func TestDeleteNamespaceBreakGlassReadsTwice(t *testing.T) {
 	t.Parallel()
 
-	bootstrap, e := bootstrapCaller()
+	bootstrap, e := bootstrapCaller(t)
 
 	for name, spaces := range map[string][]namespace.Name{
 		"the first read answers another namespace":  {"beta", "acme"},
