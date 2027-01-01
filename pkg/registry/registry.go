@@ -77,6 +77,11 @@ const (
 	// MaxArchives is the most archives in one release. A provider has one
 	// archive for each platform.
 	MaxArchives = 64
+	// UnusedFileAge is the age at which the registry sweep deletes a staged file
+	// that no publish used and a content blob that no release names. It is longer
+	// than blob.UnnamedGracePeriod, and it leaves a day for the time between an
+	// upload and its publish.
+	UnusedFileAge = 24 * time.Hour
 	// SHA256Length is the length of a content hash in hex.
 	SHA256Length = 64
 	// MaxVersionLength is the longest version.
@@ -115,7 +120,7 @@ var (
 	systemRE      = regexp.MustCompile(`^[a-z0-9]{1,64}$`)
 	fingerprintRE = regexp.MustCompile(`^[0-9A-F]{40,64}$`)
 	protocolRE    = regexp.MustCompile(`^\d{1,2}\.\d{1,2}$`)
-	uploadIDRE    = regexp.MustCompile(`^[a-z0-9]{20,64}$`)
+	uploadIDRE    = regexp.MustCompile(`^[a-z0-9]{20,` + strconv.Itoa(maxUploadIDLength) + `}$`)
 	// h1RE is the form of an H1 digest: "h1:" and the standard base64 of one
 	// SHA-256.
 	h1RE = regexp.MustCompile(`^h1:[A-Za-z0-9+/]{43}=$`)

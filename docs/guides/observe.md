@@ -140,6 +140,8 @@ Serve metrics on a private port through a proxy rule for now.
 | `dustpan_blob_purge_oldest_age_seconds` | (none) |
 | `dustpan_blob_purge_read_errors_total` | (none) |
 | `dustpan_blob_deletes_waiting_total` | `reason` |
+| `dustpan_registry_sweep_deleted_total` | `kind` |
+| `dustpan_registry_sweep_last_run_time_seconds` | (none) |
 | `dustpan_mtls_exchange_refused_total` | `reason` |
 
 The route label holds the registered pattern, never the path.
@@ -250,6 +252,17 @@ A take that stops because its caller was canceled, for example at shutdown,
 counts nothing.
 A counter that rises for a long time while no backup or restore runs means
 the deletes do not drain.
+
+`dustpan_registry_sweep_deleted_total` counts the files that the registry sweep
+deleted, with the label `kind`. `staged` counts the uploaded files that no
+publish used. `content` counts the stored files that no release names.
+`dustpan_registry_sweep_last_run_time_seconds` is the time of the last run that
+this instance completed, in Unix seconds. It has the value 0 on an instance that
+completed no run. One instance runs the sweep each hour, so read the maximum of
+all instances. A maximum that is more than 2 hours old means that the sweep does
+not run, or that each run fails, is held or is skipped. A run that reaches
+its time limit saves its place and updates the time. The page [Write attempts](../reference/write-attempts.md#the-sweeps)
+gives the rules of the sweep.
 
 The audit chain families are explained in the audit log guide.
 `dustpan_git_host_connection_refused_total` counts the connections to a Git

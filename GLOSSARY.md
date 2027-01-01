@@ -437,6 +437,10 @@ _Avoid_: Timeout (that is a bound on one request), lease
 The schedule `job.artifact-sweep` that deletes the plan and log blobs of a job that no row names. It runs one time each hour. It waits the grace period of `blob.UnnamedGracePeriod` after the write of a blob, and it deletes nothing while a backup or a restore runs. It is not the **Orphan cleanup** of key blobs.
 _Avoid_: Job reaper, garbage collection
 
+**Registry sweep**:
+The schedule `registry.blob-sweep`. It deletes the files of the private registry that nothing uses. These are a staged file that is 24 hours old, and a content blob of this age that no release names. It runs one time each hour in all namespaces. It writes an audit entry before each delete, and takes a **Blob hold** before it deletes a content blob. It deletes nothing while a backup or a restore runs. It is not a **Cloud sweep** and uses no runner.
+_Avoid_: Garbage collection, cleanup
+
 **Blob purge record**:
 A row that a purge writes for a unit whose blobs may still exist. A save that started before the purge can write a blob after the purge deletes the blobs. The retention expiry deletes the blobs again when the record is older than 24 hours, and then finishes the record. In code this time is `BlobPurgeGrace`. It is not the retention period. It covers the live blob store only. The tombstone of the purge covers the backup targets (ADR 151).
 _Avoid_: Tombstone (that is the shred record of a purged unit)
@@ -1099,11 +1103,11 @@ A public OpenPGP key that a namespace registers for its registry. A provider rel
 _Avoid_: Signing certificate, GPG key (the format is OpenPGP), trusted publisher
 
 **Staged file**:
-A file of an upload that the server holds under a staging key until a publish moves it. It is not readable through the registry. A publish measures it again, checks it, and copies it to its content key. A staged file that no publish moved is deleted after 24 hours.
+A file of an upload that the server holds under a staging key until a publish moves it. It is not readable through the registry. A publish measures it again, checks it, and copies it to its content key. The **Registry sweep** deletes a staged file that is 24 hours old.
 _Avoid_: Temporary file, pending upload
 
 **Blob hold**:
-A row that keeps one content blob of the private registry for one publish, or for one delete of a cleanup. A publish holds each content hash of its release from before the copy until the store has the release, at most 30 minutes. While a publish holds a blob, no delete of it starts. While a delete holds a blob, no publish of the same content starts. A backup does not contain it, and a restore ends it.
+A row that keeps one content blob of the private registry for one publish, or for one delete of the **Registry sweep**. A publish holds each content hash of its release from before the copy until the store has the release, at most 30 minutes. While a publish holds a blob, no delete of it starts. While a delete holds a blob, no publish of the same content starts. A backup does not contain it, and a restore ends it.
 _Avoid_: Mark, lock (that is the lock of a unit), reservation
 
 **Self-service**:

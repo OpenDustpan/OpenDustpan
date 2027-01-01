@@ -280,6 +280,8 @@ func restoreTerms2() []tripTerm {
 		// strip does not count. No run measured one table alone, so the term holds only the sum.
 		// A backup matched the model.
 		{"redactionTables", -4},
+		// The restore only reads registry_sweep_cursor for its column check.
+		{"registrySweepCursor", -1},
 		// The change in the fixed part for the two tables of the remote runs,
 		// configuration_versions and remote_runs. No workspace of this test has a remote run, so
 		// the tables hold no row. Each adds 9 round trips, 2 fewer than perTable gives. The

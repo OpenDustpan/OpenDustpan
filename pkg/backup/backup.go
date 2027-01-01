@@ -132,6 +132,10 @@ const (
 	// backup leaves it out. A restore empties it: a publish from before the
 	// restore then holds nothing, and the store refuses its release.
 	TableRegistryBlobHolds = "registry_blob_holds"
+	// TableRegistrySweepCursor holds the place of the walk of the registry
+	// sweep. A restore empties it, so the next walk reads each namespace of the
+	// restored data.
+	TableRegistrySweepCursor = "registry_sweep_cursor"
 	// TableSessionKeys holds the session key versions, wrapped by the
 	// key-encryption key. A backup leaves it out, and a restore empties it:
 	// the running server then makes a new ring, so each session and each

@@ -1,4 +1,4 @@
-// Package memholds is registry.BlobHolds in memory, for the tests that keep the
+// Package memholds is registry.BlobHolds and registry.SweepCursors in memory, for the tests that keep the
 // releases of the registry in memory.
 package memholds
 
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -33,10 +34,14 @@ type Holds struct {
 	// Append adds an audit entry.
 	Append func(e audit.Entry)
 
-	rows []row
+	rows  []row
+	place blob.Key
 }
 
-var _ registry.BlobHolds = (*Holds)(nil)
+var (
+	_ registry.BlobHolds    = (*Holds)(nil)
+	_ registry.SweepCursors = (*Holds)(nil)
+)
 
 type row struct {
 	ends   time.Time
@@ -178,6 +183,50 @@ func (m *Holds) UnnamedBlobs(_ context.Context, id namespace.ID, hashes []string
 	defer m.Lock.Unlock()
 
 	return slices.DeleteFunc(slices.Clone(hashes), func(h string) bool { return m.Named(id, h) }), nil
+}
+
+// SweepCursor implements registry.SweepCursors.
+func (m *Holds) SweepCursor(context.Context) (blob.Key, error) {
+	m.Lock.Lock()
+	defer m.Lock.Unlock()
+
+	if m.place == "" {
+		return "", nil
+	}
+
+	if _, err := registry.ParseSweepCursor(m.place); err != nil {
+		return "", fmt.Errorf("check the place: %w", err)
+	}
+
+	return m.place, nil
+}
+
+// SetSweepCursor implements registry.SweepCursors.
+func (m *Holds) SetSweepCursor(_ context.Context, claim durable.Claim, after blob.Key) error {
+	if after != "" {
+		if _, err := registry.ParseSweepCursor(after); err != nil {
+			return fmt.Errorf("check the place: %w", err)
+		}
+	}
+
+	m.Lock.Lock()
+	defer m.Lock.Unlock()
+
+	if !m.Live(claim) {
+		return durable.ErrClaimLost
+	}
+
+	m.place = after
+
+	return nil
+}
+
+// Damage writes text as the place of the walk, with no check.
+func (m *Holds) Damage(text string) {
+	m.Lock.Lock()
+	defer m.Lock.Unlock()
+
+	m.place = blob.Key(text)
 }
 
 // Commit ends hold when it is live on each hash, and returns

@@ -1845,6 +1845,13 @@ CREATE TABLE registry_releases (
     CONSTRAINT registry_releases_stored_files_check CHECK (((octet_length(stored_files_json) <= 1048576) AND ((stored_files_json = ''::text) OR pg_input_is_valid(stored_files_json, 'jsonb'::text))))
 );
 
+CREATE TABLE registry_sweep_cursor (
+    id bigint NOT NULL,
+    after_key text NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT registry_sweep_cursor_id_check CHECK ((id = 1))
+);
+
 CREATE TABLE remote_runs (
     id text NOT NULL,
     workspace_id text NOT NULL,
@@ -2646,6 +2653,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-registry-sweep', 'housekeeping:registry-sweep', 'housekeeping:registry-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-source-sweep', 'housekeeping:source-sweep', 'housekeeping:source-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
@@ -3059,6 +3067,9 @@ ALTER TABLE ONLY registry_keys
 
 ALTER TABLE ONLY registry_releases
     ADD CONSTRAINT registry_releases_pkey PRIMARY KEY (namespace_id, kind, name, system, version);
+
+ALTER TABLE ONLY registry_sweep_cursor
+    ADD CONSTRAINT registry_sweep_cursor_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY remote_runs
     ADD CONSTRAINT remote_runs_pkey PRIMARY KEY (id);

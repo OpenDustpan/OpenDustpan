@@ -38,6 +38,12 @@ var (
 	ErrHoldEnded = errors.New("the publish took too long to store its files: send the publish again")
 )
 
+// maxUploadIDLength is the length of the longest upload ID.
+const maxUploadIDLength = 64
+
+// sampleUploadID has the form of an upload ID. SweepDirs cuts it from a key.
+const sampleUploadID = "aaaaaaaaaaaaaaaaaaaa"
+
 // The prefixes of the IDs of the holders.
 const (
 	publishHolderPrefix = "rph-"
@@ -113,6 +119,49 @@ func ParseSweepKey(id namespace.ID, key blob.Key) (SweepKey, error) {
 	}
 
 	return SweepKey{}, fmt.Errorf("%w: the key is not a registry blob of the namespace", ErrInvalid)
+}
+
+// SweepDirs returns the two key directories of the namespace id that hold
+// registry blobs, each with one slash at its end: the content blobs and the
+// staged uploads. The order is the order of the keys, so a walk of the
+// namespaces in the order of their IDs with a slash at the end reads all keys in
+// one order.
+func SweepDirs(id namespace.ID) ([]string, error) {
+	content, err := BlobKey(id, strings.Repeat("0", SHA256Length))
+	if err != nil {
+		return nil, err
+	}
+
+	staged, err := StagingKey(id, sampleUploadID)
+	if err != nil {
+		return nil, err
+	}
+
+	return []string{
+		strings.TrimSuffix(content.String(), strings.Repeat("0", SHA256Length)),
+		strings.TrimSuffix(staged.String(), sampleUploadID),
+	}, nil
+}
+
+// LastSweepKey returns the last key that a registry blob of the namespace id can
+// have, in the order of the keys. As a place of the walk it is the end of the
+// namespace.
+func LastSweepKey(id namespace.ID) (blob.Key, error) {
+	return StagingKey(id, strings.Repeat("z", maxUploadIDLength))
+}
+
+// ParseSweepCursor reads key as a place of the walk of the registry sweep: the
+// key of a registry blob of any namespace. It returns ErrInvalid for another
+// key.
+func ParseSweepCursor(key blob.Key) (SweepKey, error) {
+	const idSegment = 1
+
+	segments := strings.Split(key.String(), "/")
+	if len(segments) <= idSegment {
+		return SweepKey{}, fmt.Errorf("%w: the key is not a registry blob", ErrInvalid)
+	}
+
+	return ParseSweepKey(namespace.ID(segments[idSegment]), key)
 }
 
 // Namespace returns the ID of the namespace that owns the blob.

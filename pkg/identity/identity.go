@@ -522,6 +522,9 @@ const (
 	// ActionServerSweepSource allows the sweep of the old code of runner jobs.
 	// Its object is the installation.
 	ActionServerSweepSource Action = "server:sweep-source"
+	// ActionServerSweepRegistry allows the sweep of the registry files that no
+	// release names. Its object is the installation.
+	ActionServerSweepRegistry Action = "server:sweep-registry"
 	// ActionServerPruneNameLocks allows the prune of expired name locks. Its
 	// object is the installation.
 	ActionServerPruneNameLocks Action = "server:prune-name-locks"
@@ -841,6 +844,7 @@ func Actions() []Action {
 		ActionServerManageSignIn, ActionServerRestoreAccess,
 		ActionServerSweepArtifacts, ActionServerSweepBlobs, ActionServerSweepCheckpoints,
 		ActionServerSweepSource,
+		ActionServerSweepRegistry,
 		ActionServerPruneNameLocks, ActionServerExpireTemporaryAdministrators, ActionServerSweepAgentReveals,
 		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor,
 		ActionUnitRunPlan,

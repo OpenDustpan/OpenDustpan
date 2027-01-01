@@ -16,11 +16,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // TestBlobDeleteWaitIsCounted drives each deleter that the server wires the
-// wait hook to: a workspace purge, a stack purge and the artifact sweep. Each
+// wait hook to: a workspace purge, a stack purge and the two sweeps. Each
 // case records one running backup, drives the deleter, and proves that the
 // refused take of the delete lease counts once as a wait for the backup, and
 // that no other reason counts.
@@ -34,6 +35,7 @@ func TestBlobDeleteWaitIsCounted(t *testing.T) {
 		{name: "a workspace purge", drive: driveWorkspacePurge},
 		{name: "a stack purge", drive: driveStackPurge},
 		{name: "the artifact sweep", drive: driveArtifactSweep},
+		{name: "the registry sweep", drive: driveRegistrySweep},
 	}
 
 	for _, tc := range tests {
@@ -87,6 +89,7 @@ func newBlobWaitWorld(t *testing.T) blobWaitWorld {
 		dustpan.WithBlobStore(agedBlobs{Store: blobs}),
 		dustpan.WithJobStore(st.Jobs()),
 		dustpan.WithDurableStore(st.DurableOperations()),
+		dustpan.WithRegistry(st.Registry(), st.RegistryKeys()),
 		dustpan.WithClock(func() time.Time { return dbNow }),
 	)...)
 	if err != nil {
@@ -112,7 +115,7 @@ func (a agedBlobs) ListPage(ctx context.Context, req blob.PageRequest) (blob.Pag
 	}
 
 	for i := range page.Objects {
-		page.Objects[i].ModifiedAt = page.Objects[i].ModifiedAt.Add(-2 * blob.UnnamedGracePeriod)
+		page.Objects[i].ModifiedAt = page.Objects[i].ModifiedAt.Add(-2 * registry.UnusedFileAge)
 	}
 
 	return page, nil

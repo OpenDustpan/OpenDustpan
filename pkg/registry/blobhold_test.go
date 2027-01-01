@@ -115,3 +115,48 @@ func TestBlobDeleteValidate(t *testing.T) {
 		}
 	}
 }
+
+// TestLastSweepKey proves that the end of a namespace is a place of the walk,
+// after each key of the namespace and before the next namespace.
+func TestLastSweepKey(t *testing.T) {
+	t.Parallel()
+
+	const id = namespace.ID("ns-acme")
+
+	end, err := registry.LastSweepKey(id)
+	if err != nil {
+		t.Fatalf("LastSweepKey: %v", err)
+	}
+
+	place, err := registry.ParseSweepCursor(end)
+	if err != nil || place.Namespace() != id {
+		t.Errorf("ParseSweepCursor(%s) = %v, %v, want a place of %s", end, place, err, id)
+	}
+
+	content, err := registry.BlobKey(id, strings.Repeat("f", registry.SHA256Length))
+	if err != nil {
+		t.Fatalf("BlobKey: %v", err)
+	}
+
+	staged, err := registry.StagingKey(id, strings.Repeat("z", 63))
+	if err != nil {
+		t.Fatalf("StagingKey: %v", err)
+	}
+
+	next, err := registry.SweepDirs("ns-acmf")
+	if err != nil {
+		t.Fatalf("SweepDirs: %v", err)
+	}
+
+	if end <= content || end <= staged || end.String() >= next[0] {
+		t.Errorf("LastSweepKey = %s, want the last key of the namespace", end)
+	}
+
+	if _, err := registry.StagingKey(id, strings.Repeat("z", 65)); !errors.Is(err, registry.ErrInvalid) {
+		t.Errorf("a longer upload ID = %v, want ErrInvalid", err)
+	}
+
+	if _, err := registry.LastSweepKey("../acme"); !errors.Is(err, registry.ErrInvalid) {
+		t.Errorf("LastSweepKey of a damaged ID = %v, want ErrInvalid", err)
+	}
+}
