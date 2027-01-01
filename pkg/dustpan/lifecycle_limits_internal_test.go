@@ -80,7 +80,7 @@ func TestDeletedReadScopeUnderLimits(t *testing.T) {
 
 			var caller identity.Principal
 
-			authz := limittest.Authorizer(t, scopedReader{scope: tc.scope}, limittest.Limit{
+			authz := limittest.New(t, scopedReader{scope: tc.scope}, limittest.Limit{
 				InHidden: func(unit identity.Object) bool { return unit.UnitID() == "ws-2" },
 				Policy: limittest.HideCollection(
 					"unit:read",
@@ -88,7 +88,7 @@ func TestDeletedReadScopeUnderLimits(t *testing.T) {
 				Broken:  tc.broken,
 				Purged:  tc.purged,
 				Actions: []string{"unit:read"},
-			})
+			}).Authorizer
 			scope := deletedReadScope{authz: authz, units: teamUnits{}, deleted: tc.deleted}
 
 			all, ids, err := scope.ReadableUnits(t.Context(), caller, "acme")

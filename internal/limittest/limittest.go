@@ -46,10 +46,14 @@ func HideCollection(action string) string {
 when { context.unit.collection == "` + Hidden + `" };`
 }
 
-// Authorizer returns inner under the limit l.
-//
-//nolint:ireturn // The code under test takes the port identity.Authorizer.
-func Authorizer(t *testing.T, inner identity.Authorizer, l Limit) identity.Authorizer {
+// Fixture holds the authorizer under test. Pass the original port to
+// consumers so they can also use its optional methods, such as Probe.
+type Fixture struct {
+	Authorizer identity.Authorizer
+}
+
+// New puts inner under the limit l.
+func New(t *testing.T, inner identity.Authorizer, l Limit) Fixture {
 	t.Helper()
 
 	ports := ports{limit: l}
@@ -73,7 +77,7 @@ func Authorizer(t *testing.T, inner identity.Authorizer, l Limit) identity.Autho
 		t.Fatalf("gate service: %v", err)
 	}
 
-	return gate.LimitedAuthorizer(inner, svc)
+	return Fixture{Authorizer: gate.LimitedAuthorizer(inner, svc)}
 }
 
 // store is a gate store that holds one limit of the installation.

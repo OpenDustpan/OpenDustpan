@@ -26,7 +26,7 @@ func (everything) ListObjects(context.Context, identity.Principal, identity.Acti
 func TestAuthorizer(t *testing.T) {
 	t.Parallel()
 
-	authz := limittest.Authorizer(t, everything{}, limittest.Limit{
+	authz := limittest.New(t, everything{}, limittest.Limit{
 		InHidden: func(unit identity.Object) bool { return unit.UnitName() == "a" },
 		Policy: limittest.HideCollection(
 			"unit:read",
@@ -34,7 +34,7 @@ func TestAuthorizer(t *testing.T) {
 		Broken:  "opentofu:acme/b",
 		Purged:  "",
 		Actions: []string{"unit:read"},
-	})
+	}).Authorizer
 
 	for name, want := range map[string]error{"a": identity.ErrDenied, "b": limittest.ErrBroken, "c": nil} {
 		unit, err := identity.UnitObject("opentofu", "acme", name)
