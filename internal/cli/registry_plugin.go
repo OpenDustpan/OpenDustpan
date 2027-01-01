@@ -539,7 +539,8 @@ type pulumiRun struct {
 // install runs the Pulumi CLI with an argument list, never a shell.
 func (f *pluginInstallFlags) install(ctx context.Context, run pulumiRun, stdout, stderr io.Writer) error {
 	args := []string{"plugin", "install", "resource", f.plugin.Name, f.version, "--file", run.archive}
-	//nolint:gosec // G204: the program is the one that --pulumi names or that PATH finds outside the current directory, and the command prints its path. The name and the version pass allowlists, and the command makes the archive path. No shell runs.
+	// pulumiPath resolves the selected executable before the download. The plugin
+	// name and version have passed their allowlists. Pass each argument directly.
 	cmd := exec.CommandContext(ctx, run.program, args...)
 	cmd.Env = run.env
 	cmd.Stdout, cmd.Stderr = stdout, stderr
