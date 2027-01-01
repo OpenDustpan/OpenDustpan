@@ -172,7 +172,7 @@ func TestJobNotices(t *testing.T) {
 			sender := webhook.NewLoopback(srv.Listener.Addr().String(), roots, "example.com")
 			t.Cleanup(sender.Close)
 
-			jobNoticesScenario(t, e2e.NewEnvWithSinkSenders(t.Context(), t, e2e.NoCLI(), store, sender), recv)
+			jobNoticesScenario(t, newSinkEnv(t, store, sender), recv)
 		})
 	}
 }
