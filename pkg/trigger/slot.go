@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cron"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -146,6 +147,9 @@ type Claim struct {
 	Namespace namespace.Name
 	// Trigger is the ID of the schedule trigger.
 	Trigger ID
+	// RunAsID is the stable principal ID that the tick read. An empty ID
+	// matches only a trigger without a binding.
+	RunAsID string
 	// Slot is the slot to take. It is a time that the schedule gives (IsSlot).
 	Slot time.Time
 }
@@ -160,6 +164,12 @@ func (c Claim) Validate() error {
 
 	if err := c.Trigger.Validate(); err != nil {
 		return err
+	}
+
+	if c.RunAsID != "" {
+		if _, err := identity.ParsePrincipalObject(c.RunAsID); err != nil {
+			return fmt.Errorf("%w: invalid run-as principal ID", ErrInvalid)
+		}
 	}
 
 	switch {
@@ -179,8 +189,7 @@ func (c Claim) Validate() error {
 //     or when either next or c.Slot is not a slot of the schedule,
 //   - ErrDisabled when t is off,
 //   - ErrInvalid when c.Slot is later than now plus MaxClaimSkew,
-//   - ErrNotDue when c.Slot is before next: a claim took that slot or a later
-//     slot already.
+//   - ErrNotDue when the run-as ID changed or c.Slot is before next.
 //
 // Every store adapter calls it in the transaction of ClaimDue, over the row
 // that it reads in that transaction, so all adapters apply one rule. It is a
@@ -191,20 +200,8 @@ func CheckClaim(c Claim, t Trigger, next, now time.Time) (time.Time, error) {
 		return time.Time{}, err
 	}
 
-	if t.Unit.Namespace != c.Namespace || t.ID != c.Trigger {
-		return time.Time{}, fmt.Errorf("%w: the trigger is not the one that the claim names", ErrInvalid)
-	}
-
-	if err := t.Validate(); err != nil {
+	if err := c.checkTrigger(t); err != nil {
 		return time.Time{}, err
-	}
-
-	if t.Kind != KindSchedule {
-		return time.Time{}, fmt.Errorf("%w: only a schedule trigger has slots", ErrInvalid)
-	}
-
-	if !t.Enabled {
-		return time.Time{}, ErrDisabled
 	}
 
 	// An enabled schedule trigger always has a next slot: Put sets it, and the
@@ -236,6 +233,34 @@ func CheckClaim(c Claim, t Trigger, next, now time.Time) (time.Time, error) {
 	}
 
 	return NextSlot(t, c.Slot)
+}
+
+// checkTrigger compares the claim with the trigger in the transaction.
+func (c Claim) checkTrigger(t Trigger) error {
+	if t.Unit.Namespace != c.Namespace || t.ID != c.Trigger {
+		return fmt.Errorf("%w: the trigger is not the one that the claim names", ErrInvalid)
+	}
+
+	if err := t.Validate(); err != nil {
+		return err
+	}
+
+	if t.Kind != KindSchedule {
+		return fmt.Errorf("%w: only a schedule trigger has slots", ErrInvalid)
+	}
+
+	// Defense in depth: a save can replace the principal after the tick
+	// reads the trigger and keep the same next slot. Check the binding
+	// under the namespace lock before the claim can consume that slot.
+	if c.RunAsID != t.RunAsID {
+		return ErrNotDue
+	}
+
+	if !t.Enabled {
+		return ErrDisabled
+	}
+
+	return nil
 }
 
 // PutSlot returns the next slot that a Put of t at the time at records. It is

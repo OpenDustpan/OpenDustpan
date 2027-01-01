@@ -31,7 +31,7 @@ func CheckClaimRollback(t *testing.T, store trigger.Store, fence namespace.Fence
 
 	ctx := t.Context()
 	slot := fixture.Slot
-	claim := trigger.Claim{Namespace: fence.Namespace, Trigger: "s1", Slot: slot}
+	claim := trigger.Claim{Namespace: fence.Namespace, Trigger: "s1", RunAsID: "", Slot: slot}
 	entry.Action = claimAction
 	entry.ObjectID = "wrong-unit"
 	before := len(fixture.Entries())
@@ -153,7 +153,10 @@ func checkCatchUp(t *testing.T, h triggertest.Harness, tr trigger.Trigger, entry
 	}
 
 	before := h.Audited(t, "acme")
-	claim := trigger.Claim{Namespace: fence.Namespace, Trigger: tr.ID, Slot: slot.In(time.FixedZone("west", -3600))}
+	claim := trigger.Claim{
+		Namespace: fence.Namespace, Trigger: tr.ID, RunAsID: tr.RunAsID,
+		Slot: slot.In(time.FixedZone("west", -3600)),
+	}
 	entry.Object, entry.ObjectID = "opentofu:acme/foreign", "foreign"
 	entry.Outcome, entry.Kind = audit.OutcomeDenied, audit.KindAccess
 	entry.Version, entry.ValuePath, entry.ValueCount = "false-version", "wrong", new(int64(1))
@@ -195,7 +198,7 @@ func CheckClaimStoredSlot(t *testing.T, store trigger.Store, fence namespace.Fen
 	ctx := t.Context()
 	first := time.UnixMilli(time.Hour.Milliseconds()).UTC()
 	between := first.Add(time.Minute)
-	claim := trigger.Claim{Namespace: fence.Namespace, Trigger: "s1", Slot: first.Add(time.Hour)}
+	claim := trigger.Claim{Namespace: fence.Namespace, Trigger: "s1", RunAsID: "", Slot: first.Add(time.Hour)}
 	entry.Action = claimAction
 	entry.ObjectID = "wrong-unit"
 	before := len(fixture.Entries())

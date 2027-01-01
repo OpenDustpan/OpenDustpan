@@ -145,7 +145,7 @@ func TestTriggerWritesReadTheClockOfTheDatabase(t *testing.T) {
 
 	log.reset()
 
-	claim := trigger.Claim{Namespace: "acme", Trigger: "h1", Slot: past}
+	claim := trigger.Claim{Namespace: "acme", Trigger: "h1", RunAsID: "", Slot: past}
 
 	claimErr := s.Triggers().ClaimDue(t.Context(), claim, fence, triggerAuditEntry())
 	if claimErr != nil {

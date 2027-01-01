@@ -141,7 +141,7 @@ type Store interface {
 	//
 	// It returns:
 	//   - nil for the one claim that took the slot,
-	//   - ErrNotDue when c.Slot is before the next slot,
+	//   - ErrNotDue when the run-as ID differs from c.RunAsID or c.Slot is before the next slot,
 	//   - ErrDisabled for a trigger that is off,
 	//   - ErrNotFound for an unknown trigger,
 	//   - ErrInvalid when c fails Validate, when the trigger is not a valid
@@ -152,9 +152,8 @@ type Store interface {
 	//   - audit.ErrInvalidEntry for an entry that fails Validate or names
 	//     another namespace.
 	//
-	// On every error the store changes nothing and appends nothing. A claim
-	// starts no job: the caller then starts the plan with Dispatcher.Scheduled,
-	// whose idempotency key is ScheduleKey. ClaimDue does not check access.
+	// On every error the store changes nothing and appends nothing. The claim
+	// checks the binding for a change. It grants no access and starts no job.
 	ClaimDue(ctx context.Context, c Claim, fence namespace.Fence, e audit.Entry) error
 }
 

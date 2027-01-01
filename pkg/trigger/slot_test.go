@@ -181,7 +181,7 @@ func TestLatestSlot(t *testing.T) {
 }
 
 func claim(slot time.Time) trigger.Claim {
-	return trigger.Claim{Namespace: "acme", Trigger: "s1", Slot: slot}
+	return trigger.Claim{Namespace: "acme", Trigger: "s1", RunAsID: "", Slot: slot}
 }
 
 func TestClaimValidate(t *testing.T) {
@@ -195,10 +195,11 @@ func TestClaimValidate(t *testing.T) {
 		ok   bool
 	}{
 		{"valid", claim(slot), true},
+		{"bad principal", trigger.Claim{Namespace: "acme", Trigger: "s1", RunAsID: "bad id", Slot: slot}, false},
 		{"zero slot", claim(time.Time{}), false},
 		{"not a whole minute", claim(slot.Add(time.Second)), false},
-		{"bad ID", trigger.Claim{Namespace: "acme", Trigger: "No Way", Slot: slot}, false},
-		{"bad namespace", trigger.Claim{Namespace: "No Way", Trigger: "s1", Slot: slot}, false},
+		{"bad ID", trigger.Claim{Namespace: "acme", Trigger: "No Way", RunAsID: "", Slot: slot}, false},
+		{"bad namespace", trigger.Claim{Namespace: "No Way", Trigger: "s1", RunAsID: "", Slot: slot}, false},
 	}
 
 	for _, tc := range tests {
@@ -225,6 +226,8 @@ func TestCheckClaim(t *testing.T) {
 	other.ID = "s2"
 
 	slot := utc(2026, 10, 30, 10, 0)
+	bound := claim(slot)
+	bound.RunAsID = "prn-service"
 	next := slot.Add(time.Hour)
 	later := slot.Add(5 * time.Hour)
 	far := utc(2100, 1, 1, 0, 0)
@@ -239,6 +242,7 @@ func TestCheckClaim(t *testing.T) {
 		wantErr error
 	}{
 		{"due", claim(slot), hourly, slot, slot, next, nil},
+		{"binding removed", bound, hourly, slot, slot, time.Time{}, trigger.ErrNotDue},
 		{"due inside the skew", claim(slot), hourly, slot, slot.Add(-trigger.MaxClaimSkew), next, nil},
 		{"a later slot skips", claim(later), hourly, slot, later, later.Add(time.Hour), nil},
 		{"between slots", claim(later), hourly, slot.Add(time.Minute), later, time.Time{}, trigger.ErrInvalid},
@@ -293,7 +297,7 @@ func TestCheckClaimNoStoredSlot(t *testing.T) {
 	t.Parallel()
 
 	slot := utc(2026, 10, 30, 10, 0)
-	c := trigger.Claim{Namespace: "acme", Trigger: "s1", Slot: slot}
+	c := trigger.Claim{Namespace: "acme", Trigger: "s1", RunAsID: "", Slot: slot}
 
 	_, err := trigger.CheckClaim(c, schedule("s1", cronFreq("0 * * * *")), time.Time{}, slot)
 	if !errors.Is(err, trigger.ErrInvalid) || !strings.Contains(err.Error(), "the trigger has no next slot") {

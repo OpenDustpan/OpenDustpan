@@ -589,7 +589,7 @@ func hourly() trigger.Trigger {
 }
 
 func claimAt(slot time.Time) trigger.Claim {
-	return trigger.Claim{Namespace: "acme", Trigger: "s1", Slot: slot}
+	return trigger.Claim{Namespace: "acme", Trigger: "s1", RunAsID: "", Slot: slot}
 }
 
 func TestApplyPutRecordsTheNextSlot(t *testing.T) {
@@ -777,7 +777,7 @@ func TestCheckClaim(t *testing.T) {
 	}{
 		{
 			"empty claim",
-			trigger.Claim{Namespace: "", Trigger: "", Slot: time.Time{}},
+			trigger.Claim{Namespace: "", Trigger: "", RunAsID: "", Slot: time.Time{}},
 			fence,
 			entryOf("acme"), trigger.ErrInvalid,
 		},
