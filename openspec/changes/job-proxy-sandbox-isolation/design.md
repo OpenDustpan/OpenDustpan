@@ -14,10 +14,64 @@ ADR 330 decision 2 sets the placement of the job proxy for each isolation kind. 
 8. **A narrow export for the runner only (owner, 2026-12-19).** Only the parts that `dustpan-runner` calls move to `pkg/runner/runneronly/`: the read of the proxy variables, the probe, the refusal of `process` and the coordinator. Each package doc says that the package is for the runner of OpenDustpan only, is not for direct integration, and can change in any release without notice. The SDK surface check lists the packages, so each change shows in a diff. They are not frozen.
 9. **The Firecracker kernel (owner, 2026-12-19).** An upstream longterm kernel of kernel.org, with the recommended guest configuration of Firecracker. The CI of `dustpan-runner` builds it from a pinned release and checksum. Each runner release ships the kernel that its CI built.
 10. **Where the parts live.** The adapters, the kernel build and the call site of the coordinator live in `dustpan-runner` (ADR 282 decision 4). See "Where each part lives" in the proposal.
+11. **The service manager starts the job proxy (waits for the owner).** The runner is an ordinary user with no capability, so it cannot start a process as another user. It asks the service manager of the host. See "The job proxy service".
 
 ## Structure
 
 The coordinator gets a socket directory, not a host address. Only the unexported constructor `listenForClaim` makes the socket of a claim. It makes a new directory with mode 0700 from the operation ID of the claim and a random part, so two claims never share a socket, and a directory that a stopped runner left never blocks the next claim of the operation. The forwarder takes a socket path or a vsock port, and a loopback address. Its constructor refuses an address that is not loopback.
+
+## The job proxy service
+
+This section waits for the answer of the owner to the open question of the proposal. Nothing of it is built.
+
+**Facts.** `dustpan-runner` runs as an ordinary user, with no capability and with `NoNewPrivileges=yes`, and it refuses root. `runsc` runs without root. A runner with `CAP_SETUID` could become root, so the runner does not get that capability.
+
+**Units.** The runner package ships two more systemd template units. An operator installs them only for units with proxy rules, and enables one slot for each claim that may run at the same time. The runner has one claim at a time today, so one slot is enough.
+
+- `dustpan-job-proxy@.socket` is one slot. It listens on a Unix socket of the slot, with `Accept=no`, `SocketUser=` the user of the runner and `SocketMode=0600`. The job proxy never connects to it, so its user gets no right on it. Root owns the directory of the socket, and the runner checks that.
+- `dustpan-job-proxy@.service` runs `dustpan-launcher proxy` for one claim. The process gets the listening socket of the slot, accepts one connection, closes the listening socket and serves that claim. The next claim gets a new process, so two claims share no process and no memory.
+- The service has `DynamicUser=yes` and `User=dustpan-proxy-%i`, so each slot has a user of its own. `DynamicUser=yes` alone is not enough: systemd takes the name from the part of the unit name before the "@", so all slots would share one user. With `Accept=yes`, the name of the instance could be too long for a user name.
+- The service has an empty `CapabilityBoundingSet=`, `NoNewPrivileges=yes`, and its own `MemoryMax=` and `TasksMax=`. The limits of the unit of the runner do not cover it.
+- Both units have `Before=dustpan-runner.service`. systemd stops units in the opposite order, so the proxy lives until the runner ended its job.
+
+**One claim.**
+
+1. The coordinator makes the socket of the claim in the directory of the claim (mode 0700), as today.
+2. It connects to a free slot. The proxy process sends its release. The coordinator refuses a release that is not the release of its own launcher, because the unit has a fixed path to the binary.
+3. The coordinator reads the user of the process from the kernel, and checks it.
+4. The coordinator sends the open listener as a file descriptor, and the handoff. It closes its own copy of the listener. The proxy user needs no right on the directory.
+5. The proxy sends one ready message, and then its blocked lines for the job log. The coordinator limits their size and writes them to the job log.
+6. The coordinator closes the connection to stop the proxy. The proxy sends its records, answers with the result, and ends. When the runner stops, the kernel closes the connection, so no proxy stays. The connection is close-on-exec, so no child of the runner holds it open.
+
+**The check of the user.** `SO_PEERCRED` on the side of the runner gives the user that called `listen`, and that is the service manager (root), not the job proxy. So the runner sets `SO_PASSCRED` and reads `SCM_CREDENTIALS` of the first message. On the side of the proxy, `SO_PEERCRED` gives the user of the runner. A trial with three users on Linux confirmed both, and also the handover of the listener with no capability.
+
+**The path.** The check of the user does not prove which program answers. The path of the slot does: only root can put a socket there.
+
+**Start of the runner.** The runner makes one connection to each slot as a check, with a message that holds no listener and no secret. The proxy answers with its release and ends. The runner writes one line with the result, and holds at most one claim with proxy rules for each slot that passed. When the service is missing or refused, the runner claims no unit with proxy rules. It never runs the proxy as its own user instead.
+
+| Layer | Guard | Hostile test |
+| --- | --- | --- |
+| socket of the service | Only the user of the runner can connect. | A third user connects. The connection fails. |
+| path of the slot | The runner refuses a socket whose path a user other than root can change. | A directory of another user, a directory that others can write to, and a symbolic link. Each one is refused. |
+| caller | The proxy accepts only the user that its unit names. | A caller with another user, with the mode of the socket open. The proxy ends before it reads the handoff. |
+| proxy user | The coordinator refuses root, its own user, the step user and a message with no credentials. | One table of these users. Each claim fails, and the handoff is not sent. |
+| file descriptors | The proxy accepts one descriptor, a listening Unix socket. | No descriptor, two descriptors, a file, a TCP listener and a connected socket. Each one is refused, and each descriptor is closed. |
+| capabilities | The proxy ends when one of its five capability sets is not empty, or `no_new_privs` is not set. | Start it with one capability in each set. Each start fails. |
+| files | The proxy user has no right on the files of the runner. | The proxy process opens the directory of the claim and the runner key. Each open fails. |
+| messages | A limit on the size and the time, and a strict decode, on both sides. | A message that is too long, an unknown field, a second document, a silent peer. |
+| loss | The end of the connection before the stop ends the sandbox. | Kill the proxy in a phase. The phase fails with `proxy-lost`. |
+
+**A host without systemd.** The operator may run an equal service. It must guarantee three points:
+
+1. It starts one new process for each connection, as a user that is not root, not the user of the runner and not the user of another claim that runs. The process has no capability and has `no_new_privs`.
+2. Only the user of the runner can connect to its socket.
+3. The process gets only the connection and its error output as open files, and nothing else of the host that is not public.
+
+The checks of the coordinator and of the proxy are the same there. With no such service, the runner claims no unit with proxy rules.
+
+**One user for each claim.** This is a condition of task 6.7, and CI of `dustpan-runner` tests it on a host with systemd. The test holds a connection to two slots open at the same time, and reads the user of each process from the kernel. The users differ, no user is root, and no user is the user of the runner. If the test shows one user for both, the runner accepts one slot only.
+
+**Limits.** The placement on `kubernetes` does not change. systemd can give the user of an ended claim to a later claim. The job proxy leaves no file and no process, so the later claim finds nothing.
 
 ## Contract
 
