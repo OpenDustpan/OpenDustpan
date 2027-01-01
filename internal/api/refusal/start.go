@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -115,8 +116,12 @@ func startReason(err error) string {
 	// A denial comes first, as in the answer: an error that also wraps a
 	// specific refusal names the policy, and the entry never names the state of
 	// an object that the caller has no right on.
-	if errors.Is(err, identity.ErrDenied) {
+	if errors.Is(err, identity.ErrDenied) && !OnlyAuthorityDenied(err) {
 		return ReasonFor(err)
+	}
+
+	if reason, ok := profileStartReason(err); ok {
+		return reason
 	}
 
 	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
@@ -212,4 +217,12 @@ func startRefused(err error) (identity.Action, identity.Object) {
 	}
 
 	return "", identity.Object{}
+}
+
+// OnlyAuthorityDenied reports whether the denial in err is the one of the authority of
+// an attached profile. A typed refusal of an action of the caller is not.
+func OnlyAuthorityDenied(err error) bool {
+	_, caller := errors.AsType[*job.DeniedError](err)
+
+	return errors.Is(err, profile.ErrAttachmentAuthority) && !caller
 }

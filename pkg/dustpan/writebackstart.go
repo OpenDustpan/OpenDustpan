@@ -345,7 +345,7 @@ func (p editPlanner) fromSettings(
 
 	return job.Spec{
 		Unit: unit, Operation: req.Operation, Purpose: req.Purpose, Executor: job.ExecutorWriteBack,
-		Location: loc, LocationSource: source, Steps: nil, Pool: "", Profile: "", Edits: req.Edits,
+		Location: loc, LocationSource: source, Steps: nil, Pool: "", Profiles: nil, Edits: req.Edits,
 		Delivery: eff.Delivery.Value, Defaulted: nil, RefProtected: false,
 	}, nil
 }

@@ -60,6 +60,7 @@ func gated() []errcodetest.Adapter {
 		// the apply claim routes report overlap, stale base and closure
 		// with runner codes, not catalog codes. recordsRefusalOf and lateRefusalOf
 		// answer the proxy record route of that protocol.
+		// classifyJob and classifyProfile answer a step that asks for its credentials.
 		api(
 			"runnerapi",
 			nil,
@@ -67,6 +68,8 @@ func gated() []errcodetest.Adapter {
 				"classifyProtocol",
 				"classifyProtocolOther",
 				"classifyProxy",
+				"classifyJob",
+				"classifyProfile",
 				"classifySource",
 				"claimRefused",
 				"classifyProtocolRest",
@@ -87,6 +90,9 @@ func gated() []errcodetest.Adapter {
 		// gated with no body type and no known list, so a new answer in it
 		// needs a code.
 		api("stategate", nil, nil),
+		// The refusals of a job start that a profile makes, for each API that starts
+		// jobs. It has no known list, so a new answer in it needs a code.
+		api("startrefusal", nil, nil),
 		api("tfe", []string{"jsonAPIError", "errorClass", "registryErrors"}, nil),
 		// The package writes no error answer. It is gated with no body type
 		// and no known list, so a new answer in it needs a code.

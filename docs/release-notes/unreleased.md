@@ -130,3 +130,10 @@ resources and release the lock outside the job.
   `profile.invalid`.
 - What to do: read the profile again before you edit it, and keep the `$id`
   lines. Give `profile:open` to a principal that moves tags to new secrets.
+
+### Each runner must have the release of the server
+
+- The version of a phase is now 3, because a phase can carry the profiles of
+  its job. A launcher of an earlier build reads at most version 2. The server gives it
+  no phase, and the job stays `queued`.
+- What to do: update each runner and its launcher together with the server.

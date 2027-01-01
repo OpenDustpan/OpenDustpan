@@ -303,7 +303,7 @@ func (w *jobTokenWorld) makeJob(
 			LocationSource: "",
 			Steps:          nil,
 			Pool:           "",
-			Profile:        "",
+			Profiles:       nil,
 			Edits:          nil,
 			Delivery:       "",
 			Defaulted:      nil,

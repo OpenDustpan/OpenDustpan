@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	apiprofile "opendustpan.org/opendustpan/internal/api/profile"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -30,58 +31,73 @@ func (downAudit) Append(context.Context, namespace.Fence, audit.Entry) (audit.En
 // flagDoc is a document that sets a flag.
 const flagDoc = "schemaVersion: 1\nvalues:\n  a: { $secret: x, $access: read, $allowUntrustedPreviews: true }\n"
 
-// TestRefusedCreateHidesTheAuditFault refuses a create: a flag with no
-// profile:manage, an import of a profile that does not exist and an import that asks
-// for no merge. The answer is the same with a working audit store and with one that
-// is down.
-func TestRefusedCreateHidesTheAuditFault(t *testing.T) {
+// TestRefusedFlagWithNoEntry creates a flag as a caller without profile:manage. The
+// answer is the refusal with a working audit store. With one that is down, it is the
+// fault, and it holds no text of the refusal or of the fault.
+func TestRefusedFlagWithNoEntry(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct {
-		document, names string
-		code            int
-	}{
-		"flag":   {document: flagDoc, names: "values.a", code: http.StatusForbidden},
-		"import": {document: "schemaVersion: 1\nimports: [gone]\n", names: "gone", code: http.StatusBadRequest},
-		"no merge": {
-			document: "schemaVersion: 1\nimports: [{ profile: gone, merge: false }]\n", names: "merge",
-			code: http.StatusBadRequest,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	create := func(down bool) response {
+		parts := newFixtureParts(t)
+		parts.denied = map[identity.Action]bool{}
+		parts.authz = testAuthz{deny: parts.denied}
 
-			want := createWithAudit(t, tc.document, tc.code, func(s audit.Store) audit.Store { return s })
-			got := createWithAudit(
-				t,
-				tc.document,
-				tc.code,
-				func(s audit.Store) audit.Store { return downAudit{Store: s} },
-			)
+		if down {
+			parts.audit = downAudit{Store: parts.store}
+		}
 
-			if got != want || !strings.Contains(got, tc.names) {
-				t.Errorf("body = %s, want %s", got, want)
-			}
-		})
+		return buildFixtureOn(t, parts, noMiddleware, nil).do(t, send("writer", http.MethodPost, base,
+			jsonString(t, map[string]string{"name": "flag", "document": flagDoc})))
+	}
+
+	refused := create(false)
+	wantCode(t, "create", refused, http.StatusForbidden)
+
+	if !strings.Contains(refused.body, "values.a") {
+		t.Errorf("body = %s, want the entry with the flag", refused.body)
+	}
+
+	fault := create(true)
+	wantInternal(t, "create with no audit store", fault)
+}
+
+// wantInternal checks that got is the 500 with its fixed text only.
+func wantInternal(t *testing.T, what string, got response) {
+	t.Helper()
+
+	wantCode(t, what, got, http.StatusInternalServerError)
+
+	if want := `{"message":"internal error","code":500,"errorCode":"server.internal"}`; strings.TrimSpace(
+		got.body,
+	) != want {
+		t.Errorf("%s: body = %s, want %s", what, got.body, want)
 	}
 }
 
-// createWithAudit creates a profile from document as a caller without profile:manage,
-// checks the status code and returns the body. The function wrap gives the audit store.
-func createWithAudit(t *testing.T, document string, code int, wrap func(audit.Store) audit.Store) string {
-	t.Helper()
+// faultyEnd is an open service that cannot write the entry of a denied read.
+type faultyEnd struct{ apiprofile.OpenService }
 
-	parts := newFixtureParts(t)
-	parts.denied = map[identity.Action]bool{}
-	parts.authz = testAuthz{deny: parts.denied}
+func (faultyEnd) EndDeniedSession(context.Context, *profile.Actor, namespace.Name, string) error {
+	return errAuditDetail
+}
 
-	parts.audit = wrap(parts.store)
+// TestDeniedSessionReadWithNoEntry reads an open session after the end of the grant,
+// while the service cannot write the audit entry. The wrapper answers the fault and
+// not the denial.
+func TestDeniedSessionReadWithNoEntry(t *testing.T) {
+	t.Parallel()
 
-	got := buildFixtureOn(t, parts, noMiddleware, nil).do(t, send("writer", http.MethodPost, base,
-		jsonString(t, map[string]string{"name": "flag", "document": document})))
-	wantCode(t, "create", got, code)
+	f := buildFixtureWith(t, noMiddleware,
+		func(cfg *apiprofile.Config, _ *sqlite.Store, _ *namespace.Service) {
+			cfg.Opens = faultyEnd{OpenService: cfg.Profiles}
+		})
+	f.create(t, "root", secretDoc)
 
-	return got.body
+	id := openSession(t, f, openBody(t))
+
+	f.denied[open] = true
+
+	wantInternal(t, "read after revoke", readSession(t, f, id, ""))
 }
 
 // TestKeptDenialShowsItsOwnTextOnly gives the handler a refusal that a caller of

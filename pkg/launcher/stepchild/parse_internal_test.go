@@ -29,6 +29,8 @@ func TestParseRefusesOneBadArgument(t *testing.T) {
 		"plugins with another home":              {"plugins", sdir, "/steps/tmp"},
 		"write of another file in the CLI home":  {"write", sdir, "pulumi-home", "config.json"},
 		"write of the credentials in the parent": {"write", sdir, ".", "credentials.json"},
+		"write of other values in the parent":    {"write", sdir, ".", "other.tfvars.json"},
+		"write of the values in the CLI home":    {"write", sdir, "pulumi-home", "profile.tfvars.json"},
 	} {
 		if _, err := parse(args); !errors.Is(err, ErrArgs) {
 			t.Errorf("%s: parse = %v, want ErrArgs", name, err)
@@ -41,6 +43,8 @@ func TestParseRefusesOneBadArgument(t *testing.T) {
 		{"plugins", sdir, home},
 		{"link", home},
 		{"write", sdir, "pulumi-home", "credentials.json"},
+		{"write", sdir, ".", "profile.tfvars.json"},
+		{"check", sdir, ".", "profile.tfvars.json"},
 	} {
 		if _, err := parse(args); err != nil {
 			t.Errorf("parse(%q) = %v, want nil", args, err)

@@ -275,6 +275,7 @@ const (
 	ErrorCodeJobPolicyDenied                        ErrorCode = "job.policy-denied"
 	ErrorCodeJobRecordsReadStopped                  ErrorCode = "job.records-read-stopped"
 	ErrorCodeJobRefNotFound                         ErrorCode = "job.ref-not-found"
+	ErrorCodeJobSecretsWithheld                     ErrorCode = "job.secrets-withheld"
 	ErrorCodeJobSelfApproval                        ErrorCode = "job.self-approval"
 	ErrorCodeJobSourceFilterUnavailable             ErrorCode = "job.source-filter-unavailable"
 	ErrorCodeJobSourceLimit                         ErrorCode = "job.source-limit"
@@ -421,8 +422,10 @@ const (
 	ErrorCodeProfileObjectNotFound                  ErrorCode = "profile.object-not-found"
 	ErrorCodeProfileProvider                        ErrorCode = "profile.provider"
 	ErrorCodeProfileReference                       ErrorCode = "profile.reference"
+	ErrorCodeProfileRetracted                       ErrorCode = "profile.retracted"
 	ErrorCodeProfileRoutingChangeNeedsOpen          ErrorCode = "profile.routing-change-needs-open"
 	ErrorCodeProfileSchemaVersion                   ErrorCode = "profile.schema-version"
+	ErrorCodeProfileSecretVariable                  ErrorCode = "profile.secret-variable"
 	ErrorCodeProfileUnfinished                      ErrorCode = "profile.unfinished"
 	ErrorCodeProviderChanged                        ErrorCode = "provider.changed"
 	ErrorCodeProviderDirectoryFixed                 ErrorCode = "provider.directory-fixed"
@@ -883,11 +886,11 @@ func (v *Profile) UnmarshalJSON(data []byte) error {
 
 // ProfileEntry is a schema of the API description.
 type ProfileEntry struct {
-	// Who can get the secret: read, write or read+write (default). An expression can also have none or unknown. No job opens a profile yet, so today this is a record only and protects nothing.
+	// Who can get the secret: read, write or read+write (default). An expression can also have none or unknown. A plan gets no secret with write, and an apply gets none with read.
 	Access *string `json:"access,omitempty"`
-	// The applies of a review unit get the secret. No job opens a profile yet, so today this is a record only and protects nothing.
+	// The applies of a review unit get the secret. Today this is a record only: no such job opens a profile.
 	AllowReviewUnitApplies bool `json:"allowReviewUnitApplies"`
-	// The plan of an untrusted ref gets the secret. No job opens a profile yet, so today this is a record only and protects nothing.
+	// The plan of an untrusted ref gets the secret. Today this is a record only: no such job opens a profile.
 	AllowUntrustedPreviews bool    `json:"allowUntrustedPreviews"`
 	Description            *string `json:"description,omitempty"`
 	Final                  *bool   `json:"final,omitempty"`
@@ -914,7 +917,7 @@ func (v *ProfileEntry) UnmarshalJSON(data []byte) error {
 
 // ProfileLoginBlock is a schema of the API description.
 type ProfileLoginBlock struct {
-	// The plan of an untrusted ref uses the login. No job opens a profile yet, so today this is a record only and protects nothing.
+	// The plan of an untrusted ref uses the login. Today this is a record only: no such job opens a profile.
 	AllowUntrustedPreviews bool    `json:"allowUntrustedPreviews"`
 	Id                     *string `json:"id,omitempty"`
 	Name                   string  `json:"name"`

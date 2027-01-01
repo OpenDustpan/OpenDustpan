@@ -107,6 +107,14 @@ type Install struct {
 	fetcher *Fetcher
 }
 
+// WithBinary returns i with another program in place of its CLI, for example a
+// script that starts the real one.
+func (i Install) WithBinary(program string) Install {
+	i.binary = program
+
+	return i
+}
+
 // NoCLI returns the Install of a test that drives the API without a CLI.
 func NoCLI() Install {
 	return Install{Tool: "", Label: "", Version: "", ChecksumSource: "", Dir: "", binary: "", fetcher: nil}

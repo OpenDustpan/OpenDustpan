@@ -357,6 +357,7 @@ func settingsFor(unit identity.Object) unitsettings.Settings {
 		Steps:       nil,
 		Version:     0,
 		UpdatedAt:   time.Time{},
+		Approved:    unitsettings.ApprovedLocation{Connection: "", Repository: ""}, Approval: nil,
 	}
 }
 

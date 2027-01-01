@@ -28,10 +28,11 @@ type JobBackup struct {
 	Namespaces job.NamespaceReader
 }
 
-// RunJobBackup proves that the values a job took by default and its proxy logs
-// survive a portable export, the stage of that export and the apply of the
-// stage. The store keeps them in the body of the job row, which the backup
-// copies as it is, so a restore must give back what the job had.
+// RunJobBackup proves that the values a job took by default survive a
+// portable export, the stage of that export and the apply of the stage. The
+// proxy logs and fixed profiles survive too, so a restored job reads the same
+// revisions. The store keeps both in the body of the job row, which the backup
+// copies as it is, so a restore must give back what the start wrote.
 func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 	t.Helper()
 
@@ -48,7 +49,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 		t.Fatalf("create unit: %v", err)
 	}
 
-	want := map[job.ID][]string{}
+	want, pins := map[job.ID][]string{}, jobtest.NewPins(t, b.Domain, unit)
 	proxyLogs := backedUpProxyLogs()
 
 	for _, list := range [][]string{nil, {"pool"}, {"pool", "location", "profile"}} {
@@ -66,7 +67,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 					Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 					Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 				}},
-				Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: list,
+				Pool: "rpl-default", Profiles: pins, Edits: nil, Delivery: "", Defaulted: list,
 				RefProtected: false,
 			},
 			State:    job.StateQueued,
@@ -154,13 +155,24 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 			t.Fatalf("get job %s after the restore: %v", id, getErr)
 		}
 
-		if !slices.Equal(got.Spec.Defaulted, list) {
-			t.Errorf("job %s: Spec.Defaulted after the restore = %v, want %v", id, got.Spec.Defaulted, list)
-		}
+		checkRestoredSpec(t, &got.Spec, list, pins)
 
 		if !reflect.DeepEqual(got.Phases[0].ProxyLogs, proxyLogs) {
 			t.Errorf("job %s: proxy logs after the restore = %+v, want %+v", id, got.Phases[0].ProxyLogs, proxyLogs)
 		}
+	}
+}
+
+// checkRestoredSpec checks the defaults and the profiles of a restored spec.
+func checkRestoredSpec(t *testing.T, got *job.Spec, defaulted []string, pins []job.ProfilePin) {
+	t.Helper()
+
+	if !slices.Equal(got.Defaulted, defaulted) {
+		t.Errorf("Spec.Defaulted after the restore = %v, want %v", got.Defaulted, defaulted)
+	}
+
+	if !reflect.DeepEqual(got.Profiles, pins) {
+		t.Errorf("Spec.Profiles after the restore = %+v, want %+v", got.Profiles, pins)
 	}
 }
 

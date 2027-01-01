@@ -140,7 +140,14 @@ func TestPutThenGetShowsTheRecordAndItsOrigin(t *testing.T) {
 		t.Fatalf("ETag = %q, want \"1\"", rec.Header().Get("ETag"))
 	}
 
-	a := decode(t, r.call(t, http.MethodGet, settingsPath, "", nil))
+	read := r.call(t, http.MethodGet, settingsPath, "", nil)
+	for _, response := range []*httptest.ResponseRecorder{rec, read} {
+		if !strings.Contains(response.Body.String(), `"approvalNotice":""`) {
+			t.Errorf("settings without profiles = %s, want no approval notice", response.Body.String())
+		}
+	}
+
+	a := decode(t, read)
 	if a.Version != 1 || a.Settings.CodeLocation.Repository != "acme/infra" || a.Effective["pool"].Origin != "unit" ||
 		a.Effective["repository"].Origin != "unit" || a.Effective["pool"].Value != poolJobs {
 		t.Fatalf("answer = %+v", a)

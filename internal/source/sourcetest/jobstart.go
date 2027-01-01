@@ -111,7 +111,7 @@ func (w *startWorld) newJob(t *testing.T, commit, key string) *job.Job {
 		Location: job.Location{
 			Connection: gitConnection, Repository: gitRepository, Ref: gitBranch, Directory: "", Revision: commit,
 		},
-		LocationSource: job.LocationSourceRequest, Steps: nil, Pool: "rpl-default", Profile: "", Edits: nil,
+		LocationSource: job.LocationSourceRequest, Steps: nil, Pool: "rpl-default", Profiles: nil, Edits: nil,
 		Delivery: "", Defaulted: nil, RefProtected: false,
 	}
 
