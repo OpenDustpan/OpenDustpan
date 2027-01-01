@@ -2185,10 +2185,40 @@ WITH running AS (
 SELECT COALESCE((SELECT kind FROM running), '')::text AS kind,
        COALESCE((SELECT id FROM running), '')::text AS id;
 
+-- name: LastGoodBackup :one
+-- The newest end time of a succeeded backup that no restore started, 0 when
+-- none exists. A restore that stops before applying never links its row to
+-- the backup. The operation already names the restore at the start.
+SELECT COALESCE(MAX(b.ended_at_ms), 0)::bigint AS ended_at_ms
+FROM backups AS b
+WHERE b.state = 'succeeded'
+  AND NOT EXISTS (SELECT 1 FROM restores AS r WHERE r.pre_backup_id = b.id)
+  AND NOT EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.start_key = sqlc.arg('prefix')::text || b.id
+        AND o.kind = sqlc.arg('kind')
+        AND CASE WHEN pg_input_is_valid(convert_from(o.input, 'UTF8'), 'json')
+            THEN (convert_from(o.input, 'UTF8')::json ->> 'id') = b.id
+             AND (convert_from(o.input, 'UTF8')::json ->> 'restore') ~ '^rst-[a-z2-7]{20}$'
+            ELSE false END);
+
 -- name: ListBackups :many
 SELECT id, state, started_at_ms, ended_at_ms, target, error, attempt
 FROM backups
 ORDER BY started_at_ms DESC, id ASC;
+
+-- name: ListEndedBackups :many
+-- The IDs of the running backups whose operation ended failed or canceled
+-- without a finish write.
+SELECT b.id
+FROM backups AS b
+WHERE b.state = 'running'
+  AND EXISTS (
+      SELECT 1 FROM durable_operations AS o
+      WHERE o.start_key = sqlc.arg('prefix')::text || b.id
+        AND o.kind = sqlc.arg('kind')
+        AND o.state IN ('failed', 'canceled'))
+ORDER BY b.id;
 
 -- name: RecordBackupAttempt :execrows
 -- Stores the attempt of the write step on the running row. The Go code
@@ -2205,20 +2235,6 @@ WHERE id = $2 AND state = 'running';
 UPDATE backups
 SET state = $1, error = $2, ended_at_ms = $3
 WHERE id = $4 AND state = 'running';
-
--- name: FailEndedBackups :execrows
--- Marks failed each running backup whose operation ended failed or canceled
--- without a finish write. The error text is the last error of the
--- operation, or the fallback when it holds none.
-UPDATE backups AS b
-SET state = 'failed',
-    error = COALESCE(NULLIF(o.last_error, ''), sqlc.arg('fallback')::text),
-    ended_at_ms = sqlc.arg('ended_at_ms')
-FROM durable_operations AS o
-WHERE b.state = 'running'
-  AND o.start_key = sqlc.arg('prefix')::text || b.id
-  AND o.kind = sqlc.arg('kind')
-  AND o.state IN ('failed', 'canceled');
 
 -- name: LockInstallationState :one
 -- The installation state, with the row locked FOR UPDATE until the end of the

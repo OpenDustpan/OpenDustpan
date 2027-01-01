@@ -336,10 +336,7 @@ func (c *Collector) Release(row ReleaseRow) error {
 
 	for _, hash := range row.Release.FileHashes() {
 		if !backup.ValidRegistryFileHash(hash) {
-			return fmt.Errorf(
-				"%w: registry file of release %q version %q: hash %q is not valid",
-				ErrRow, row.Release.Address.Name, row.Release.Version, hash,
-			)
+			return registryRowError(row, hash, "the hash is not valid")
 		}
 
 		key, err := registry.BlobKey(namespace.ID(row.NamespaceID), hash)
@@ -352,15 +349,12 @@ func (c *Collector) Release(row ReleaseRow) error {
 			// A published release that names a file its row does not hold
 			// stops the backup: a restored registry that names a missing
 			// file breaks installs without a clear cause.
-			return fmt.Errorf(
-				"%w: release %q version %q names the registry file %q, and the row holds no size and MD5 of it",
-				ErrRow, row.Release.Address.Name, row.Release.Version, hash,
-			)
+			return registryRowError(row, hash, "the row holds no size and MD5 of the file")
 		}
 
 		sum, ok := parseMD5(row.Release.Files[i].MD5)
 		if !ok {
-			return fmt.Errorf("%w: registry file %q has an MD5 that is not valid", ErrRow, hash)
+			return registryRowError(row, hash, "the MD5 is not valid")
 		}
 
 		// The check comes before the first reference of the file, so a file
@@ -381,6 +375,13 @@ func (c *Collector) Release(row ReleaseRow) error {
 	}
 
 	return nil
+}
+
+// registryRowError refuses the file hash of the release row with problem.
+func registryRowError(row ReleaseRow, hash, problem string) error {
+	return fmt.Errorf("%w: %w", ErrRow, &backup.RegistryFileRowError{
+		Release: row.Release.Address.Name, Version: row.Release.Version, SHA256: hash, Problem: problem,
+	})
 }
 
 // checkRegistryFile refuses a registry file that a restore refuses: a negative

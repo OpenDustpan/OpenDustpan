@@ -444,17 +444,14 @@ func (f *fakeRegistry) StartBackupClaimed(
 // transaction checks the claim, the cancel and the step before the After
 // hook runs, and the hook then checks the row. A refused hook rolls the
 // step record back, so a refused finish records no step.
-//
-//nolint:revive // The method implements backup.Registry, whose signature has six parameters.
 func (f *fakeRegistry) FinishBackup(
 	ctx context.Context,
 	fence durable.StepFence,
 	id backup.ID,
-	state backup.State,
-	errText string,
-	endedAt time.Time,
-	attempt string,
+	end backup.End,
 ) (backup.Record, error) {
+	state, errText, endedAt, attempt := end.State(), end.Failure.Text(), end.EndedAt, end.Attempt
+
 	var finished backup.Record
 
 	if hook := f.beforeFinish; hook != nil {
@@ -607,20 +604,20 @@ func (f *fakeRegistry) ListBackups(_ context.Context) ([]backup.Record, error) {
 // the store transaction takes its own lock before it calls a hook that takes
 // the row lock. A failed or canceled operation never runs again, so the
 // answer stays true when the rows change after the read.
-func (f *fakeRegistry) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error) {
+func (f *fakeRegistry) FailEndedBackups(ctx context.Context, endedAt time.Time) ([]backup.ID, error) {
 	ended, err := f.ops.List(ctx, durable.Filter{
 		Kind:   backup.OperationKind,
 		States: []durable.State{durable.StateFailed, durable.StateCanceled},
 		Limit:  0,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("list ended backup operations: %w", err)
+		return nil, fmt.Errorf("list ended backup operations: %w", err)
 	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	changed := 0
+	var changed []backup.ID
 
 	for i := range ended {
 		op := &ended[i]
@@ -632,18 +629,31 @@ func (f *fakeRegistry) FailEndedBackups(ctx context.Context, endedAt time.Time) 
 		}
 
 		row.State = backup.StateFailed
-		row.Error = op.LastError
-
-		if row.Error == "" {
-			row.Error = backup.EndedWithoutFinishText
-		}
+		row.Error = backup.StoppedFailure().Text()
 
 		row.EndedAt = endedAt
 		f.rows[id] = row
-		changed++
+		changed = append(changed, id)
 	}
 
 	return changed, nil
+}
+
+// LastGoodBackup returns the newest end time of a succeeded row. This fake knows
+// no restores.
+func (f *fakeRegistry) LastGoodBackup(context.Context) (time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var last time.Time
+
+	for id := range f.rows {
+		if row := f.rows[id]; row.State == backup.StateSucceeded && row.EndedAt.After(last) {
+			last = row.EndedAt
+		}
+	}
+
+	return last, nil
 }
 
 // insertLocked stores r. The caller holds f.mu.

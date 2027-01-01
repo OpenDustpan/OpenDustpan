@@ -40,6 +40,95 @@ func (o StateOwner) describe() string {
 	return fmt.Sprintf("%s %q (%s) in namespace %q", kind, o.Name, o.ID, o.Namespace)
 }
 
+// stateOwnerError is a failed open or read of the state of owner.
+type stateOwnerError struct {
+	err   error
+	owner StateOwner
+}
+
+func (e *stateOwnerError) Error() string { return e.owner.describe() + ": " + e.err.Error() }
+
+func (e *stateOwnerError) Unwrap() error { return e.err }
+
+// StateOwner names the workspace: its name, its ID, its namespace, and if a
+// person deleted it.
+func (e *stateOwnerError) StateOwner() string { return e.owner.describe() }
+
+// stateGoneError is a failed open of a state version whose row is not in the
+// database any more.
+type stateGoneError struct {
+	err error
+	key StateBlobKey
+}
+
+func (e *stateGoneError) Error() string { return e.err.Error() }
+
+func (e *stateGoneError) Unwrap() error { return e.err }
+
+// StateGone names the state version and its workspace by their IDs: the rows
+// with their names are gone.
+func (e *stateGoneError) StateGone() string {
+	return fmt.Sprintf("state version %q of the workspace %q in the namespace with the ID %q",
+		e.key.Version, e.key.Workspace, e.key.Namespace)
+}
+
+// stateReadError marks errors from the blob store before the sealer
+// processes the bytes. A failed read does not prove damage to a state.
+type stateReadError struct{ err error }
+
+func (e *stateReadError) Error() string      { return e.err.Error() }
+func (e *stateReadError) Unwrap() error      { return e.err }
+func (*stateReadError) StateBlobReadFailed() {}
+
+type stateSourceReader struct{ io.ReadCloser }
+
+func (r *stateSourceReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if err == nil {
+		return n, nil
+	}
+	if err == io.EOF {
+		return n, io.EOF
+	}
+	return n, &stateReadError{err: err}
+}
+
+func (r *stateSourceReader) Close() error {
+	if err := r.ReadCloser.Close(); err != nil {
+		return &stateReadError{err: err}
+	}
+	return nil
+}
+
+// ownedReader names the workspace in each read error of its state.
+type ownedReader struct {
+	io.ReadCloser
+
+	owner StateOwner
+}
+
+// Read reads the state. The end of the state passes unchanged.
+func (r *ownedReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+
+	switch err {
+	case nil:
+		return n, nil
+	case io.EOF:
+		return n, io.EOF
+	default:
+		return n, &stateOwnerError{err: err, owner: r.owner}
+	}
+}
+
+// Close keeps the owner when a deferred error arrives at close.
+func (r *ownedReader) Close() error {
+	if err := r.ReadCloser.Close(); err != nil {
+		return &stateOwnerError{err: err, owner: r.owner}
+	}
+	return nil
+}
+
 // StateOwners reads the workspaces of state versions for the backup. It is not
 // a part of Store: each read of Store hides a deleted workspace, and this read
 // returns it, because a backup holds the state of a deleted workspace until its
@@ -88,17 +177,15 @@ func (b *BackupStates) OpenStateBlob(ctx context.Context, key blob.Key) (io.Read
 
 	sv, err := b.svc.states.GetStateVersion(ctx, parsed.Version)
 	if err != nil {
-		return nil, fmt.Errorf("open state blob %s: %w", parsed.Version, err)
+		return nil, b.explain(ctx, parsed, fmt.Errorf("open state blob %s: %w", parsed.Version, err))
 	}
 
 	owner, err := b.owner(ctx, sv.Workspace)
 	if err != nil {
-		return nil, err
+		return nil, b.explain(ctx, parsed, err)
 	}
 
-	return b.svc.openLoadedState(
-		ctx, &loadedState{key: key, parsed: parsed, version: sv, owner: owner}, b.svc.sealer.OpenState,
-	)
+	return b.open(ctx, &loadedState{key: key, parsed: parsed, version: sv, owner: owner}, b.svc.sealer.OpenState)
 }
 
 // StateBlobPage opens the sealed state blobs of one page of keys. It reads the
@@ -181,6 +268,29 @@ func (b *BackupStates) PrepareStateBlobs(ctx context.Context, keys []blob.Key) (
 	return page, nil
 }
 
+// open opens state with open and explains a failure.
+func (b *BackupStates) open(ctx context.Context, state *loadedState, open stateOpenFunc) (io.ReadCloser, error) {
+	content, err := b.svc.openLoadedState(ctx, state, open)
+	if err != nil {
+		return nil, b.explain(ctx, state.parsed, err)
+	}
+
+	return content, nil
+}
+
+// explain returns err, the failed open of the state under key, as a
+// stateGoneError when the database has no row of the state version now. A purge
+// removes the state versions, the data key and the workspace, so each read of an
+// open can fail after it. It reads the row again, because only a missing row
+// shows a purge: any other error of the read leaves err as it is.
+func (b *BackupStates) explain(ctx context.Context, key StateBlobKey, err error) error {
+	if _, readErr := b.svc.states.GetStateVersion(ctx, key.Version); !errors.Is(readErr, ErrStateVersionNotFound) {
+		return err
+	}
+
+	return &stateGoneError{err: err, key: key}
+}
+
 // owner returns the owner id, or ErrNotFound when no workspace, live or
 // deleted, has the ID.
 func (b *BackupStates) owner(ctx context.Context, id ID) (StateOwner, error) {
@@ -215,5 +325,5 @@ func (p *StateBlobPage) OpenStateBlob(ctx context.Context, key blob.Key) (io.Rea
 		return p.states.OpenStateBlob(ctx, key)
 	}
 
-	return p.states.svc.openLoadedState(ctx, &loadedState{key: key, parsed: parsed, version: sv, owner: owner}, p.open)
+	return p.states.open(ctx, &loadedState{key: key, parsed: parsed, version: sv, owner: owner}, p.open)
 }

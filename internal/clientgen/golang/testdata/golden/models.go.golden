@@ -484,6 +484,7 @@ const (
 	ErrorCodeRestoreEnded                           ErrorCode = "restore.ended"
 	ErrorCodeRestoreLiveBlobsDamaged                ErrorCode = "restore.live-blobs-damaged"
 	ErrorCodeRestoreLiveBlobsMissing                ErrorCode = "restore.live-blobs-missing"
+	ErrorCodeRestorePreBackupFailed                 ErrorCode = "restore.pre-backup-failed"
 	ErrorCodeRestorePreBackupForeign                ErrorCode = "restore.pre-backup-foreign"
 	ErrorCodeRestoreStuckStep                       ErrorCode = "restore.stuck-step"
 	ErrorCodeRestoreSwapped                         ErrorCode = "restore.swapped"
