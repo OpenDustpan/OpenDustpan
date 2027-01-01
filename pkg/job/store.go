@@ -557,6 +557,10 @@ type Store interface {
 	//   - EventClaim with c.Claim: it checks the claim in the same transaction,
 	//     before it applies the event (see Change.Claim). A claim that is not
 	//     live is ErrClaimLost, with durable.ErrClaimLost.
+	//   - EventClaim of a dispatched phase: ErrStarterClassified when the
+	//     starter of the job (Job.StartedByID) has a classification as a
+	//     service principal. The adapter reads it in the transaction of the
+	//     change. A takeover of a running phase is not refused.
 	//   - EventCancel of a job with a live durable operation: it applies
 	//     durable.Store.Cancel to the operation. A dispatched job whose earlier
 	//     claim began a change ends failed (Job.Next).

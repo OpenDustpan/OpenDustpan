@@ -106,12 +106,14 @@ const pkg/accesstoken.ReasonAccountInactive pkg/accesstoken.Reason = "account in
 const pkg/accesstoken.ReasonBreakGlass pkg/accesstoken.Reason = "break-glass account"
 const pkg/accesstoken.ReasonDisabled pkg/accesstoken.Reason = "disabled"
 const pkg/accesstoken.ReasonExpired pkg/accesstoken.Reason = "expired"
+const pkg/accesstoken.ReasonExternalOwner pkg/accesstoken.Reason = "external service principal"
 const pkg/accesstoken.ReasonHousekeeping pkg/accesstoken.Reason = "housekeeping principal"
 const pkg/accesstoken.ReasonMakerLostPath untyped string = "the maker of the service token has no act-as path to its principal"
 const pkg/accesstoken.ReasonMakerLostPathAtUse untyped string = "the maker of the service token has no act-as path to its principal at its use"
 const pkg/accesstoken.ReasonMakerPath pkg/accesstoken.Reason = "maker without path"
 const pkg/accesstoken.ReasonNamespaceService pkg/accesstoken.Reason = "namespace service principal"
 const pkg/accesstoken.ReasonNotSecret pkg/accesstoken.Reason = "not a secret"
+const pkg/accesstoken.ReasonOwnerMisfit pkg/accesstoken.Reason = "owner does not fit the token"
 const pkg/accesstoken.ReasonPrincipalDeleted pkg/accesstoken.Reason = "principal deleted"
 const pkg/accesstoken.ReasonPrincipalDisabled pkg/accesstoken.Reason = "principal disabled"
 const pkg/accesstoken.ReasonRevoked pkg/accesstoken.Reason = "revoked"
@@ -398,6 +400,7 @@ const pkg/backup.TableJobArtifactSweepCursor untyped string = "job_artifact_swee
 const pkg/backup.TableJobTokens untyped string = "job_tokens"
 const pkg/backup.TableLocalUserResets untyped string = "local_user_resets"
 const pkg/backup.TableLocalUsers untyped string = "local_users"
+const pkg/backup.TableMFAEnrollmentCodes untyped string = "mfa_enrollment_codes"
 const pkg/backup.TableMFAPendingSignIns untyped string = "mfa_pending_sign_ins"
 const pkg/backup.TableMFARecoveryCodes untyped string = "mfa_recovery_codes"
 const pkg/backup.TableMaintenanceRevocations untyped string = "maintenance_revocations"
@@ -1004,6 +1007,7 @@ const pkg/identity.ActionNamespaceSetOverrides pkg/identity.Action = "namespace:
 const pkg/identity.ActionNamespaceStartSweep pkg/identity.Action = "namespace:start-sweep"
 const pkg/identity.ActionNamespaceTriageUnmanaged pkg/identity.Action = "namespace:triage-unmanaged"
 const pkg/identity.ActionNamespaceUseGitHostConnection pkg/identity.Action = "namespace:use-git-host-connection"
+const pkg/identity.ActionPrincipalIssueEnrollmentCode pkg/identity.Action = "principal:issue-enrollment-code"
 const pkg/identity.ActionPrincipalManageTokens pkg/identity.Action = "principal:manage-tokens"
 const pkg/identity.ActionProfileAttach pkg/identity.Action = "profile:attach"
 const pkg/identity.ActionProfileManage pkg/identity.Action = "profile:manage"
@@ -1250,6 +1254,7 @@ const pkg/job.GiveBackGatesUnread untyped string = "gates-unread"
 const pkg/job.GiveBackJobUnread untyped string = "job-unread"
 const pkg/job.GiveBackJobUnwritten untyped string = "job-unwritten"
 const pkg/job.GiveBackRevisionUnread untyped string = "revision-unread"
+const pkg/job.GiveBackStarterUnread untyped string = "starter-unread"
 const pkg/job.IDPrefix untyped string = "job-"
 const pkg/job.KindAbandon pkg/durable.Kind = "job.abandon"
 const pkg/job.KindArtifactSweep pkg/durable.Kind = "job.artifact-sweep"
@@ -1754,10 +1759,14 @@ const pkg/mfa.CeremonySecondFactor pkg/mfa.Ceremony = "second-factor"
 const pkg/mfa.CeremonySignIn pkg/mfa.Ceremony = "sign-in"
 const pkg/mfa.ChallengeBytes untyped int = 32
 const pkg/mfa.ChallengeLifetime time.Duration = 300000000000
+const pkg/mfa.DefaultEnrollmentCodeLife time.Duration = 3600000000000
+const pkg/mfa.EnrollmentPruneBatch untyped int = 500
 const pkg/mfa.FirstLDAP pkg/mfa.FirstMethod = "ldap"
 const pkg/mfa.FirstPassword pkg/mfa.FirstMethod = "password"
 const pkg/mfa.MaxCredentialIDBytes untyped int = 1023
+const pkg/mfa.MaxEnrollmentCodeLife time.Duration = 604800000000000
 const pkg/mfa.MaxEnrollmentGraceDays untyped int = 14
+const pkg/mfa.MaxEnrollmentReason untyped int = 500
 const pkg/mfa.MaxIDLength untyped int = 128
 const pkg/mfa.MaxPasskeyNameLength untyped int = 100
 const pkg/mfa.MaxPasskeys untyped int = 20
@@ -1766,6 +1775,7 @@ const pkg/mfa.MaxPendingSourceIPBytes untyped int = 64
 const pkg/mfa.MaxPendingUserAgentBytes untyped int = 512
 const pkg/mfa.MaxPublicKeyBytes untyped int = 4096
 const pkg/mfa.MaxResponseBytes untyped int = 65536
+const pkg/mfa.MinEnrollmentCodeLife time.Duration = 600000000000
 const pkg/mfa.PasskeyIDPrefix untyped string = "pky-"
 const pkg/mfa.PendingIDPrefix untyped string = "psi-"
 const pkg/mfa.PendingLifetime time.Duration = 300000000000
@@ -1773,6 +1783,7 @@ const pkg/mfa.PendingMaxFailures untyped int = 5
 const pkg/mfa.RecoveryCodeCount untyped int = 10
 const pkg/mfa.RecoveryCodeLength untyped int = 16
 const pkg/mfa.SettingEnabled untyped string = "mfa.enabled"
+const pkg/mfa.SettingEnrollmentCodeLife untyped string = "mfa.enrollmentCodeLife"
 const pkg/mfa.SettingEnrollmentGraceDays untyped string = "mfa.enrollmentGraceDays"
 const pkg/mfa.SettingRequireForAll untyped string = "mfa.requireForAll"
 const pkg/mfa.TransportBLE untyped string = "ble"
@@ -2580,6 +2591,7 @@ const pkg/session.AccessLifetime time.Duration = 300000000000
 const pkg/session.ActionBreakGlassLimitUnread untyped string = "session:break-glass-limit-unread"
 const pkg/session.ActionBreakGlassRequest untyped string = "session:break-glass-request"
 const pkg/session.ActionGenerationBumped untyped string = "session:generation-bumped"
+const pkg/session.ActionRenew untyped string = "session:renew"
 const pkg/session.ActionSignIn untyped string = "session:sign-in"
 const pkg/session.ActionSignOut untyped string = "session:sign-out"
 const pkg/session.AssertionSkew time.Duration = 60000000000
@@ -3575,6 +3587,7 @@ func (*pkg/manuallock.Service).Unlock(ctx context.Context, p pkg/identity.Princi
 func (*pkg/mfa.Completion).Digest() pkg/session.Digest
 func (*pkg/mfa.Completion).Entry() pkg/audit.Entry
 func (*pkg/mfa.Completion).Session() pkg/session.Session
+func (*pkg/mfa.EnrollmentCode).Validate() error
 func (*pkg/mfa/gowebauthn.RelyingParty).AllowedOrigin() string
 func (*pkg/mfa/gowebauthn.RelyingParty).CreationOptions(p pkg/mfa.Person, c []byte, exclude []pkg/mfa.Passkey) ([]byte, error)
 func (*pkg/mfa/gowebauthn.RelyingParty).Head(response []byte) (pkg/mfa.ResponseHead, error)
@@ -3665,6 +3678,7 @@ func (*pkg/principal.Service).ListNamespacePrincipals(ctx context.Context, ns pk
 func (*pkg/principal.Service).ListPrincipals(ctx context.Context, req pkg/principal.PageRequest, kind pkg/principal.Kind, source pkg/principal.Source) (pkg/principal.Page[pkg/principal.Principal], error)
 func (*pkg/principal.Service).ListPrincipalsAs(ctx context.Context, caller pkg/identity.Principal, req pkg/principal.PageRequest, kind pkg/principal.Kind, source pkg/principal.Source) (pkg/principal.Page[pkg/principal.Principal], error)
 func (*pkg/principal.Service).NewLocalPerson(userID string, displayName string) (pkg/principal.Principal, error)
+func (*pkg/principal.Service).NewSignInPerson(in pkg/principal.SignInInput) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).Now() time.Time
 func (*pkg/principal.Service).RemoveMember(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, groupID string, principalID string) error
 func (*pkg/principal.Service).SeedDemoPerson(ctx context.Context, e pkg/audit.Entry, displayName string) (pkg/principal.Principal, bool, error)
@@ -3849,6 +3863,7 @@ func (*pkg/session.Sessions).BreakGlassMaxLength(ctx context.Context) (time.Dura
 func (*pkg/session.Sessions).MatchRequest(c pkg/session.RequestClaims, state pkg/session.Secret, provider string) (pkg/session.Request, error)
 func (*pkg/session.Sessions).NewRequest(in pkg/session.Begin) (pkg/session.RequestClaims, error)
 func (*pkg/session.Sessions).Now() time.Time
+func (*pkg/session.Sessions).Renew(ctx context.Context, e pkg/audit.Entry, old pkg/session.Session, generation uint64) (pkg/session.Session, pkg/session.Secret, error)
 func (*pkg/session.Sessions).SetBreakGlassLimit(read pkg/session.BreakGlassLimit, failed func(ctx context.Context, err error)) error
 func (*pkg/session.Sessions).SetRequestRecorder(record func(ctx context.Context, e pkg/audit.Entry) error, refused func(ctx context.Context, e pkg/audit.Entry), unnamed func(ctx context.Context)) error
 func (*pkg/session.Sessions).SignOut(ctx context.Context, e pkg/audit.Entry, principalID string, id string) error
@@ -4882,6 +4897,7 @@ func (pkg/session.Secret).String() string
 func (pkg/session.Session).BreakGlassReason() (string, bool)
 func (pkg/session.Session).StatusAt(now time.Time, l pkg/session.Limits) pkg/session.Status
 func (pkg/session.Session).Validate() error
+func (pkg/session.Session).ValidateRenewal(generation uint64) error
 func (pkg/session.TicketDigest).String() string
 func (pkg/session.WrappedKey).Validate() error
 func (pkg/setting.Declaration).CheckValue(value string) error
@@ -5793,6 +5809,7 @@ func pkg/job.WithConfirmations(kinds []pkg/job.PhaseKind, gates [][]pkg/job.Gate
 func pkg/job.WithGiveBackAudit(auditor pkg/audit.ServerStore, count func(code string, job string, emit func(code string, job string, count int) bool), drain func(emit func(code string, job string, count int) bool)) pkg/job.ClaimerOption
 func pkg/job.WithPollSkipCounter(add func(int64)) pkg/job.ClaimerOption
 func pkg/job.WithRevisionCheck(check pkg/job.revisionCheck) pkg/job.ClaimerOption
+func pkg/job.WithStarterClasses(classes pkg/job.starterClasses) pkg/job.ClaimerOption
 func pkg/job/jobtest.HousekeepingPrincipal(tb testing.TB, name string) pkg/identity.Principal
 func pkg/job/jobtest.LogExpiry(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.LogTimes
 func pkg/job/jobtest.LogText(t *testing.T, h pkg/job/jobtest.RecorderHarness, ns pkg/namespace.Name, version string) string
@@ -5962,11 +5979,13 @@ func pkg/mfa.ChallengeExpiry(at time.Time) time.Time
 func pkg/mfa.DefaultPolicy() pkg/mfa.Policy
 func pkg/mfa.DigestOf(b []byte) pkg/mfa.Digest
 func pkg/mfa.NewCompletion(s pkg/session.Session, sd pkg/session.Digest, e pkg/audit.Entry) (pkg/mfa.Completion, error)
+func pkg/mfa.ParseEnrollmentCodeLife(value string) (time.Duration, error)
 func pkg/mfa.ParsePolicy(enabled string, requireForAll string, graceDays string) (pkg/mfa.Policy, error)
 func pkg/mfa.SettingDeclarations() []pkg/setting.Declaration
 func pkg/mfa.StrictPolicy() pkg/mfa.Policy
 func pkg/mfa.ValidCeremony(c pkg/mfa.Ceremony) bool
 func pkg/mfa.ValidTransport(t string) bool
+func pkg/mfa.ValidateEnrollmentReason(reason string) error
 func pkg/mfa.ValidatePasskeyName(name string) error
 func pkg/mfa.ValidatePublicKey(key []byte) error
 func pkg/mfa.VerificationOf(k pkg/mfa.Ceremony) pkg/mfa.UserVerification
@@ -5976,8 +5995,10 @@ func pkg/mfa/mfatest.BadPublicKeys() []pkg/mfa/mfatest.KeyCase
 func pkg/mfa/mfatest.COSEKey(alg int64) []byte
 func pkg/mfa/mfatest.CaseNames() []string
 func pkg/mfa/mfatest.CheckCase(t *testing.T, name string, newStore pkg/mfa/mfatest.Factory)
+func pkg/mfa/mfatest.EnrollmentCaseNames() []string
 func pkg/mfa/mfatest.PasskeyCaseNames() []string
 func pkg/mfa/mfatest.Run(t *testing.T, newStore pkg/mfa/mfatest.Factory)
+func pkg/mfa/mfatest.RunEnrollment(t *testing.T, newStore pkg/mfa/mfatest.EnrollmentFactory)
 func pkg/mfa/mfatest.RunPasskeys(t *testing.T, newStore pkg/mfa/mfatest.PasskeyFactory)
 func pkg/mfa/mfatest.TestBreakGlassPasskeyKeyValidate(t *testing.T)
 func pkg/mfa/mfatest.ValidPublicKey() []byte
@@ -6941,7 +6962,8 @@ type pkg/accesstoken.Kind string
 type pkg/accesstoken.MakerChecker interface{CanActAs(ctx context.Context, maker pkg/access.Maker, principalID string) (bool, error)}
 type pkg/accesstoken.Match struct{Token pkg/accesstoken.Token; Owner pkg/accesstoken.Owner; Digest pkg/accesstoken.Digest; Policy pkg/accesstoken.Policy}
 type pkg/accesstoken.MtlsInput struct{At time.Time; LeafNotAfter time.Time; PrincipalID string; Name string; CreatedBy string}
-type pkg/accesstoken.Owner struct{ActiveAt time.Time; DisabledAt time.Time; ID string; Subject string; DisplayName string; Kind pkg/principal.Kind; BreakGlass bool}
+type pkg/accesstoken.Owner struct{ActiveAt time.Time; DisabledAt time.Time; ID string; Subject string; DisplayName string; Kind pkg/principal.Kind; BreakGlass bool; External bool}
+type pkg/accesstoken.OwnerReader interface{OwnerIsExternal(ctx context.Context, principalID string) (bool, error)}
 type pkg/accesstoken.Page struct{Items []pkg/accesstoken.Token; NextCursor string; Total int64}
 type pkg/accesstoken.PageRequest struct{PrincipalID string; Cursor string; Filter pkg/accesstoken.Filter; Limit int}
 type pkg/accesstoken.Policy struct{UpdatedAt time.Time; MaxLifetime time.Duration; Inactivity time.Duration; DisableTokens bool; DisableAccounts bool; DisableBreakGlass bool; ExchangeLifetime time.Duration}
@@ -6961,7 +6983,7 @@ type pkg/accesstoken.Scope int
 type pkg/accesstoken.Secret struct{}
 type pkg/accesstoken.Service struct{}
 type pkg/accesstoken.Status string
-type pkg/accesstoken.Store interface{pkg/accesstoken.TokenStore; pkg/accesstoken.PolicyStore}
+type pkg/accesstoken.Store interface{pkg/accesstoken.TokenStore; pkg/accesstoken.OwnerReader; pkg/accesstoken.PolicyStore}
 type pkg/accesstoken.Sweep struct{Inactivity time.Duration; Tokens bool; Accounts bool}
 type pkg/accesstoken.SweepEntryFunc func(at time.Time, object string) pkg/audit.Entry
 type pkg/accesstoken.SweepResult struct{At time.Time; Tokens []pkg/accesstoken.SweptToken; Principals []string}
@@ -7931,7 +7953,7 @@ type pkg/job/jobtest.ArtifactSweepHarness struct{pkg/job/jobtest.RecorderHarness
 type pkg/job/jobtest.CancelFault struct{pkg/job/jobtest.Harness; Fail func(); Restore func()}
 type pkg/job/jobtest.Domain interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); CreateGroupWithMember(ctx context.Context, name string, subject string) (string, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); CreatePrincipal(ctx context.Context, subject string, kind pkg/identity.Kind) error; CreateProfile(ctx context.Context, ns pkg/namespace.Name, id string) error; CreateUnit(ctx context.Context, fence pkg/namespace.Fence, tool string, name string) (pkg/identity.Object, error); CutJobBody(ctx context.Context, id pkg/job.ID) error; DamageJobBody(ctx context.Context, id pkg/job.ID) error; DeleteProfile(ctx context.Context, fence pkg/namespace.Fence, id string, e pkg/audit.Entry) error; DisablePrincipal(ctx context.Context, subject string) error; PutManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target, holder string, reason string) error; RecordStepBegin(ctx context.Context, pc pkg/job.PhaseClaim, r pkg/job.StepRecord) error; RemoveGroupMember(ctx context.Context, groupID string, subject string) error; RemoveManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target) error; RemoveUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object) error; RenameUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object, newName string) (pkg/identity.Object, error); ReplaceInJobBody(ctx context.Context, id pkg/job.ID, old string, text string) error; SetJobOperation(ctx context.Context, id pkg/job.ID, op pkg/durable.ID) error; SetJobStates(ctx context.Context, ns pkg/namespace.Name, state pkg/job.State) error; SetJobUnitID(ctx context.Context, id pkg/job.ID, unitID string) error; SetOperationClaim(ctx context.Context, op pkg/durable.ID, state string, owner string, expires time.Time) error; pkg/job.PrincipalIDs}
 type pkg/job/jobtest.Factory func(t *testing.T) pkg/job/jobtest.Harness
-type pkg/job/jobtest.Harness struct{Jobs pkg/job.Store; Durable pkg/durable.Store; Freezes pkg/job.FreezeStore; Claimer pkg/job.Claimer; Namespaces pkg/job.NamespaceReader; Domain pkg/job/jobtest.Domain; WriteState pkg/job/jobtest.StateWriter; FailAudit func(t *testing.T); AgeJob func(t *testing.T, id pkg/job.ID, by time.Duration); Claims pkg/workspace.ClaimStore; Outbox pkg/notify.Outbox; KeyRecords pkg/idempotency.Store}
+type pkg/job/jobtest.Harness struct{Jobs pkg/job.Store; Durable pkg/durable.Store; Freezes pkg/job.FreezeStore; Claimer pkg/job.Claimer; Namespaces pkg/job.NamespaceReader; Domain pkg/job/jobtest.Domain; WriteState pkg/job/jobtest.StateWriter; FailAudit func(t *testing.T); AgeJob func(t *testing.T, id pkg/job.ID, by time.Duration); Claims pkg/workspace.ClaimStore; Outbox pkg/notify.Outbox; KeyRecords pkg/idempotency.Store; Classes pkg/job/jobtest.starterClasses; Classify func(t *testing.T, principalID string); Tokens pkg/jobtoken.Store}
 type pkg/job/jobtest.LogTimes struct{CreatedAt time.Time; ExpiresAt time.Time}
 type pkg/job/jobtest.NoGates struct{}
 type pkg/job/jobtest.RecorderFactory func(t *testing.T) pkg/job/jobtest.RecorderHarness
@@ -8137,9 +8159,12 @@ type pkg/mfa.CeremonyStore interface{CreateChallenge(ctx context.Context, c pkg/
 type pkg/mfa.Challenge struct{CreatedAt time.Time; ExpiresAt time.Time; Kind pkg/mfa.Ceremony; PersonID string; PendingID string; SessionID string}
 type pkg/mfa.Completion struct{}
 type pkg/mfa.Digest [32]byte
+type pkg/mfa.EnrollmentCode struct{CreatedAt time.Time; ExpiresAt time.Time; ID string; PersonID string; CreatedBy string; Reason string}
+type pkg/mfa.EnrollmentCodeStore interface{EnrollmentCodeOf(ctx context.Context, personID string) (pkg/mfa.EnrollmentCode, error); IssueEnrollmentCode(ctx context.Context, c pkg/mfa.EnrollmentCode, d pkg/mfa.Digest, ended func(old pkg/mfa.EnrollmentCode) pkg/audit.Entry, entries *pkg/mfa.EnrollmentEntries) error; PruneEnrollmentCodes(ctx context.Context, at time.Time, ended func(old pkg/mfa.EnrollmentCode) pkg/audit.Entry) (int64, error); RevokeEnrollmentCode(ctx context.Context, personID string, id string, entries *pkg/mfa.EnrollmentEntries) error; UseEnrollmentCode(ctx context.Context, personID string, d pkg/mfa.Digest, at time.Time, entries *pkg/mfa.EnrollmentEntries) error}
+type pkg/mfa.EnrollmentEntries struct{Success pkg/audit.Entry; Denial pkg/audit.Entry}
 type pkg/mfa.FirstMethod string
 type pkg/mfa.Passkey struct{CreatedAt time.Time; LastUsedAt time.Time; SuspendedAt time.Time; ID string; PersonID string; Name string; CredentialID []byte; PublicKey []byte; Transports []string; AAGUID [16]byte; SignCount uint32; BackupEligible bool}
-type pkg/mfa.PasskeyStore interface{AddBreakGlassPerson(ctx context.Context, p pkg/principal.Principal, first pkg/mfa.Passkey, e pkg/audit.Entry) error; AddPasskey(ctx context.Context, p pkg/mfa.Passkey, e pkg/audit.Entry) error; PasskeyByCredentialID(ctx context.Context, id []byte) (pkg/mfa.Passkey, error); Passkeys(ctx context.Context, personID string) ([]pkg/mfa.Passkey, error); RecordUse(ctx context.Context, u pkg/mfa.PasskeyUse, regressed pkg/audit.Entry) error; RemovePasskey(ctx context.Context, personID string, id string, e pkg/audit.Entry) error; RotatePasskey(ctx context.Context, personID string, oldID string, next pkg/mfa.Passkey, e pkg/audit.Entry) error; pkg/mfa.CeremonyStore}
+type pkg/mfa.PasskeyStore interface{AddBreakGlassPerson(ctx context.Context, p pkg/principal.Principal, first pkg/mfa.Passkey, e pkg/audit.Entry) error; AddPasskey(ctx context.Context, p pkg/mfa.Passkey, generation uint64, e pkg/audit.Entry) (uint64, error); PasskeyByCredentialID(ctx context.Context, id []byte) (pkg/mfa.Passkey, error); Passkeys(ctx context.Context, personID string) ([]pkg/mfa.Passkey, error); RecordUse(ctx context.Context, u pkg/mfa.PasskeyUse, regressed pkg/audit.Entry) error; RemovePasskey(ctx context.Context, personID string, id string, generation uint64, e pkg/audit.Entry) (uint64, error); RotatePasskey(ctx context.Context, personID string, oldID string, next pkg/mfa.Passkey, e pkg/audit.Entry) error; pkg/mfa.CeremonyStore}
 type pkg/mfa.PasskeyUse struct{At time.Time; PasskeyID string; SignCount uint32}
 type pkg/mfa.Pending struct{CreatedAt time.Time; ExpiresAt time.Time; FirstAt time.Time; ID string; PersonID string; Method pkg/mfa.FirstMethod; SourceIP string; UserAgent string; Failures int; EnrollsOnly bool}
 type pkg/mfa.PendingStore interface{CompletePending(ctx context.Context, d pkg/mfa.Digest, at time.Time, c *pkg/mfa.Completion, denial pkg/audit.Entry) (pkg/mfa.Pending, error); CreatePending(ctx context.Context, p pkg/mfa.Pending, d pkg/mfa.Digest, denial pkg/audit.Entry) error; FailPending(ctx context.Context, d pkg/mfa.Digest, at time.Time, denial pkg/audit.Entry) (int, error); PendingByDigest(ctx context.Context, d pkg/mfa.Digest, at time.Time) (pkg/mfa.Pending, error); PrunePending(ctx context.Context, at time.Time) (int64, error)}
@@ -8153,6 +8178,8 @@ type pkg/mfa.ResponseHead struct{Challenge []byte; CredentialID []byte; UserHand
 type pkg/mfa.UserVerification string
 type pkg/mfa/gowebauthn.RelyingParty struct{}
 type pkg/mfa/gowebauthn.Site struct{RPID string; Origin string}
+type pkg/mfa/mfatest.EnrollmentFactory func(t *testing.T) pkg/mfa/mfatest.EnrollmentStore
+type pkg/mfa/mfatest.EnrollmentStore interface{pkg/mfa.EnrollmentCodeStore; pkg/audit.Store; pkg/principal.RecordStore}
 type pkg/mfa/mfatest.Factory func(t *testing.T) pkg/mfa/mfatest.Store
 type pkg/mfa/mfatest.KeyCase struct{Name string; Key []byte}
 type pkg/mfa/mfatest.PasskeyFactory func(t *testing.T) pkg/mfa/mfatest.PasskeyStore
@@ -8897,7 +8924,7 @@ type pkg/session.SignOutRequest struct{Now time.Time; AccessCookie string; Refre
 type pkg/session.Start struct{AuthTime time.Time; PrincipalID string; Provider string; SourceIP string; UserAgent string; Generation uint64; Stored *pkg/session.ProviderConfig; Reason string; Alert *pkg/notify.Notification}
 type pkg/session.StateSealer interface{OpenNonce(ctx context.Context, raw string, now time.Time) (time.Time, error); OpenPending(ctx context.Context, raw string, now time.Time) (pkg/session.PendingClaims, error); OpenRequest(ctx context.Context, raw string, now time.Time) (pkg/session.RequestClaims, error); SealNonce(ctx context.Context, at time.Time) (string, error); SealPending(ctx context.Context, c pkg/session.PendingClaims) (string, error); SealRequest(ctx context.Context, c pkg/session.RequestClaims) (string, error)}
 type pkg/session.Status string
-type pkg/session.Store interface{CreateSession(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry) (pkg/session.Session, error); EndSession(ctx context.Context, id string, reason pkg/session.EndReason, e pkg/audit.Entry) error; GetSession(ctx context.Context, id string) (pkg/session.Session, error); GetSessionByDigest(ctx context.Context, d pkg/session.Digest) (pkg/session.Match, error); TouchSession(ctx context.Context, id string, at time.Time, every time.Duration, l pkg/session.Limits) error}
+type pkg/session.Store interface{CreateSession(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry) (pkg/session.Session, error); EndSession(ctx context.Context, id string, reason pkg/session.EndReason, e pkg/audit.Entry) error; GetSession(ctx context.Context, id string) (pkg/session.Session, error); GetSessionByDigest(ctx context.Context, d pkg/session.Digest) (pkg/session.Match, error); RenewSession(ctx context.Context, s pkg/session.Session, generation uint64, d pkg/session.Digest, e pkg/audit.Entry) error; TouchSession(ctx context.Context, id string, at time.Time, every time.Duration, l pkg/session.Limits) error}
 type pkg/session.StoreTickets struct{}
 type pkg/session.Thumbprint [32]byte
 type pkg/session.TicketDigest [32]byte
@@ -8927,7 +8954,7 @@ type pkg/session/sessiontest.RequestFixture struct{Method pkg/session.RequestMet
 type pkg/session/sessiontest.RequestJWT struct{Header func() map[string]any; Claims func(p pkg/session/sessiontest.TestPerson) map[string]any; Sign func(t *testing.T, header map[string]any, claims map[string]any) string; SignOther func(t *testing.T, header map[string]any, claims map[string]any) string; KeyRequests func() []string; PublicKeys [][]byte; SignerMember string; Audience bool; KeyIDInURL bool; HeaderClaims bool}
 type pkg/session/sessiontest.StateFactory func(t *testing.T) pkg/session/sessiontest.StateStore
 type pkg/session/sessiontest.StateStore interface{pkg/session/sessiontest.Store; pkg/session.PrincipalStateStore; pkg/session/sessiontest.auditLister}
-type pkg/session/sessiontest.Store interface{pkg/session.Store; pkg/session.PolicyStore; pkg/session.ProviderStore; pkg/session.ProviderConfigStore; pkg/session.ProviderSessionStore; pkg/principal.RecordStore; pkg/accesstoken.Store}
+type pkg/session/sessiontest.Store interface{pkg/session.Store; pkg/session.PolicyStore; pkg/session.ProviderStore; pkg/session.ProviderConfigStore; pkg/session.ProviderSessionStore; pkg/session.PrincipalStateStore; pkg/principal.RecordStore; pkg/accesstoken.Store}
 type pkg/session/sessiontest.TestPerson struct{AuthTime time.Time; Subject string; UserName string; Name string; Email string; Groups []string; GroupsPresent bool; Disabled bool}
 type pkg/session/sessiontest.TicketStoreHarness struct{Open func(t *testing.T) pkg/session.TicketStore; Reopen func(t *testing.T, old pkg/session.TicketStore) pkg/session.TicketStore}
 type pkg/session/sessiontest.TicketsFixture struct{Tickets pkg/session.UsedTickets; Advance func(d time.Duration); Now func() time.Time}
@@ -9286,7 +9313,7 @@ type pkg/trigger/jobstarter.Jobs interface{Start(ctx context.Context, a pkg/job.
 type pkg/trigger/jobstarter.Starter struct{}
 type pkg/trigger/triggertest.Doubles struct{}
 type pkg/trigger/triggertest.Factory func(t *testing.T, starter pkg/trigger.Starter) pkg/trigger/triggertest.Harness
-type pkg/trigger/triggertest.Harness struct{Store pkg/trigger.Store; Dispatcher pkg/trigger.Dispatcher; Doubles *pkg/trigger/triggertest.Doubles; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audited func(t *testing.T, ns string) int; LastAudit func(t *testing.T, ns string) pkg/audit.Entry; StoreRaw func(t *testing.T, tr pkg/trigger.Trigger); RemoveSource func(t *testing.T, u pkg/graph.Unit); SetNextSlot func(t *testing.T, ns pkg/namespace.Name, id pkg/trigger.ID, slot time.Time); Limits pkg/trigger.LimitReader; SetLimit func(t *testing.T, key string, value string); Now func(t *testing.T) time.Time}
+type pkg/trigger/triggertest.Harness struct{Store pkg/trigger.Store; Dispatcher pkg/trigger.Dispatcher; Doubles *pkg/trigger/triggertest.Doubles; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audited func(t *testing.T, ns string) int; LastAudit func(t *testing.T, ns string) pkg/audit.Entry; StoreRaw func(t *testing.T, tr pkg/trigger.Trigger); RemoveSource func(t *testing.T, u pkg/graph.Unit); SetNextSlot func(t *testing.T, ns pkg/namespace.Name, id pkg/trigger.ID, slot time.Time); Limits pkg/trigger.LimitReader; SetLimit func(t *testing.T, key string, value string); Classify func(t *testing.T, principalID string); Now func(t *testing.T) time.Time}
 type pkg/trigger/triggertest.Recorder struct{}
 type pkg/trigger/triggertest.Start struct{Actor pkg/job.Actor; Unit pkg/graph.Unit; Req pkg/trigger.PlanRequest; Job pkg/job.ID}
 type pkg/trustrule.Bundle struct{ID pkg/trustrule.BundleID; Namespace pkg/namespace.Name; Active int64; Versions []pkg/trustrule.BundleVersion; Revision int64; CreatedAt time.Time}
@@ -9469,6 +9496,7 @@ var pkg/access.ErrUnknownAction error
 var pkg/accesstoken.ErrAlreadyExists error
 var pkg/accesstoken.ErrBreakGlassToken error
 var pkg/accesstoken.ErrEnded error
+var pkg/accesstoken.ErrExternalOwner error
 var pkg/accesstoken.ErrInvalid error
 var pkg/accesstoken.ErrInvalidMakerID error
 var pkg/accesstoken.ErrListWidening error
@@ -9885,6 +9913,7 @@ var pkg/job.ErrSelfApproval error
 var pkg/job.ErrSourceFilterUnavailable error
 var pkg/job.ErrSourceLimit error
 var pkg/job.ErrSourceUnavailable error
+var pkg/job.ErrStarterClassified error
 var pkg/job.ErrStateNotCountable error
 var pkg/job.ErrStepWindow error
 var pkg/job.ErrTooManyFreezes error
@@ -10461,8 +10490,10 @@ var pkg/trigger.ErrNotDue error
 var pkg/trigger.ErrNotFound error
 var pkg/trigger.ErrReadGrant error
 var pkg/trigger.ErrRunAs error
+var pkg/trigger.ErrSaverClassified error
 var pkg/trigger.ErrSaverDenied error
 var pkg/trigger.ErrSaverGone error
+var pkg/trigger.ErrSaverUnread error
 var pkg/trigger.ErrUnitGone error
 var pkg/trigger.ErrVersionMismatch error
 var pkg/trustrule.ErrBundle error

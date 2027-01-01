@@ -327,9 +327,13 @@ type Handler struct {
 	firstAdmin    FirstAdministratorService
 	// passkeys is the passkey service of the console sign-in. With no
 	// sign-in there is no service.
-	passkeys      PasskeyService
-	passkeyBegins *beginLimiter
-	settings      *setting.Service
+	passkeys PasskeyService
+	// enrollmentCodes is the service of the enrollment codes, or nil.
+	enrollmentCodes EnrollmentCodeService
+	// totpEnrollment adds the TOTP factor of a person, or nil.
+	totpEnrollment TOTPEnrollmentService
+	passkeyBegins  *beginLimiter
+	settings       *setting.Service
 	// protection is what the settings of the installation show about the
 	// limits for callers who have not signed in, or nil.
 	protection  *SignInProtection
@@ -440,8 +444,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		preferences:      cfg.Preferences,
 		localUsers:       cfg.LocalUsers,
 		firstAdmin:       cfg.FirstAdministrator,
-		passkeys:         nil,
-		passkeyBegins:    newBeginLimiter(),
+		passkeys:         nil, passkeyBegins: newBeginLimiter(), enrollmentCodes: nil, totpEnrollment: nil,
 
 		lockRecorder:      cfg.LockRecorder,
 		namespaceRecorder: cfg.NamespaceRecorder,
@@ -464,6 +467,8 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 
 	if signIn != nil {
 		h.passkeys = signIn.passkeys
+		h.enrollmentCodes = signIn.enrollmentCodes
+		h.totpEnrollment = signIn.totpEnrollment
 	}
 
 	return h

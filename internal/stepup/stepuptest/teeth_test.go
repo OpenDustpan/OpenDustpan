@@ -47,6 +47,14 @@ func teethRows() []teethRow {
 			mutation: "confirm-expiry-inclusive",
 			find:     "a confirm after the pending expiry",
 		},
+		{name: "confirm-any-step", mutation: "confirm-any-step", find: "a confirm with a step below 1"},
+		{name: "confirm-forgets-step", mutation: "confirm-forgets-step", find: "the code of a confirm works once"},
+		{name: "confirm-no-bump", mutation: "confirm-no-bump", find: "a confirm adds 1 to the session generation"},
+		{
+			name:     "confirm-any-generation",
+			mutation: "confirm-any-generation",
+			find:     "a confirm that expects another session generation",
+		},
 		{name: "confirm-any-pending", mutation: "confirm-any-pending", find: "a confirm with no pending factor"},
 		{name: "totp-returns-pending", mutation: "totp-returns-pending", find: "a person with no active factor"},
 		{
@@ -207,6 +215,11 @@ func teethRows() []teethRow {
 			mutation: "id-unchecked",
 			find:     "FailSignInStep: a person ID or a factor ID that is not valid fails",
 		},
+		{name: "remove-any-factor", mutation: "remove-any-factor", find: "a remove of another factor"},
+		{name: "remove-any-generation", mutation: "remove-any-generation", find: "a remove that expects another"},
+		{name: "remove-keeps-pending", mutation: "remove-keeps-pending", find: "a remove deletes the active factor"},
+		{name: "remove-no-bump", mutation: "remove-no-bump", find: "a remove deletes the active factor"},
+		{name: "remove-id-unchecked", mutation: "remove-id-unchecked", find: "RemoveTOTP: an ID that is not valid"},
 		{name: "reset-id-unchecked", mutation: "reset-id-unchecked", find: "ResetTOTP: a person ID that is not valid"},
 		{
 			name:     "accept-entry-late",

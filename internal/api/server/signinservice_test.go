@@ -30,6 +30,7 @@ func newTestSignInService(
 	svc, err := signinsvc.New(signinsvc.Config{
 		Bindings:       boundProviders{},
 		Principals:     principals,
+		Accounts:       st,
 		Disabler:       st,
 		Generations:    st,
 		Sessions:       sessions,

@@ -213,7 +213,7 @@ func addWorkingPasskey(t *testing.T, s *Store, at time.Time, id string) {
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := s.AddPasskey(t.Context(), passkey, storetest.ServerChange(at, "passkey:pky-"+id)); err != nil {
+	if _, err := s.AddPasskey(t.Context(), passkey, 0, storetest.ServerChange(at, "passkey:pky-"+id)); err != nil {
 		t.Fatalf("add passkey of %q: %v", id, err)
 	}
 }

@@ -618,7 +618,7 @@ record in the fields `freshKind` and `freshAt`.
 | A new authentication at an OpenID Connect, SAML or CAS provider | Yes. |
 | A password alone, local or LDAP | Only for a person with no factor. A configured or enabled identity provider or a policy that requires a factor for all users rules this out. A damaged provider still counts. The policy requires a factor when both `mfa.enabled` and `mfa.requireForAll` are on. |
 | A plain OAuth 2.0 provider or the trusted header of a proxy | No. Make the change as a local user with a passkey. |
-| A dev sign-in, or a session renewed after a password change | No. |
+| A dev sign-in, or a session with a new cookie after a change of a credential | No. |
 
 An agent never does a fresh step.
 
@@ -719,7 +719,8 @@ Each sign-in writes entries with the action `session:sign-in` in the
 installation audit log: one for a new principal, and one for the new
 session. A refused sign-in writes one entry with the reason, and counts in
 the failure limit of its address. A sign-out writes an entry with the
-action `session:sign-out`. No entry holds a code, a token, a state or a
+action `session:sign-out`. A change of a credential gives the browser a new
+session cookie, with an entry of the action `session:renew`. No entry holds a code, a token, a state or a
 cookie value.
 
 A refusal of a client that no credential verified uses a limited room of the

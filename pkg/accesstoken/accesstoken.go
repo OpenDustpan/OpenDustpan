@@ -66,6 +66,12 @@ var (
 	// Code rule: docs/reference/code-rules.md lists it.
 	ErrBreakGlassToken = errors.New("a break-glass account gets no access token: " +
 		"for a CLI, make a short-lived token of a service principal")
+
+	// ErrExternalOwner reports a token for an external service principal. The
+	// server cannot check that its account is active in its source, so it gets
+	// no token.
+	ErrExternalOwner = errors.New("an external service principal gets no access token: " +
+		"the server cannot check the account in its source. Make a service principal with the API")
 	// ErrUnknownKind reports a stored token of a kind that this version does
 	// not know. No code acts on such a token.
 	ErrUnknownKind = errors.New("unknown access token kind")
@@ -274,6 +280,9 @@ type Owner struct {
 	DisplayName string
 	Kind        principal.Kind
 	BreakGlass  bool
+	// External reports an external service principal: no token of it
+	// authenticates.
+	External bool
 }
 
 // Limits of the text fields, in bytes, and of the IDs.

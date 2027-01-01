@@ -228,7 +228,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 			PasskeySignIn:       nil,
 			PasskeyBeginLimiter: nil, SecondFactorBeginLimiter: nil,
 			PasskeyLimiter: nil,
-			SecondFactor:   nil, MFA: nil,
+			SecondFactor:   nil, MFA: nil, EnrollmentCodes: nil, TOTPEnrollment: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		InstallationKind:  parts.kind,
 		StateWriteGates:   parts.stateWrite,

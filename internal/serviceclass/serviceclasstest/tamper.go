@@ -130,5 +130,10 @@ func UncheckedTampers() []Tamper {
 			Name:      "a person with an owner",
 			Statement: `UPDATE external_principals SET owner_id = 'prn-person' WHERE principal_id = 'prn-admin'`,
 		},
+		{
+			Name: "a service principal with a live token",
+			Statement: `INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms)
+				VALUES ('tok-old', 'prn-person', 'old', 'service', 'd-old', 1, 9000000000000)`,
+		},
 	}
 }

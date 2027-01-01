@@ -26,6 +26,15 @@ type NamespaceReader interface {
 	GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
 }
 
+// starterClasses tells whether a principal has a classification: a rule made it
+// a service principal after it signed in. The claimer reads it for the starter
+// of a job. The SQL store adapters implement it.
+type starterClasses interface {
+	// IsClassified reports whether the principal with the stable ID
+	// principalID has a classification. An unknown principal has none.
+	IsClassified(ctx context.Context, principalID string) (bool, error)
+}
+
 // ClaimObserver hears how many operations one Claim skipped past the bound
 // maxSkippedClaims. The claimer tells it once per poll that reaches the bound,
 // with the count of the operations that the poll ended or gave back. The
@@ -125,12 +134,19 @@ const ReasonNamespaceMissing = "the namespace of the job does not exist, so its 
 // covers fails the phase in the write that ends the operation, with an audit
 // entry of the refused claim. A job whose gates the guard cannot read waits, see
 // waitUnread. The runner gets no phase in both cases. See gateRefusal.
+//
+// The first claim of a dispatched phase also reads the classification of the
+// starter of the job. A starter with a classification fails the phase in the
+// same way. See starterRefusal.
 type DurableClaimer struct {
 	jobs       Store
 	operations durable.Store
 	namespaces NamespaceReader
 	gates      GateGuard
-	applyGate  ApplyClaimGate
+	// classes reads the classification of the starter of a job. A claimer with
+	// a nil reader refuses each dispatched phase of a job that has a starter.
+	classes   starterClasses
+	applyGate ApplyClaimGate
 	// revisions checks the profile revision that the execution settings of a
 	// job fixed. Nil refuses a job that fixed one.
 	revisions revisionCheck
@@ -157,6 +173,13 @@ type ClaimerOption func(*DurableClaimer)
 // audit entries. The default is time.Now.
 func WithClaimerClock(now func() time.Time) ClaimerOption {
 	return func(c *DurableClaimer) { c.now = now }
+}
+
+// WithStarterClasses gives the claimer the reader of the classification of the
+// starter of a job. A claimer that has no reader fails closed: it refuses each
+// dispatched phase of a job that has a starter.
+func WithStarterClasses(classes starterClasses) ClaimerOption {
+	return func(c *DurableClaimer) { c.classes = classes }
 }
 
 // WithClaimerLogger sets the logger that records the end of a phase whose
@@ -230,6 +253,7 @@ func NewClaimer(
 		operations:  operations,
 		namespaces:  namespaces,
 		gates:       gates,
+		classes:     nil,
 		applyGate:   nil,
 		revisions:   nil,
 		denialAudit: nil,
@@ -1168,6 +1192,78 @@ func (c *DurableClaimer) claimOnce(
 	return c.applyClaim(ctx, op, &j, fence)
 }
 
+const (
+	// reasonStarterClassified is the reason of a claim that is refused because
+	// the starter of the job has a classification.
+	reasonStarterClassified = "the claim is refused: the principal that started the job has a classification " +
+		"as a service principal"
+	// reasonNoStarterClasses is the reason of a claim on a claimer with no
+	// reader of the classifications.
+	reasonNoStarterClasses = "the claim is refused: the server cannot check the classification of the principal " +
+		"that started the job"
+	// reasonStarterUnread is the text of the log and of the error of a claim
+	// whose starter cannot be read.
+	reasonStarterUnread = "the claim is refused: the classification of the principal that started the job " +
+		"cannot be read"
+)
+
+// errStarterUnread is the error of a claim whose starter cannot be read. It
+// holds no text of the cause, which only the log shows.
+var errStarterUnread = errors.New(reasonStarterUnread)
+
+// starterRefusal checks the starter of j before the claim op runs a dispatched
+// phase. It returns true and the end of the phase, with the audit entry of the
+// refused claim, when the starter has a classification. A job that waited for a
+// runner, an approval or a state meets this check when its next phase is
+// claimed. The takeover of a running phase does not meet it: a phase that runs
+// goes on to its end. A job with no starter record has nothing to check.
+//
+// Defense in depth: a classification ends the sessions and the tokens of the
+// principal, and a trigger refuses a saver that has one. This check stays so
+// that a job that the principal started before starts no more phases, and it
+// does not rely on either of them.
+func (c *DurableClaimer) starterRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
+	if j.State != StateDispatched || j.StartedByID == "" {
+		return noPhaseEnd(op), false, nil
+	}
+
+	if c.classes == nil {
+		return c.refuseClaim(op, j, reasonNoStarterClasses), true, nil
+	}
+
+	classified, err := c.classes.IsClassified(ctx, j.StartedByID)
+	if err != nil {
+		// The log is the only place that holds the cause, as for the gates.
+		c.log.ErrorContext(ctx, reasonStarterUnread,
+			slog.String("job", logText(string(j.ID))), slog.String("unit", logText(j.Spec.Unit.String())),
+			slog.String("error", logText(err.Error())))
+
+		return noPhaseEnd(op), false, errStarterUnread
+	}
+
+	if classified {
+		return c.refuseClaim(op, j, reasonStarterClassified), true, nil
+	}
+
+	return noPhaseEnd(op), false, nil
+}
+
+// refuseClaim returns the end of the phase of j that the claim op does not run,
+// with the audit entry of the refused claim.
+func (c *DurableClaimer) refuseClaim(op *durable.Operation, j *Job, reason string) phaseEnd {
+	return phaseEnd{
+		event: EventPhaseFailed, reason: reason, delivery: nil,
+		operation: OperationEnd{
+			Claim:   op.Claim,
+			Kind:    EndFail,
+			Refusal: "", Avoid: nil,
+			Reported: false, LeaseLost: false, UnstoredState: nil,
+			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0}, Delay: 0, NoPush: "",
+		},
+		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)}, wait: "",
+	}
+}
+
 // The reasons of a claim that the gates refuse. Each is the reason of the
 // failed phase and of the audit entry of the refused claim.
 const (
@@ -1194,6 +1290,10 @@ var errRevisionUnread = errors.New("the server cannot read the profile revision 
 
 // unreadCode returns the code of the give-back for err, an error of claimRefusal.
 func unreadCode(err error) string {
+	if errors.Is(err, errStarterUnread) {
+		return GiveBackStarterUnread
+	}
+
 	if errors.Is(err, errRevisionUnread) {
 		return GiveBackRevisionUnread
 	}
@@ -1210,7 +1310,12 @@ func (c *DurableClaimer) claimRefusal(ctx context.Context, op *durable.Operation
 		return pe, refused, err
 	}
 
-	return c.revisionRefusal(ctx, op, j)
+	pe, refused, err = c.revisionRefusal(ctx, op, j)
+	if err != nil || refused {
+		return pe, refused, err
+	}
+
+	return c.starterRefusal(ctx, op, j)
 }
 
 // noPhaseEnd is the answer of a check that does not refuse the claim op.
@@ -1488,6 +1593,9 @@ func (c *DurableClaimer) applyClaim(
 		// The lease of this claim expired before its event, and a later claim
 		// holds the operation. That claim applies its own event.
 		return none, false, nil
+	case errors.Is(err, ErrStarterClassified):
+		// The classification committed after starterRefusal read none.
+		return none, false, c.endPhase(ctx, claim, j, fence, c.refuseClaim(op, j, reasonStarterClassified))
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return none, false, fmt.Errorf("%w: %w", errRetryClaim, err)
 	case errors.Is(err, ErrChangeHold):

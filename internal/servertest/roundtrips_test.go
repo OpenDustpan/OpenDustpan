@@ -1435,7 +1435,8 @@ func requestFlows() []requestFlow {
 		// the settings record of the unit.
 		{
 			"trigger save",
-			86 + 2*authorizedRequestTrips + triggerPoolCheckTrips + 1 + unitSettingsReadTrips,
+			86 + 2*authorizedRequestTrips + triggerPoolCheckTrips + 1 + unitSettingsReadTrips + saveClassTrips +
+				saveLockTrips,
 			func(h *rtHarness) {
 				h.ensureJobsPool()
 				h.token = h.storedTokensWithRole("admin")[0]
@@ -1458,15 +1459,23 @@ func requestFlows() []requestFlow {
 		// resolving the follows source. The list took 30 more trips up to
 		// and including ListTriggersOfUnit. It reads the unit once more
 		// than the detail (4 trips).
-		{"trigger list", 63 + settingReadTrips + authorizedRequestTrips, (*rtHarness).readTriggerList},
+		{
+			"trigger list",
+			63 + settingReadTrips + authorizedRequestTrips + startClassTrips,
+			(*rtHarness).readTriggerList,
+		},
 		// The detail took 27 other trips. It calls GetTrigger twice,
 		// once to resolve the route and once in the manager.
-		{"trigger detail", 60 + settingReadTrips + authorizedRequestTrips, (*rtHarness).readTriggerDetail},
+		{
+			"trigger detail",
+			60 + settingReadTrips + authorizedRequestTrips + startClassTrips,
+			(*rtHarness).readTriggerDetail,
+		},
 		// A keyed start looks up the job before reading the execution source.
 		// Both paths check current access again. Only a new job reads the workspace ID and
 		// the unit settings and writes the job, operation and audit entries.
-		{"trigger fire", 146 + profileAttachmentReadTrips, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 100 + profileAttachmentReadTrips, (*rtHarness).measureTriggerReplay},
+		{"trigger fire", 146 + profileAttachmentReadTrips + startClassTrips, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 100 + profileAttachmentReadTrips + startClassTrips, (*rtHarness).measureTriggerReplay},
 		{"lock", 31 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -1691,7 +1700,7 @@ func serviceFlows() []requestFlow {
 			h.measure(func() { h.pollAndReportSweep(sweepID) })
 		}},
 		// Warm PostgreSQL 18 counts exclude setup, readback and cleanup.
-		{"schedule replace", 137, func(h *rtHarness) {
+		{"schedule replace", 137 + saveClassTrips + saveLockTrips, func(h *rtHarness) {
 			path := h.saveSchedule()
 			h.measure(func() {
 				h.call(http.MethodPut, path, `{"kind":"schedule","frequency":{"preset":"weekly"}}`, http.StatusOK)
@@ -2312,6 +2321,19 @@ const profileAttachmentReadTrips = 1
 // caller and the saver need two fresh action checks. Each reads the
 // subjects, reach setting, unit membership, collection, grants and principal.
 const triggerPoolCheckTrips = 1 + 1 + 4 + 4*(5+authorizedRequestTrips)
+
+// startClassTrips counts the read of the classification of the saver, which
+// each check of a start makes. The answer to a trigger makes that check too.
+const startClassTrips = 1
+
+// saveClassTrips counts the reads of the classification of the author in a save
+// of a schedule: the check of the save, the check after the pool read and the
+// check in the transaction. The answer reads it once more.
+const saveClassTrips = 3 + startClassTrips
+
+// saveLockTrips counts the lock of the server audit scope that each save of a
+// trigger takes, so that a save and a classification run one after the other.
+const saveLockTrips = 1
 
 // reachSettingReadTrips is the number of round trips of the read of the reach
 // setting for one authorized request in a request flow. The authorizer reads

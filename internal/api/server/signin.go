@@ -188,6 +188,12 @@ type SignIn struct {
 	// SecondFactor turns a pending sign-in into a session. Nil mounts no
 	// second-factor route: the server has no built-in MFA.
 	SecondFactor SecondFactorService
+	// EnrollmentCodes issues the codes that let a person with no factor enroll
+	// the first one. Nil mounts no enrollment code route.
+	EnrollmentCodes EnrollmentCodeService
+	// TOTPEnrollment adds the TOTP factor of a person. Nil mounts no route of
+	// the factor.
+	TOTPEnrollment TOTPEnrollmentService
 	// MFA reads the policy of built-in MFA for the fresh step. Nil means the
 	// default policy.
 	MFA mfa.PolicySource
@@ -251,11 +257,13 @@ type StoredProviders interface {
 
 // signInState is the sign-in of a handler.
 type signInState struct {
-	service   *signinsvc.Service
-	sessions  *session.Sessions
-	limiter   CallbackLimiter
-	passwords SignInLimiter
-	passkeys  PasskeyService
+	service         *signinsvc.Service
+	sessions        *session.Sessions
+	limiter         CallbackLimiter
+	passwords       SignInLimiter
+	passkeys        PasskeyService
+	enrollmentCodes EnrollmentCodeService
+	totpEnrollment  TOTPEnrollmentService
 	// passkeySignIn, passkeyBegins and passkeyFailures are the passkey
 	// sign-in and its two budgets.
 	passkeySignIn   PasskeySignInService
@@ -408,6 +416,8 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		devCode:            cfg.DevCode,
 		devAdmin:           cfg.DevAdmin,
 		directories:        cfg.Directories,
+		enrollmentCodes:    cfg.EnrollmentCodes,
+		totpEnrollment:     cfg.TOTPEnrollment,
 	}, nil
 }
 

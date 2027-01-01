@@ -1737,7 +1737,7 @@ func TestPolicyReadErrorFailsClosed(t *testing.T) {
 
 	owner := accesstoken.Owner{
 		ActiveAt: f.clock.Now(), DisabledAt: time.Time{}, ID: "pri-reader", Subject: "alice", DisplayName: "Alice",
-		Kind: principal.KindPerson, BreakGlass: false,
+		Kind: principal.KindPerson, BreakGlass: false, External: false,
 	}
 
 	if _, err := svc.AccountInactive(t.Context(), owner); !errors.Is(err, errPolicyRead) {
@@ -1795,7 +1795,7 @@ func TestAccountInactiveAt(t *testing.T) {
 	owner := func(kind principal.Kind, breakGlass bool, activeAt time.Time) accesstoken.Owner {
 		return accesstoken.Owner{
 			ActiveAt: activeAt, DisabledAt: time.Time{}, ID: "prn-x", Subject: "x", DisplayName: "X", Kind: kind,
-			BreakGlass: breakGlass,
+			BreakGlass: breakGlass, External: false,
 		}
 	}
 

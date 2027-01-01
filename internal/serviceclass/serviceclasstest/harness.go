@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/serviceclass"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
@@ -23,6 +24,8 @@ type Records interface {
 	principal.Store
 	access.GrantStore
 	mfa.PasskeyStore
+	accesstoken.TokenStore
+	accesstoken.OwnerReader
 	audit.Store
 }
 
@@ -31,7 +34,7 @@ type Records interface {
 // versions, a restore or a sign-in make.
 type Harness struct {
 	Store serviceclass.Store
-	// Records writes the principals, the grants and the passkeys, and reads the
+	// Records writes the principals, the grants, the passkeys and the tokens, and reads the
 	// audit log.
 	Records Records
 	// SetFacts gives the store the values of the configuration.
@@ -68,9 +71,17 @@ const (
 	personSubject = "corp:person"
 	// adminID is the actor of the writes.
 	adminID = "prn-admin"
+	// adminName is the subject of the actor in the entries.
+	adminName = "admin"
 	// serviceID and noID name a service principal of the API and no principal.
 	serviceID = "prn-service"
 	noID      = "prn-none"
+
+	// corpID is the identity provider of the accounts.
+	corpID = "corp"
+	// sourceIP and userAgent are the values of the entries and the sessions.
+	sourceIP  = "192.0.2.1"
+	userAgent = "serviceclasstest"
 
 	// The globs and the usernames of the cases. svcGlob matches svcName.
 	svcGlob = "svc-*"
@@ -112,8 +123,8 @@ func entry() audit.Entry {
 func entryFor(object string) audit.Entry {
 	var e audit.Entry
 
-	e.At, e.Namespace, e.Subject, e.Object = suiteTime(), audit.ServerScope, "admin", object
-	e.Action, e.SourceIP, e.UserAgent = "server:manage-principals", "192.0.2.1", "serviceclasstest"
+	e.At, e.Namespace, e.Subject, e.Object = suiteTime(), audit.ServerScope, adminName, object
+	e.Action, e.SourceIP, e.UserAgent = "server:manage-principals", sourceIP, userAgent
 	e.Channel, e.Kind, e.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
 
 	return e

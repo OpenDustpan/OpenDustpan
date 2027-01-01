@@ -792,7 +792,10 @@ type Server struct {
 	historyExpiry *historyExpirySweeper
 	// usedTickets holds the used CAS tickets, which the same schedule prunes,
 	// or is nil when the store keeps none.
-	usedTickets      *usedTicketStore
+	usedTickets *usedTicketStore
+	// enrollmentCodes deletes the expired enrollment codes on the same
+	// schedule, or is nil.
+	enrollmentCodes  *mfasvc.EnrollmentCodes
 	signInPruneEvery time.Duration
 	// idempotency deletes the expired replay records on a schedule, or is nil
 	// without a store of them. idempotencyEvery is the period of that
@@ -1485,10 +1488,11 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		chain: mount.chain,
 		ready: mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
 		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
-		historyExpiry: svc.historyExpiry,
-		shipper:       parts.shipper,
-		beforeServe:   cfg.beforeServe,
-		deleted:       svc.deleted, claimSweeper: svc.claimSweeper,
+		enrollmentCodes: mount.enrollmentCodes(),
+		historyExpiry:   svc.historyExpiry,
+		shipper:         parts.shipper,
+		beforeServe:     cfg.beforeServe,
+		deleted:         svc.deleted, claimSweeper: svc.claimSweeper,
 		usedTickets:      ticketStoreOf(cfg),
 		signInPruneEvery: usedTicketPruneEvery, lastAdminWarnings: workers.adminWarnings,
 		signInProviders: bindingOf(cfg, mount.signIn),
@@ -1752,6 +1756,21 @@ type adapters struct {
 	// gitHostWebhook takes the deliveries of the webhook of a Git host. It is
 	// nil when no Git host store is set.
 	gitHostWebhook http.Handler
+}
+
+// enrollmentCodes returns the service of the enrollment codes, or nil when the
+// server issues none.
+func (a *adapters) enrollmentCodes() *mfasvc.EnrollmentCodes {
+	if a.signIn == nil {
+		return nil
+	}
+
+	codes, ok := a.signIn.EnrollmentCodes.(*mfasvc.EnrollmentCodes)
+	if !ok {
+		return nil
+	}
+
+	return codes
 }
 
 // newAdapters builds every HTTP adapter from the services and settings.

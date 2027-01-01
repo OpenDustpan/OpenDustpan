@@ -173,9 +173,22 @@ func TestRunGlassHints(t *testing.T) {
 
 		people := &pagedPeople{onePerson: onePerson{}, lists: 0, down: atomic.Bool{}}
 		s := &Service{
-			store: personKeys{PasskeyStore: nil}, used: nil, rp: nil, audit: nil, now: time.Now,
-			log: slog.New(slog.NewTextHandler(&logged, nil)), authz: nil, reach: nil, freshWindow: nil, watch: nil,
-			principals: people, lanes: NewLanes(1), glass: newGlassHints(), failures: newGlassFailures(), decoy: nil,
+			store:       personKeys{PasskeyStore: nil},
+			used:        nil,
+			rp:          nil,
+			audit:       nil,
+			now:         time.Now,
+			log:         slog.New(slog.NewTextHandler(&logged, nil)),
+			authz:       nil,
+			reach:       nil,
+			freshWindow: nil,
+			watch:       nil,
+			principals:  people,
+			lanes:       NewLanes(1),
+			glass:       newGlassHints(),
+			failures:    newGlassFailures(),
+			decoy:       nil,
+			first:       nil,
 		}
 		glass := []byte("prn-" + strconv.Itoa(2*principal.MaxLimit))
 
@@ -232,7 +245,7 @@ func queueService(t *testing.T, known ...string) *Service {
 		lanes:       NewLanes(1),
 		glass:       newGlassHints(),
 		failures:    newGlassFailures(),
-		decoy:       nil,
+		decoy:       nil, first: nil,
 	}
 	for _, id := range known {
 		s.glass.add([]byte(id))

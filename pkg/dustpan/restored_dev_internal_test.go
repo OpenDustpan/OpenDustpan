@@ -93,6 +93,7 @@ func devPeopleRows(t *testing.T) (map[string][]map[string]any, []restoredDev) {
 
 		sum := sha256.Sum256([]byte(person.token))
 		tok := storetest.DevTokenRow(fmt.Sprintf("tok-dev%d", i), id)
+		tok["kind"] = string(accesstoken.KindPersonal)
 		tok["digest"] = hex.EncodeToString(sum[:])
 		tok["created_at_ms"] = nowMs
 

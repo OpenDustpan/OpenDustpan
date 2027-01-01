@@ -112,6 +112,7 @@ type AccessTokenOwnerRow struct {
 	DisabledAtMs int64
 	ActiveAtMs   int64
 	BreakGlass   bool
+	External     bool
 }
 
 // FromAccessTokenOwnerRow converts a row into the owner of a token.
@@ -124,6 +125,7 @@ func FromAccessTokenOwnerRow(row AccessTokenOwnerRow) accesstoken.Owner {
 		DisplayName: row.DisplayName,
 		Kind:        principal.Kind(row.Kind),
 		BreakGlass:  row.BreakGlass,
+		External:    row.External,
 	}
 }
 

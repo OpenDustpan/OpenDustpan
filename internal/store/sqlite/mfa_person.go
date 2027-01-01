@@ -17,7 +17,7 @@ import (
 // the transaction of the write holds the principal row as a lock of the row
 // would.
 //
-// EnrollTOTP, ReplaceRecoveryCodes and UseRecoveryCode call it through
+// EnrollTOTP and the writes of recovery and enrollment codes call it through
 // inPersonAuditedTx, which commits their denial entry, and CreatePending and
 // CompletePending call it directly.
 //
@@ -46,6 +46,19 @@ func requirePerson(ctx context.Context, q *db.Queries, id string, sentinel error
 type personEntries struct {
 	success audit.Entry
 	denial  audit.Entry
+	// before holds the entries that fn adds for a change that comes with the
+	// write. A success appends them before the entry success. A refusal
+	// appends none of them.
+	before []audit.Entry
+}
+
+// personAuditedCall holds the input and the answer of inPersonAuditedTx.
+type personAuditedCall struct {
+	personID string
+	sentinel error
+	entries  *personEntries
+	fn       func(q *db.Queries) error
+	refused  error
 }
 
 // inPersonAuditedTx runs fn and appends entries.success in one transaction,
@@ -66,39 +79,53 @@ func (s *Store) inPersonAuditedTx(
 		return err
 	}
 
-	var refused error
+	call := &personAuditedCall{personID: personID, sentinel: sentinel, entries: entries, fn: fn, refused: nil}
 
 	err := s.inTx(ctx, func(q *db.Queries) error {
-		// Defense in depth: the service checks the kind of the principal too.
-		// This guard does not rely on that check.
-		if err := requirePerson(ctx, q, personID, sentinel); err != nil {
-			if !errors.Is(err, principal.ErrNotFound) {
-				return err
-			}
-
-			refused = err
-
-			return appendEntryIn(ctx, q, entries.denial)
-		}
-
-		fnErr := fn(q)
-		if fnErr == nil {
-			return appendEntryIn(ctx, q, entries.success)
-		}
-
-		if r, ok := errors.AsType[refusal](fnErr); ok {
-			refused = r.err
-
-			return appendEntryIn(ctx, q, entries.denial)
-		}
-
-		return fnErr
+		return applyPersonAuditedTx(ctx, q, call)
 	})
 	if err != nil {
 		return err
 	}
 
-	return refused
+	return call.refused
+}
+
+// applyPersonAuditedTx runs the function of call and appends the entries of
+// call.entries in q.
+func applyPersonAuditedTx(ctx context.Context, q *db.Queries, call *personAuditedCall) error {
+	if err := requirePerson(ctx, q, call.personID, call.sentinel); err != nil {
+		if !errors.Is(err, principal.ErrNotFound) {
+			return err
+		}
+
+		call.refused = err
+
+		return appendEntryIn(ctx, q, call.entries.denial)
+	}
+
+	fnErr := call.fn(q)
+	if fnErr != nil {
+		if r, ok := errors.AsType[refusal](fnErr); ok {
+			call.refused = r.err
+
+			return appendEntryIn(ctx, q, call.entries.denial)
+		}
+
+		return fnErr
+	}
+
+	for i := range call.entries.before {
+		if err := validServerEntry(call.entries.before[i]); err != nil {
+			return err
+		}
+
+		if err := appendEntryIn(ctx, q, call.entries.before[i]); err != nil {
+			return err
+		}
+	}
+
+	return appendEntryIn(ctx, q, call.entries.success)
 }
 
 // personRefusal runs requirePerson and marks its refusal (the principal is

@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -77,6 +78,20 @@ type Harness struct {
 	// database. A harness whose database keeps none leaves it nil, and the cases of
 	// a start with a key do not run.
 	KeyRecords idempotency.Store
+	// Classes reads the classification of a principal. Run needs it and
+	// Classify. A harness that does not go to Run leaves both nil.
+	Classes starterClasses
+	// Classify gives the stored person with the ID a classification.
+	Classify func(t *testing.T, principalID string)
+	// Tokens is the store of the job tokens. A harness whose database keeps no
+	// job tokens leaves it nil, and the case of a classified starter then issues
+	// no token.
+	Tokens jobtoken.Store
+}
+
+// starterClasses reads the classification of a principal, for a claimer.
+type starterClasses interface {
+	IsClassified(ctx context.Context, principalID string) (bool, error)
 }
 
 // StateWriter writes the state of a unit through the store of its tool. The
@@ -274,10 +289,71 @@ func pinCases() []suiteCase {
 func Run(t *testing.T, newHarness Factory) {
 	t.Helper()
 
-	cases := slices.Concat(profileCases(), []suiteCase{
+	cases := slices.Concat(
+		profileCases(),
+		coreCases(),
+		namespaceCases(),
+		pinCases(),
+		concurrentCases(),
+		freezeCases(),
+		denyStartCases(),
+		activeJobCases(),
+		createRuleCases(),
+		keyRetentionCases(),
+		reconcileCases(),
+		holdCases(),
+		planDecisionCases(),
+		approveCases(),
+		damagedCases(),
+		claimerCases(),
+		missingNamespaceCases(),
+		inventoryCases(),
+		cancelCases(),
+		sourceCases(),
+		endClaimCases(),
+		claimBoundCases(),
+		claimGateCases(),
+		claimStarterCases(),
+		claimCases(),
+		blockedCases(),
+		labelsCases(),
+		executionSourceCases(),
+		destroyResultCases(),
+	)
+
+	runCases(t, newHarness, cases)
+
+	// The in-memory job store fakes no state version, so it also implements
+	// no reader of one. A harness whose store reads final versions runs the
+	// cases of that port.
+	if _, ok := newHarness(t).Jobs.(job.FinalVersionReader); ok {
+		runCases(t, newHarness, finalVersionCases())
+	}
+
+	runNoticeCases(t, newHarness)
+
+	// A state version comes from the store of a tool. A harness without one
+	// runs no case that reads a version.
+	if newHarness(t).WriteState == nil {
+		return
+	}
+
+	runCases(t, newHarness, stateVersionCases())
+	runCases(t, newHarness, takeCases())
+}
+
+// coreCases returns the cases of a job create, its change and its phases.
+func coreCases() []suiteCase {
+	return []suiteCase{
 		{"create stores a queued job and get returns it", testCreateGet},
-		{"create keeps the trigger reference of a job, and a job with none reads back with none", testCreateTrigger},
-		{"create keeps the list of defaulted values, and a job with none reads back with none", testCreateDefaulted},
+		{
+			"create keeps the trigger reference of a job, and a job with none reads back with none",
+			testCreateTrigger,
+		},
+		{
+			"create keeps the list of defaulted values, and a job with none reads back with none",
+			testCreateDefaulted,
+		},
 		{"create keeps the ref protected flag, and an absent flag reads false", testCreateRefProtected},
 		{"get of an unknown ID is ErrNotFound", testGetUnknown},
 		{"two creates with one key and one spec give one job", testCreateKeyOnce},
@@ -319,30 +395,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a running job whose operation fails ends failed at the reconcile", testRunningOperationFails},
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
-	}, namespaceCases(), pinCases(), concurrentCases(), freezeCases(), denyStartCases(), activeJobCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), planDecisionCases(), approveCases(), damagedCases(), claimerCases(),
-		missingNamespaceCases(), inventoryCases(), cancelCases(), sourceCases(),
-		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases(),
-		executionSourceCases(), destroyResultCases())
-
-	runCases(t, newHarness, cases)
-
-	// The in-memory job store fakes no state version, so it also implements
-	// no reader of one. A harness whose store reads final versions runs the
-	// cases of that port.
-	if _, ok := newHarness(t).Jobs.(job.FinalVersionReader); ok {
-		runCases(t, newHarness, finalVersionCases())
 	}
-
-	runNoticeCases(t, newHarness)
-
-	// A state version comes from the store of a tool. A harness without one
-	// runs no case that reads a version.
-	if newHarness(t).WriteState == nil {
-		return
-	}
-
-	runCases(t, newHarness, stateVersionCases())
-	runCases(t, newHarness, takeCases())
 }
 
 // blockedCases returns the cases of a job that a refused claim blocked.

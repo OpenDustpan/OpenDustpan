@@ -85,8 +85,9 @@ func (r Removal) Validate() error {
 	return nil
 }
 
-// Unclassify makes the principal of r a person. It returns the number of the
-// sign-in factors that work again.
+// Unclassify makes the principal of r a person, and revokes each live token that
+// it had as a service principal. It returns the number of the sign-in factors
+// that work again.
 func Unclassify(ctx context.Context, tx Tx, r Removal, e *audit.Entry) (int64, error) {
 	row, err := principalRow(ctx, tx, r.ID)
 	if err != nil {
@@ -109,7 +110,20 @@ func Unclassify(ctx context.Context, tx Tx, r Removal, e *audit.Entry) (int64, e
 			return 0, err
 		}
 
-		addChanges(e, changed("kind", string(principal.KindService), string(principal.KindPerson)))
+		// Defense in depth: the store gives an external service principal no token,
+		// the token service refuses one, and a restore refuses it too. This step
+		// stays so that a token that no such write made does not work for the
+		// person. A principal that is a person already keeps the personal tokens.
+		revoked, tokenErr := tx.RevokeTokens(ctx, r.ID, codec.Millis(e.At))
+		if tokenErr != nil {
+			return 0, storeerr.Step("revoke the access tokens", tokenErr)
+		}
+
+		addChanges(
+			e,
+			changed("kind", string(principal.KindService), string(principal.KindPerson)),
+			count("tokensRevoked", revoked),
+		)
 	}
 
 	// Values that are not valid all go: the server cannot say which one is right.

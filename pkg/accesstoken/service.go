@@ -218,7 +218,7 @@ func (s *Service) Create(
 	}
 
 	if scope != ScopeOwn {
-		if mayErr := s.mayActFor(ctx, caller, kind, p.ID); mayErr != nil {
+		if mayErr := s.mayMakeFor(ctx, caller, kind, p.ID); mayErr != nil {
 			return Token{}, Secret{}, mayErr
 		}
 	}
@@ -325,6 +325,10 @@ func (s *Service) CheckActive(ctx context.Context, id string) error {
 	// rule does not keep its lease.
 	reserved := reservedOwner{id: owner.ID, subject: owner.Subject, breakGlass: owner.BreakGlass}
 	if err := refuseReservedTokenOwner(reserved, t.ID); err != nil {
+		return err
+	}
+
+	if err := s.checkOwnerAtUse(ctx, t, owner.Kind); err != nil {
 		return err
 	}
 
@@ -777,18 +781,40 @@ func isListError(err error) bool {
 }
 
 // refuseOwner returns the refusal of a token whose principal was deleted, is
-// disabled or is reserved. lookupErr is the error that came with the match m.
+// disabled, is an external service principal, does not fit the token or is
+// reserved. lookupErr is the error that came with the match m.
 func refuseOwner(m Match, lookupErr error) error {
 	switch {
 	case errors.Is(lookupErr, ErrOwnerDeleted):
 		return refuse(ReasonPrincipalDeleted, m.Token.ID, nil)
 	case !m.Owner.DisabledAt.IsZero():
 		return refuse(ReasonPrincipalDisabled, m.Token.ID, nil)
+	case refuseClassifiedOwner(m.Token, m.Owner) != nil:
+		return refuseClassifiedOwner(m.Token, m.Owner)
 	default:
 		return refuseReservedTokenOwner(
 			reservedOwner{id: m.Owner.ID, subject: m.Owner.Subject, breakGlass: m.Owner.BreakGlass}, m.Token.ID,
 		)
 	}
+}
+
+// refuseClassifiedOwner returns the refusal of the token t of o, an external
+// service principal, and of a token whose owner does not fit it: a personal token
+// belongs to a person, and each other token to a principal that is not a person.
+//
+// Defense in depth: the store gives such a principal no token, a classification
+// and its removal revoke the live tokens, and a restore refuses a live one. This check stays
+// so that a row that no such write made never authenticates.
+func refuseClassifiedOwner(t Token, o Owner) error {
+	if o.External {
+		return refuse(ReasonExternalOwner, t.ID, nil)
+	}
+
+	if (t.Kind == KindPersonal) != (o.Kind == principal.KindPerson) {
+		return refuse(ReasonOwnerMisfit, t.ID, nil)
+	}
+
+	return nil
 }
 
 // refuseLookup answers the refusal of a lookup by digest that gave no match,
@@ -847,6 +873,26 @@ func (s *Service) AccountInactive(ctx context.Context, o Owner) (bool, error) {
 	}
 
 	return p.AccountInactiveAt(o, now), nil
+}
+
+// checkOwnerAtUse refuses the token t of a principal with that kind, as
+// refuseClassifiedOwner does. An owner that the store cannot read answers the
+// error, so the caller fails closed.
+func (s *Service) checkOwnerAtUse(ctx context.Context, t Token, kind principal.Kind) error {
+	var o Owner
+
+	o.Kind = kind
+
+	if kind != principal.KindPerson {
+		external, err := s.store.OwnerIsExternal(ctx, t.PrincipalID)
+		if err != nil {
+			return fmt.Errorf("check principal of access token %q: %w", t.ID, err)
+		}
+
+		o.External = external
+	}
+
+	return refuseClassifiedOwner(t, o)
 }
 
 // checkPolicyActive refuses the token of m when the policy of m disables
@@ -1205,7 +1251,8 @@ func (s *Service) makerID(ctx context.Context, spec tokenSpec) (string, error) {
 
 // checkRotateOwner returns ErrPrincipalNotFound when the principal of t
 // was deleted, and the error of refuseReservedOwner when it is the namespace
-// service principal, a housekeeping principal or a break-glass account.
+// service principal, a housekeeping principal or a break-glass account, and ErrExternalOwner when it is
+// an external service principal.
 func (s *Service) checkRotateOwner(ctx context.Context, t Token) error {
 	p, err := s.principals.GetPrincipal(ctx, t.PrincipalID)
 	if errors.Is(err, principal.ErrNotFound) {
@@ -1216,7 +1263,49 @@ func (s *Service) checkRotateOwner(ctx context.Context, t Token) error {
 		return fmt.Errorf("read principal: %w", err)
 	}
 
-	return refuseReservedOwner(p)
+	if reservedErr := refuseReservedOwner(p); reservedErr != nil {
+		return reservedErr
+	}
+
+	return s.refuseExternalOwner(ctx, t.Kind, t.PrincipalID)
+}
+
+// mayMakeFor checks that caller may act for the principal principalID, and
+// then that the principal can have a token of kind.
+func (s *Service) mayMakeFor(ctx context.Context, caller identity.Principal, kind Kind, principalID string) error {
+	if err := s.mayActFor(ctx, caller, kind, principalID); err != nil {
+		return err
+	}
+
+	if err := s.refuseExternalOwner(ctx, kind, principalID); err != nil {
+		return fmt.Errorf("create access token: %w", err)
+	}
+
+	return nil
+}
+
+// refuseExternalOwner returns ErrExternalOwner for a token of kind of an
+// external service principal. A personal token has a person as its owner, so it
+// needs no read.
+//
+// Defense in depth: the store checks the principal again in the statement that
+// inserts the token. This check stays so that a store that does not check it
+// makes no such token.
+func (s *Service) refuseExternalOwner(ctx context.Context, kind Kind, principalID string) error {
+	if kind == KindPersonal {
+		return nil
+	}
+
+	external, err := s.store.OwnerIsExternal(ctx, principalID)
+	if err != nil {
+		return fmt.Errorf("read the account of the principal: %w", err)
+	}
+
+	if external {
+		return ErrExternalOwner
+	}
+
+	return nil
 }
 
 // reservedOwner is what refuseReservedTokenOwner reads of the owner of a token.

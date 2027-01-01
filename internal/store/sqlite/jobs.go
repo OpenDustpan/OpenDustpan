@@ -192,6 +192,11 @@ func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, err
 	return value, true, nil
 }
 
+// Classified implements jobstore.Tx.
+func (t *jobTx) Classified(ctx context.Context, principalID string) (bool, error) {
+	return isClassified(ctx, t.q, principalID)
+}
+
 // PrincipalKind implements jobstore.Tx. It reads the principal of the subject
 // in this transaction, and returns its stored kind as it is.
 func (t *jobTx) PrincipalKind(ctx context.Context, subject, expectedID string) (identity.Kind, bool, error) {
