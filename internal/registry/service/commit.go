@@ -95,7 +95,7 @@ func (s *Service) releaseBlobs(ctx context.Context, rec namespace.Namespace, hol
 
 // sendAgain reports whether the same publish request can succeed later. The
 // service then keeps the staged files, so that the client does not upload them
-// again. A file that no publish uses goes away after StagingGrace.
+// again. A file that no publish uses goes away after registry.UnusedFileAge.
 func sendAgain(err error) bool {
 	return errors.Is(err, registry.ErrBlobDeleting) || errors.Is(err, registry.ErrHoldEnded)
 }

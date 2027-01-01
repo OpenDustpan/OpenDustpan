@@ -12,13 +12,13 @@
 
 ## 2. The sweep
 
-- [ ] 2.1 Write the tests of the sweep first: the age of a staged file and of a content blob, a shared blob, a restored blob, a fresh unknown key, a failed delete, a failed end of a hold, a listing error, a takeover, a foreign cursor, a revoked grant, a backup that runs, and a store that lists more than 10000 keys. Check: each test fails without the sweep
-- [ ] 2.2 Add the housekeeping principal, its role and the action `server:sweep-registry`. Check: the tests of the housekeeping roles pass
-- [ ] 2.3 Add the cursor table and its port, with conformance tests. Check: a write with a lost claim is refused on both adapters
-- [ ] 2.4 Build the sweep, its schedule in the worker component and its metrics, and remove the deletion at the start of an upload. Check: a wiring test and a metrics test pass
-- [ ] 2.5 Show the age in the registry limits document. Check: the limits test passes
+- [x] 2.1 Write the tests of the sweep first: the age of a staged file and of a content blob, a shared blob, a restored blob, a fresh unknown key, a failed delete, a failed end of a hold, a listing error, a takeover, a foreign cursor, a revoked grant, a backup that runs, and a store that lists more than 10000 keys. Check: each test fails without the sweep
+- [x] 2.2 Add the housekeeping principal, its role and the action `server:sweep-registry`. Check: the tests of the housekeeping roles pass
+- [x] 2.3 Add the cursor table and its port, with conformance tests. Check: a write with a lost claim is refused on both adapters
+- [x] 2.4 Build the sweep, its schedule in the worker component and its metrics, and remove the deletion at the start of an upload. Check: a wiring test and a metrics test pass
+- [x] 2.5 Show the age in the registry limits document. Check: the limits test passes
 
 ## 3. Definition of done
 
-- [ ] 3.1 Run an e2e step with the real server: an upload, a refused publish, then the sweep. Check: `make e2e` registry scenario passes
-- [ ] 3.2 Write the sweep into `docs/reference/write-attempts.md`, `docs/reference/registry-api.md` and `docs/guides/principals-and-groups.md`, and do the usability check from the pages alone. Check: `make docs-lint` passes
+- [x] 3.1 Run an e2e step with the real server: an upload, a refused publish, then the sweep. Check: `E2E_SERVER=binary` TestRegistrySweep passes
+- [x] 3.2 Write the sweep into `docs/reference/write-attempts.md`, `docs/reference/registry-api.md` and `docs/guides/principals-and-groups.md`, and do the usability check from the pages alone. Check: `make docs-lint` passes

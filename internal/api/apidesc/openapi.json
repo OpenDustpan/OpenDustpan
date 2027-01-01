@@ -10717,6 +10717,9 @@
           },
           "unpacked": {
             "$ref": "#/components/schemas/RegistryLimit"
+          },
+          "unusedFileAge": {
+            "$ref": "#/components/schemas/RegistryLimit"
           }
         },
         "required": [
@@ -10725,7 +10728,8 @@
           "files",
           "manifest",
           "request",
-          "unpacked"
+          "unpacked",
+          "unusedFileAge"
         ],
         "type": "object"
       },

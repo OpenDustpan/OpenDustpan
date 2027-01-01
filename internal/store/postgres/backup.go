@@ -740,9 +740,8 @@ func pgEmptiedTables() []pgCopyTable {
 	)
 }
 
-// pgSweepTables lists the table of the place of the walk of the job artifact
-// sweep and the table of the holds on the content blobs of the registry: a
-// backup leaves them out, and a restore empties them.
+// pgSweepTables lists the cursors of the registry and job artifact sweeps
+// and the registry blob holds. A backup omits them and a restore clears them.
 func pgSweepTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
@@ -754,6 +753,11 @@ func pgSweepTables() []pgCopyTable {
 			table:   backup.TableRegistryBlobHolds,
 			columns: []string{pgColNamespaceID, pgColSHA256, pgColHolder, pgColPurpose, pgColExpiresAtMs},
 			orderBy: []string{pgColNamespaceID, pgColSHA256, pgColHolder},
+		},
+		{
+			table:   backup.TableRegistrySweepCursor,
+			columns: []string{"id", "after_key", pgColUpdatedAtMs},
+			orderBy: []string{"id"},
 		},
 	}
 }

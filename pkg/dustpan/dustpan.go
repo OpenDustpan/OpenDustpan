@@ -849,6 +849,9 @@ type Server struct {
 	// writeBackExecutor runs the deliver phases of write-back jobs. It is nil on
 	// a server that lacks one of its parts.
 	writeBackExecutor *writebacksvc.Service
+	// registrySweeper deletes the registry files that no release names: the
+	// schedule registry.blob-sweep. It is nil without the ports that it needs.
+	registrySweeper registrySweeper
 	// profilePurger purges the deleted profiles whose recovery window ended.
 	// Its zero value runs nothing: the server keeps no profiles.
 	profilePurger profilePurger
@@ -1500,7 +1503,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
 		components: cfg.components, nameLocks: nameLocksOf(cfg), storedSettings: newStoredSettingsStart(cfg),
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery, closeBuiltin: nil,
-		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
+		registrySweeper: workers.registry,
+		watch:           cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
 		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}
 
@@ -1517,6 +1521,7 @@ type assembleWorkersOut struct {
 	flush       func(context.Context)
 	reconciler  *job.Reconciler
 	sweeper     *job.ArtifactSweeper
+	registry    registrySweeper
 	cleaner     *writebacksvc.Cleaner
 	reviews     *writebacksvc.Reviews
 	reviewEnded *githostevent.ReviewEnded
@@ -1534,9 +1539,9 @@ type assembleWorkersOut struct {
 	adminWarnings *tempadminwarnsvc.Service
 }
 
-// assembleWorkers starts the background flushers and sweepers of assemble:
-// the denial flusher and the job reconciler with its artifact sweeper.
-func assembleWorkers(
+// newCoreWorkers starts the denial flusher, the job workers, the profile purger,
+// the item key cleaner and the source fetchers of assemble.
+func newCoreWorkers(
 	cfg *settings, svc services, observed *metrics.ServerMetrics,
 ) (assembleWorkersOut, error) {
 	flushDenials, err := denialFlusher(cfg, svc, observed)
@@ -1564,7 +1569,7 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	out := assembleWorkersOut{
+	return assembleWorkersOut{
 		cleaner:       nil,
 		reviews:       nil,
 		reviewEnded:   nil,
@@ -1576,9 +1581,26 @@ func assembleWorkers(
 		flush:         flushDenials,
 		reconciler:    reconciler,
 		sweeper:       artifactSweeper,
+		registry:      nil,
 		notifier:      nil,
 		fetches:       fetches, sourceSweeper: nil,
+	}, nil
+}
+
+// assembleWorkers starts the background flushers and sweepers of assemble:
+// the denial flusher and the job reconciler with its artifact sweeper.
+func assembleWorkers(
+	cfg *settings, svc services, observed *metrics.ServerMetrics,
+) (assembleWorkersOut, error) {
+	out, err := newCoreWorkers(cfg, svc, observed)
+	if err != nil {
+		return assembleWorkersOut{}, err
 	}
+
+	if sweepErr := out.configureRegistrySweep(cfg); sweepErr != nil {
+		return assembleWorkersOut{}, sweepErr
+	}
+
 	if sweepErr := out.setSourceSweeper(cfg, svc); sweepErr != nil {
 		return assembleWorkersOut{}, sweepErr
 	}
