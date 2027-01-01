@@ -91,8 +91,8 @@ type Config struct {
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
-	// OnAuditFailure, when set, runs once for each refusal whose entry could not
-	// be written, so the server can count it.
+	// OnAuditFailure, when set, counts failures to write a refusal or a
+	// handoff replacement entry.
 	OnAuditFailure func()
 	// DenialLimiter bounds the audit entries of refused requests. The server
 	// gives every adapter the same limiter, so its bound on keys holds for all
@@ -229,6 +229,7 @@ type Handler struct {
 	stopping      <-chan struct{}
 	pollRate      *limiter
 	sessionRate   *limiter
+	handoffRate   *limiter
 	polls         sync.Map
 	ignored       ignoredLog
 	mux           *patternMux
@@ -413,6 +414,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		stopping:            cfg.Stopping,
 		pollRate:            newLimiter(pollLimit),
 		sessionRate:         newLimiter(sessionLimit),
+		handoffRate:         newLimiter(handoffLimit),
 		polls:               sync.Map{},
 		ignored:             ignoredLog{mu: sync.Mutex{}, seen: nil},
 		mux:                 newPatternMux(),

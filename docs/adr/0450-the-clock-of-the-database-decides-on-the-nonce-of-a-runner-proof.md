@@ -1,12 +1,14 @@
 # 450. The clock of the database decides on the nonce of a runner proof
 
-Status: accepted · 2026-12-22. Decisions of the lead, marked "(lead)". No text of the project owner on these points is on record.
+Status: accepted · 2026-12-22. Decisions of the lead, marked "(lead)". No text of the project owner on these points is on record. The owner approved every decision of ADR 131, and this ADR keeps the values of its decision 13.
 
 Changes:
 
 - Extends ADR 131 decision 13: the clock of the database decides when a nonce ends, and the server refuses a proof after that time. No value of the decision changes.
 - Changes ADR 133 decision 5: the clocks of the instances have no bound for the protection against a replay.
 - Extends ADR 133 decision 9: a handoff token that replaces an earlier one writes an audit entry.
+
+The lead decided this on 2026-12-22, and the owner can change it.
 
 ## Context
 
@@ -37,16 +39,26 @@ No audit entry told the operator that this happened.
    whose expiry passed at the time of decision 1. If a nonce is gone, a later use
    reads a later time, so decision 2 refuses its proof.
 4. **The proof window stays (lead).** Each instance still refuses a proof more than
-   60 seconds from its own clock. This is a separate layer, and neither layer
-   relies on the other.
+   60 seconds from its own clock. This is a separate check. It adds protection only
+   when the instance has another clock than the database. With SQLite, or with
+   PostgreSQL on the same host, one clock drives both checks.
 5. **A refused nonce writes a denied entry (lead).** A replay or a stale proof of a
    verified runner writes the action `runner.request.refused` with the reason
    `nonce-replay` or `proof-stale`. A session exchange writes
-   `runner.session.refused`, as before, and has the new reason `proof-stale`.
+   `runner.session.refused`, as before, and has the new reason `proof-stale`. The
+   limit of repeated entries counts each reason on its own, so a stale proof hides
+   no replay.
 6. **A replaced handoff token writes an entry (lead).** The entry
    `handoff-replaced` names the runner, the operation, the kind of the session,
    and the state and the expiry of the earlier token. The state is `good`,
-   `expired` or `used`. The entry never holds a token or its hash.
+   `expired` or `used`. The entry never holds a token or its hash. The store
+   writes the entry in the transaction of the replacement. When the entry cannot
+   be written, nothing changes and the earlier token stays.
+7. **A claim has a limit of handoff requests (lead).** Each instance accepts 2
+   requests in one second for one claim and one kind of session. It refuses the
+   next one with 429 `rate-limited` before it writes a token or an entry, and
+   writes a denied entry `runner.handoff.refused`. So the limit bounds the entries
+   of decision 6, and no replacement is without its entry.
 
 ## What stays of ADR 131 decision 13
 
@@ -88,10 +100,15 @@ accepted a replay with no sign.
 - The protection against a replay does not depend on the clocks of the instances.
 - The rule relies on a database clock that does not go back. If the clock goes
   back after a delete, for example at a failover of the database to a host that
-  is behind, a deleted nonce can pass this check. The proof window of each
-  instance then still limits the replay.
+  is behind, a deleted nonce can pass this check. The proof window then limits the
+  replay only if the clock of the instance did not go back too. When one clock
+  drives the instance and the database, no other check stops the replay.
+- A failover to an asynchronous replica can lose a nonce that the database
+  committed just before. The same proof then works again until its window ends.
+- The protection starts when all instances run the version with this rule. During
+  a rolling upgrade, an instance with the earlier version still deletes nonces on
+  its own clock.
 - The expiry of a handoff token and the proof window stay on the clock of the
   instance.
-- The entry `handoff-replaced` comes after the replacement. When the append
-  fails, the answer is an error with no token, and the server logs the failure.
-  The earlier token stays void.
+- A handoff request now takes the lock of the namespace row, as the other changes
+  of a runner do, and the store refuses a request with a stale fence.

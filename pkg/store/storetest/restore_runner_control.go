@@ -217,8 +217,16 @@ func issueRunnerCredentials(
 		UsedAt: time.Time{},
 	}
 
-	if _, issueErr := ports.Sessions.IssueHandoffToken(ctx, token, claimed.Claim); issueErr != nil {
-		t.Fatalf("issue the handoff token of the runner credentials: %v", issueErr)
+	ns, err := s.GetNamespace(ctx, pool.Namespace)
+	if err != nil {
+		t.Fatalf("read the namespace of the runner credentials: %v", err)
+	}
+
+	// The claim has no earlier token, so the store asks for no entry.
+	noReplacement := func(runner.HandoffReplacement) []audit.Entry { return nil }
+	err = ports.Sessions.IssueHandoffToken(ctx, token, claimed.Claim, ns.Fence(), noReplacement)
+	if err != nil {
+		t.Fatalf("issue the handoff token of the runner credentials: %v", err)
 	}
 
 	session, err := ports.Sessions.OpenSession(
