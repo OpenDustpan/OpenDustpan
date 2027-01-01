@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // jobPulumiProgram has a secret, so that the CLI asks the server to decrypt in a
@@ -141,6 +143,16 @@ func jobTokenOfAStack(t *testing.T, env *e2e.Env) stackJob {
 	createStack(ctx, t, env, jobPulumiStack)
 
 	started := startExportJob(ctx, t, env)
+
+	// The fake runner never renews its claim. Keep the same token live
+	// through all four CLI calls, even on a busy host.
+	status, answer, err = env.APIStatus(ctx, http.MethodPatch,
+		"/api/dustpan/v1/namespaces/"+e2e.Namespace+"/runner-pools/"+jobsPool,
+		`{"lease":`+strconv.FormatInt(runner.MaxLease.Milliseconds(), 10)+`}`)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("set the lease of the pool = %d, %v: %s", status, err, answer)
+	}
+
 	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, started.pool, "builder-1")
 
 	work := fake.Poll(ctx, t, pollWait)

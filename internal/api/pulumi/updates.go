@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/holdername"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/token"
@@ -655,12 +656,7 @@ func (h *Handler) auditItemKeyRefusal(r *http.Request, call LeaseCall) {
 		return
 	}
 
-	p := identity.Principal{
-		Subject: u.CreatedBy, DisplayName: "", Admin: false, TokenID: u.TokenID, TokenExpiresAt: time.Time{},
-		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
-	}
-
-	entry := requestEntry(r, p, obj, auditDetail{
+	entry := requestEntry(r, leaseHolder(u), obj, auditDetail{
 		at:         time.Now().UTC(),
 		action:     string(identity.ActionUnitWrite),
 		version:    call.ID.String(),
@@ -674,6 +670,63 @@ func (h *Handler) auditItemKeyRefusal(r *http.Request, call LeaseCall) {
 	if err := h.appendEntry(ctx, entry); err != nil {
 		h.failAudit(ctx)
 	}
+}
+
+// leaseHolder returns the principal that an audit entry of a lease request names: the
+// creator, the access token and the job of the update. A lease request has no other
+// caller. The principal authorizes nothing.
+func leaseHolder(u stack.Update) identity.Principal {
+	p := identity.Principal{
+		Subject: u.CreatedBy, DisplayName: "", Admin: false, TokenID: u.TokenID, TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: u.JobID,
+	}
+
+	if u.JobID != "" {
+		p.Credential = identity.CredentialJobToken
+	}
+
+	return p
+}
+
+// auditJobLeaseRefusal writes the denied entry of a job that may not use the lease of
+// its update. The refusal stays when the entry is lost: a lost entry is logged and
+// counted.
+func (h *Handler) auditJobLeaseRefusal(r *http.Request, l leaseRefusal) {
+	call := l.call
+	ctx := r.Context()
+
+	obj, err := unitObject(call.Ref)
+	if err != nil {
+		h.failAudit(ctx)
+
+		return
+	}
+
+	// The recorder writes no entry without a subject, so an update with no creator is
+	// a lost entry too.
+	u, err := h.updates.Get(ctx, call.Ref, call.ID)
+	if err != nil || u.CreatedBy == "" {
+		h.failAudit(ctx)
+
+		return
+	}
+
+	// The update keeps its creator, and not the starter of the job. The two can differ,
+	// so the reason says what the subject is. The code keeps these refusals out of the
+	// window of the refusals that the creator causes.
+	// Each request kind has its own window so a renewal cannot hide a state write.
+	// The recorder logs and counts an entry that it cannot write.
+	h.guard.RecordVersion(ctx, r, leaseHolder(u), refusal.Denial{
+		Action: identity.ActionUnitWrite,
+		Object: obj,
+		Reason: "refused " + string(l.request) + " on the job lease. " +
+			"Here the subject is the creator of the update.",
+		ReasonWithin: nil,
+		Window:       0,
+	}, refusal.VersionKey{
+		Hint:    refusal.KeyHint{Code: "job_lease/" + string(l.request), ByClient: false},
+		Version: call.ID.String(),
+	})
 }
 
 // completeUpdate ends the update with the status its client reports.
