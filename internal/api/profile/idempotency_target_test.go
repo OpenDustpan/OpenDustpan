@@ -43,6 +43,7 @@ func TestAKeyOnAProfileWritesOnlyToTheProfileItRead(t *testing.T) {
 
 	target := base + "/deploy"
 	calls := map[string]request{
+		"absent": send("admin", http.MethodDelete, target, ""),
 		"delete": send("admin", http.MethodDelete, target, ""),
 		"tag":    send("admin", http.MethodPut, target+"/tags/prod", `{"revision":1}`),
 		"open":   send("admin", http.MethodPost, target+"/open", `{"consumer":"api"}`),
@@ -68,12 +69,16 @@ func TestAKeyOnAProfileWritesOnlyToTheProfileItRead(t *testing.T) {
 				return idem
 			})
 
-			f.create(t, "deploy", minimalDoc)
+			if name != "absent" {
+				f.create(t, "deploy", minimalDoc)
+			}
 
 			var next profileWire
 
 			swap = func() {
-				wantCode(t, "delete", f.do(t, send("admin", http.MethodDelete, target, "")), http.StatusNoContent)
+				if name != "absent" {
+					wantCode(t, "delete", f.do(t, send("admin", http.MethodDelete, target, "")), http.StatusNoContent)
+				}
 				next = f.create(t, "deploy", minimalDoc)
 			}
 

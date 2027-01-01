@@ -491,6 +491,13 @@ func TestErrorsBelowPass(t *testing.T) {
 		t.Errorf("read all = %v; io.ReadAll knows only the exact io.EOF as the end", err)
 	}
 
+	wrapped := fmt.Errorf("incomplete body: %w", io.EOF)
+	w = watch(t, io.MultiReader(strings.NewReader("{}"), iotest.ErrReader(wrapped)))
+	recheck.Add(w.r.Context(), checkOf(func() error { return errGone }))
+	if _, err := io.ReadAll(w.r.Body); !errors.Is(err, wrapped) || len(w.refused) != 0 {
+		t.Errorf("wrapped end = %v with %d refusals, want the read error alone", err, len(w.refused))
+	}
+
 	w = watch(t, iotest.ErrReader(errBroken))
 	recheck.Add(w.r.Context(), checkOf(func() error { return errGone }))
 

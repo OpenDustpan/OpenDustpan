@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -45,6 +46,8 @@ func variableRun(t *testing.T, f *fakeServer, script string) runConfig {
 	t.Helper()
 
 	cfg := tofuConfig(t, f, script)
+	run.ReadFileSetVersion(cfg.Config)
+	f.version = runner.FileSetAssignmentVersion
 	f.assignment.Phase = "plan"
 
 	return cfg
@@ -413,5 +416,30 @@ func TestRefusedGitRequestHidesAVariable(t *testing.T) {
 
 	if strings.Contains(cfg.messages.String(), "acme/other") {
 		t.Errorf("the log of the launcher holds the variable: %q", cfg.messages.String())
+	}
+}
+
+func TestVariablesNeedFileSetVersion(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(tofuPlanStep())
+	giveVariables(f, nil)
+	f.version = runner.AssignmentVersion
+	asked := false
+	f.variables = func() *session.Response {
+		asked = true
+
+		return refusal(400, protocol.ErrorInvalid)
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+	if asked || len(f.begun) != 0 || f.finish == nil || f.finish.Succeeded ||
+		!strings.Contains(f.finish.Message, "cannot have run variables") {
+		t.Errorf(
+			"asked %t, steps %q, finish %+v, want a refusal before the first request for variables",
+			asked,
+			f.begun,
+			f.finish,
+		)
 	}
 }

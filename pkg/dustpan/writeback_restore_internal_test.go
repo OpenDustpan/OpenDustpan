@@ -8,11 +8,19 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/backup"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
-const restoreCollection = "/api/dustpan/v1/restores"
+const (
+	// A restore also takes a backup. Its database swap can delay renewal
+	// past the default lease on a busy runner.
+	copyLimit = 2 * time.Minute
+
+	restoreCollection = "/api/dustpan/v1/restores"
+	backupCollection  = "/api/dustpan/v1/backups"
+)
 
 // restoredCopy is a second installation that restored the backup of the first
 // one with the same Git host connection. It is still in maintenance mode. In
@@ -43,25 +51,27 @@ func newRestoredCopy(t *testing.T) *restoredCopy {
 	// Delivery starts a background review read on the source. It can reach
 	// the shared Git host during the restore and look like a call from the
 	// copy. Only the copy should run that watcher in this test.
-	c.first = newWriteBackWorld(t, func(srv *Server) {
+	// Start only the write-back loops. Unrelated scheduled work on the two
+	// installations would contend with the backup and the database swap.
+	c.first = writeBackWorldWithLoops(t, (*Server).startWriteBack, func(srv *Server) {
 		srv.writeBackExecutor, srv.writeBackReviews = nil, nil
 	}, WithBackupTarget(target, "dir:test"))
-	c.first.startBackupWorker(t)
 
-	var backupID string
+	var backupID backup.ID
 
 	c.first.committed = func() {
-		backupID = c.first.background(t, "/api/dustpan/v1/backups", "{}")
+		backupID = c.first.backupCopy(t)
 	}
 	c.id, c.branch = c.first.deliver(t)
 
-	c.second = newWriteBackWorld(t, func(srv *Server) { srv.writeBackExecutor = nil },
+	c.second = writeBackWorldWithLoops(t, (*Server).startWriteBack, func(srv *Server) {
+		srv.writeBackExecutor = nil
+	}, WithOperationLease(copyLimit),
 		WithBackupTarget(target, "dir:test"), WithGitHostRootCAs(c.first.fake.CertPool()))
-	c.second.startBackupWorker(t)
 
 	c.second.request(t, http.MethodPost, "/api/dustpan/v1/maintenance/enter", "{}", http.StatusOK)
 	c.first.fake.ResetRequests()
-	c.second.background(t, restoreCollection, `{"backupID":"`+backupID+`"}`)
+	c.second.restoreCopy(t, backupID)
 
 	var mode struct {
 		State string `json:"state"`
@@ -75,105 +85,71 @@ func newRestoredCopy(t *testing.T) *restoredCopy {
 	return &c
 }
 
-// startBackupWorker runs backups and restores until the test ends.
-func (w *abandonWorld) startBackupWorker(t *testing.T) {
+// backupCopy captures the job between the commit and the review request.
+// Await runs the accepted backup through the same runner as the worker.
+func (w *abandonWorld) backupCopy(t *testing.T) backup.ID {
 	t.Helper()
 
-	ctx, cancel := context.WithCancel(t.Context())
-	wait := w.srv.startBackupWorker(ctx)
+	id, err := backup.ParseID(w.startCopyOperation(t, backupCollection, "{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), abandonWait)
+	defer cancel()
+	if _, err = w.srv.backups.Await(ctx, id); err != nil {
+		t.Fatalf("run backup %s: %v", id, err)
+	}
+	w.checkCopyOperation(t, backupCollection, id.String(), "")
 
-	t.Cleanup(func() {
-		cancel()
-		wait()
-	})
+	return id
 }
 
-// background starts a backup or a restore, waits for its end and returns its ID.
-func (w *abandonWorld) background(t *testing.T, path, body string) string {
+// restoreCopy lets the worker finish before the status GET. During the
+// database swap the GET can return 503 or block until the poll deadline.
+// The restore also runs its own backup, so give it a separate bound.
+func (w *abandonWorld) restoreCopy(t *testing.T, backupID backup.ID) {
+	t.Helper()
+
+	body := `{"backupID":"` + backupID.String() + `"}`
+	id, err := backup.ParseRestoreID(w.startCopyOperation(t, restoreCollection, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), copyLimit)
+	defer cancel()
+	if err = w.srv.restores.RunOnce(ctx); err != nil {
+		t.Fatalf("run restore %s: %v", id, err)
+	}
+	w.checkCopyOperation(t, restoreCollection, id.String(), backupID.String())
+}
+
+func (w *abandonWorld) startCopyOperation(t *testing.T, path, body string) string {
+	t.Helper()
+
+	var start struct {
+		ID string `json:"id"`
+	}
+	answer := w.request(t, http.MethodPost, path, body, http.StatusAccepted)
+	if err := json.Unmarshal(answer, &start); err != nil {
+		t.Fatalf("start %s: %v", path, err)
+	}
+	return start.ID
+}
+
+// RunOnce reports claim errors. The record carries the actual outcome.
+func (w *abandonWorld) checkCopyOperation(t *testing.T, path, id, backupID string) {
 	t.Helper()
 
 	var got struct {
-		ID      string `json:"id"`
-		State   string `json:"state"`
-		EndedAt string `json:"endedAt"`
+		ID       string `json:"id"`
+		State    string `json:"state"`
+		EndedAt  string `json:"endedAt"`
+		BackupID string `json:"backupID"`
 	}
-
-	answer := w.request(t, http.MethodPost, path, body, http.StatusAccepted)
-	if err := json.Unmarshal(answer, &got); err != nil {
-		t.Fatalf("decode the start of %s: %v", path, err)
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), abandonWait)
-	defer cancel()
-
-	const interval = 50 * time.Millisecond
-	tick := time.NewTimer(interval)
-	defer tick.Stop()
-	poll := path + "/" + got.ID
-
-	for got.State != "succeeded" {
-		select {
-		case <-ctx.Done():
-			t.Fatalf("%s did not complete: %v: %s", path, ctx.Err(), answer)
-		case <-tick.C:
-		}
-
-		status, header, bodyBytes := w.exchange(ctx, t, http.MethodGet, poll, "")
-		answer = bodyBytes
-		if restoreGap(path, status, header, answer) {
-			tick.Reset(5 * time.Second)
-			continue
-		}
-		if status != http.StatusOK {
-			t.Fatalf("GET %s = %d %s, want %d", poll, status, answer, http.StatusOK)
-		}
-		tick.Reset(interval)
-		if err := json.Unmarshal(answer, &got); err != nil {
-			t.Fatalf("decode %s: %v", path, err)
-		}
-	}
-
-	return got.ID
-}
-
-// restoreGap accepts only the documented database gap during the restore swap.
-func restoreGap(path string, status int, header http.Header, answer []byte) bool {
-	if path != restoreCollection || status != http.StatusServiceUnavailable || header.Get("Retry-After") != "5" {
-		return false
-	}
-	var problem struct {
-		Code string `json:"errorCode"`
-	}
-	return json.Unmarshal(answer, &problem) == nil && problem.Code == "namespace.unavailable"
-}
-
-func TestRestoreGap(t *testing.T) {
-	t.Parallel()
-	const gap = `{"errorCode":"namespace.unavailable"}`
-	for name, tc := range map[string]struct {
-		path        string
-		status      int
-		retry, body string
-		want        bool
-	}{
-		"swap":          {restoreCollection, 503, "5", gap, true},
-		"backup":        {"/api/dustpan/v1/backups", 503, "5", gap, false},
-		"status":        {restoreCollection, 500, "5", gap, false},
-		"missing delay": {restoreCollection, 503, "", gap, false},
-		"other delay":   {restoreCollection, 503, "1", gap, false},
-		"other error":   {restoreCollection, 503, "5", `{"errorCode":"other"}`, false},
-		"malformed":     {restoreCollection, 503, "5", "{", false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			header := make(http.Header)
-			if tc.retry != "" {
-				header.Set("Retry-After", tc.retry)
-			}
-			if got := restoreGap(tc.path, tc.status, header, []byte(tc.body)); got != tc.want {
-				t.Fatalf("restore gap = %t, want %t", got, tc.want)
-			}
-		})
+	answer := w.request(t, http.MethodGet, path+"/"+id, "", http.StatusOK)
+	if err := json.Unmarshal(answer, &got); err != nil || got.ID != id ||
+		got.State != "succeeded" || got.EndedAt == "" || got.BackupID != backupID {
+		t.Fatalf("GET %s/%s = %+v, error %v, want success for backup %q", path, id, got, err, backupID)
 	}
 }
 
@@ -197,6 +173,19 @@ func TestRestoredCopyClosesTheReviewRequest(t *testing.T) {
 	c := newRestoredCopy(t)
 	c.leave(t)
 	c.second.cleaned(t, c.id, job.CleanupDeleted)
+
+	// A branch deletion can close the review request too. Check that the
+	// restored copy explicitly closed it through the Git host.
+	const review = "/repos/" + abandonRepo + "/pulls/1"
+	closed := 0
+	for _, req := range c.first.fake.Requests() {
+		if req.Method == http.MethodPatch && req.URI == review && req.Status == http.StatusOK {
+			closed++
+		}
+	}
+	if closed != 1 {
+		t.Errorf("the copy closed the review request %d times, want once", closed)
+	}
 
 	if _, err := c.first.fake.Head(abandonRepo, c.branch); err == nil {
 		t.Fatal("the branch still exists, want that the cleanup of the copy deleted it")
