@@ -388,7 +388,17 @@ func (h *Handler) serveKeyed(
 		Build:        rt.Answer(obj),
 		SecretAnswer: rt.SecretAnswer,
 		Required:     false,
-		Serve:        func(w http.ResponseWriter, r *http.Request) { rt.Serve(w, r, p, obj) },
+		Serve: func(w http.ResponseWriter, r *http.Request) {
+			// A replay of a delete can succeed after the profile is gone. A fresh
+			// write must never follow a name that appeared during the lookup.
+			if _, valid := pathRef(r); valid && rt.Path != restorePath && !obj.IsProfile() {
+				h.writeError(r.Context(), w, profile.ErrNotFound)
+
+				return
+			}
+
+			rt.Serve(w, r, p, obj)
+		},
 	})
 	if err != nil {
 		h.writeError(ctx, w, err)
