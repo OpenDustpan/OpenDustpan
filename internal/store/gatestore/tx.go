@@ -448,7 +448,7 @@ func requireTarget(ctx context.Context, tx Tx, scope gate.Scope) error {
 	}
 
 	want := scope.ExpectedID()
-	if want == "" {
+	if want == "" && !scope.ExpectsNoCollection() {
 		return nil
 	}
 
@@ -457,7 +457,7 @@ func requireTarget(ctx context.Context, tx Tx, scope gate.Scope) error {
 		return err
 	}
 
-	if ok && id == want {
+	if (scope.ExpectsNoCollection() && !ok) || (ok && want != "" && id == want) {
 		return nil
 	}
 
