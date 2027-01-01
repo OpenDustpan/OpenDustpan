@@ -124,13 +124,27 @@ a proxy of a sound provider that reads the same header. It also does this for a
 damaged provider with `"enabled": false`. It writes an ERROR line and one audit
 entry with the reason.
 
-A damaged provider is not a way to sign in. While the setting
-`signIn.localPassword.enabled` is `false`, the server refuses each change that
-takes away the last sound provider. It also refuses to restore a backup that has
-this setting at `false` and only damaged providers. When the setting is empty (the
-default), the server does not refuse these changes, but the password sign-in stays
-off while an enabled damaged provider is there. So repair or
-disable the damaged provider before you disable the last sound one.
+A provider is damaged when its stored settings do not pass the checks of the
+server. The API then gives the reason in `damage`. These two providers are not
+damaged, and the server counts them as sound:
+
+- a provider with a client secret that the server cannot decrypt
+- a provider that is down or that the server cannot reach
+
+A damaged provider is not a way to sign in, and the password sign-in stays off
+while an enabled damaged provider is there. So the server refuses the disable and
+the `DELETE` of the last sound provider while an enabled damaged one stays. It
+answers 409 with `local-user.no-sign-in-path`, for each value of the setting
+`signIn.localPassword.enabled`. First repair or disable the damaged provider, or
+add another sound provider. The server never refuses the disable of the damaged
+provider for this reason. Only a temporary administrator can disable the last
+sound provider in this state. The request must change nothing else, and the
+setting must not be `false`.
+
+While the setting is `false`, the server also refuses each other change that
+takes away the last sound provider, and the restore of a backup that has only
+damaged providers. When the setting is not `false`, the server restores such a
+backup.
 
 A damaged provider does not turn the password sign-in on. It still counts as an
 identity provider of the installation, so damage alone never makes a password

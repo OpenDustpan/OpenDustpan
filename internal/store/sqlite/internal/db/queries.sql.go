@@ -2986,22 +2986,7 @@ SELECT
             WHERE m.group_id = g.subject_id AND m.principal_id = p.id
               AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
     )
-    AND (
-      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
-        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
-      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
-        AND CAST(?2 AS TEXT) = ''
-        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
-        AND CASE WHEN CAST(?3 AS TEXT) <> '' THEN CAST(?3 AS TEXT) <> 'false'
-          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(?4 AS TEXT) AND st.key = CAST(?5 AS TEXT) AND st.value = 'false') END)
-      OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
-        AND instr(p.subject, ':') > 1
-        AND (instr(CAST(?2 AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
-          OR EXISTS (
-            SELECT 1 FROM sign_in_providers sp
-            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
-          )))
-    )
+    AND instr(CAST(?2 AS TEXT), char(10) || p.id || char(10)) > 0
   ), 0) AS INTEGER) AS lasting
 FROM principals p
 WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
@@ -3017,11 +3002,8 @@ WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS
 `
 
 type CountSiteAdministratorsParams struct {
-	Role                string
-	ConfiguredProviders string
-	StaticPassword      string
-	ServerScope         string
-	PasswordSetting     string
+	Role      string
+	CanSignIn string
 }
 
 type CountSiteAdministratorsRow struct {
@@ -3036,27 +3018,12 @@ type CountSiteAdministratorsRow struct {
 // counts: a service principal can hold the role, but every route that makes a
 // site administrator needs a fresh console session, which only a person has.
 //
-// lasting counts the holders that can sign in and whose role has no end:
-//   - no temporary administrator, and a grant with no end and no condition;
-//   - a break-glass account needs a passkey that is not suspended;
-//   - another local user needs such a passkey, or a password while the
-//     password sign-in is on and no identity provider exists: beside a
-//     provider, the server refuses each password sign-in. The demo user never
-//     counts;
-//   - each other person needs an identity provider with the ID in front of the
-//     colon of the subject: an enabled stored one, or one of the configuration.
-//
-// @configured_providers holds the IDs of the providers of the configuration,
-// each between two line feeds. @static_password is the static value of the
-// password sign-in, or empty: it wins over the stored value.
+// lasting counts the holders that can sign in and whose role has no end: no
+// temporary administrator, and a grant with no end and no condition.
+// @can_sign_in holds the IDs that ListSiteAdministratorsWithSignIn answers, each
+// between two line feeds.
 func (q *Queries) CountSiteAdministrators(ctx context.Context, arg CountSiteAdministratorsParams) (CountSiteAdministratorsRow, error) {
-	row := q.db.QueryRowContext(ctx, countSiteAdministrators,
-		arg.Role,
-		arg.ConfiguredProviders,
-		arg.StaticPassword,
-		arg.ServerScope,
-		arg.PasswordSetting,
-	)
+	row := q.db.QueryRowContext(ctx, countSiteAdministrators, arg.Role, arg.CanSignIn)
 	var i CountSiteAdministratorsRow
 	err := row.Scan(&i.Holders, &i.Lasting)
 	return i, err
@@ -26615,24 +26582,9 @@ func (q *Queries) ListJournalSequences(ctx context.Context, arg ListJournalSeque
 const listLastSiteAdministratorExpiries = `-- name: ListLastSiteAdministratorExpiries :many
 WITH admins AS (
   SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms, g.condition IS NOT NULL AS conditional,
-    (
-      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
-        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
-      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
-        AND CAST(?3 AS TEXT) = ''
-        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
-        AND CASE WHEN CAST(?4 AS TEXT) <> '' THEN CAST(?4 AS TEXT) <> 'false'
-          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(?5 AS TEXT) AND st.key = CAST(?6 AS TEXT) AND st.value = 'false') END)
-      OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
-        AND instr(p.subject, ':') > 1
-        AND (instr(CAST(?3 AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
-          OR EXISTS (
-            SELECT 1 FROM sign_in_providers sp
-            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
-          )))
-    ) AS can_sign_in
+    instr(CAST(?3 AS TEXT), char(10) || p.id || char(10)) > 0 AS can_sign_in
   FROM principals p
-  JOIN grants g ON g.role = ?7 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+  JOIN grants g ON g.role = ?4 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
     AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
       OR (g.subject_kind = 'group' AND EXISTS (
         SELECT 1 FROM group_members m
@@ -26662,13 +26614,10 @@ ORDER BY t.expires_at_ms, t.principal_id
 `
 
 type ListLastSiteAdministratorExpiriesParams struct {
-	NowMs               int64
-	UntilMs             int64
-	ConfiguredProviders string
-	StaticPassword      string
-	ServerScope         string
-	PasswordSetting     string
-	Role                string
+	NowMs     int64
+	UntilMs   int64
+	CanSignIn string
+	Role      string
 }
 
 // The records of temporary administrators that end after now and at or before
@@ -26677,19 +26626,16 @@ type ListLastSiteAdministratorExpiriesParams struct {
 // rule for who is a site administrator. A person does not count after the
 // expiry of the record when the own temporary record of the person ended or ends
 // by then, when the grant of the person ends by then or has a condition, or when
-// the person cannot sign in. can_sign_in is the sign-in part of lasting in
-// CountSiteAdministrators: change both together. A temporary administrator needs
-// no sign-in, because the host command gives it a token. The query does not read
-// the token: a temporary administrator with a revoked token still counts, and its
-// own expiry gives a warning later.
+// the person cannot sign in. @can_sign_in holds the IDs that
+// ListSiteAdministratorsWithSignIn answers, each between two line feeds. A
+// temporary administrator needs no sign-in, because the host command gives it a
+// token. The query does not read the token: a temporary administrator with a
+// revoked token still counts, and its own expiry gives a warning later.
 func (q *Queries) ListLastSiteAdministratorExpiries(ctx context.Context, arg ListLastSiteAdministratorExpiriesParams) ([]TempAdmin, error) {
 	rows, err := q.db.QueryContext(ctx, listLastSiteAdministratorExpiries,
 		arg.NowMs,
 		arg.UntilMs,
-		arg.ConfiguredProviders,
-		arg.StaticPassword,
-		arg.ServerScope,
-		arg.PasswordSetting,
+		arg.CanSignIn,
 		arg.Role,
 	)
 	if err != nil {
@@ -30790,6 +30736,73 @@ func (q *Queries) ListSignInProviders(ctx context.Context) ([]SignInProvider, er
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSiteAdministratorsWithSignIn = `-- name: ListSiteAdministratorsWithSignIn :many
+SELECT p.id
+FROM principals p
+WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.role = CAST(?1 AS TEXT) AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+      AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+        OR (g.subject_kind = 'group' AND EXISTS (
+          SELECT 1 FROM group_members m
+          JOIN principal_groups pg ON pg.id = m.group_id
+          WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+            AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL))))
+  AND (
+    (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+      AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
+    OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
+      AND CAST(?2 AS INTEGER) = 1)
+    OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+      AND instr(p.subject, ':') > 1
+      AND instr(CAST(?3 AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0)
+  )
+ORDER BY p.id
+`
+
+type ListSiteAdministratorsWithSignInParams struct {
+	Role           string
+	PasswordSignIn int64
+	Providers      string
+}
+
+// The one rule for which holder of the role @role can sign in. The count of
+// CountSiteAdministrators and the warning of ListLastSiteAdministratorExpiries
+// take the answer of this query, so they cannot differ:
+//   - a break-glass account needs a passkey that is not suspended;
+//   - another local user needs such a passkey, or a password while
+//     @password_sign_in is true. The demo user never counts;
+//   - each other person needs an identity provider with the ID in front of the
+//     colon of the subject in @providers.
+//
+// @providers holds the IDs of the providers that can sign a person in, each
+// between two line feeds. SQL cannot tell a damaged provider from a sound one, so
+// the caller gives both values from the providers that it read in the same
+// transaction.
+func (q *Queries) ListSiteAdministratorsWithSignIn(ctx context.Context, arg ListSiteAdministratorsWithSignInParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listSiteAdministratorsWithSignIn, arg.Role, arg.PasswordSignIn, arg.Providers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
