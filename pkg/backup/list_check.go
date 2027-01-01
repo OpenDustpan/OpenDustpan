@@ -49,7 +49,7 @@ func (c checkedLists) registryFiles() (*listReader[registryLine], error) {
 //   - Each registry file has its blob in the blobs, not sealed, with the same
 //     size and SHA-256, or in the damaged blobs, with the same size.
 //   - Each damaged registry file has its release in the registry files.
-//   - The registry files of a namespace do not go above the size limits of a
+//   - Each registry file stays within the size limit of a
 //     restore.
 func checkLists(
 	ctx context.Context, target blob.Store, prefix attemptPrefix, lists backupLists, limits backupLimits,
@@ -75,8 +75,6 @@ type listCheck struct {
 	unverified map[string]bool
 	file       registryLine
 	fileKey    string
-	namespace  string
-	total      int64
 	more       bool
 }
 
@@ -98,7 +96,7 @@ func newListCheck(ctx context.Context, lists checkedLists) (*listCheck, error) {
 
 	c := &listCheck{
 		files: files, named: named, unverified: unverified,
-		file: registryLine{}, fileKey: "", namespace: "", total: 0, more: false,
+		file: registryLine{}, fileKey: "", more: false,
 	}
 
 	return c, c.nextFile(ctx)
@@ -178,15 +176,9 @@ func (c *listCheck) nextFile(ctx context.Context) error {
 		return err
 	}
 
-	if c.file.Namespace != c.namespace {
-		c.namespace, c.total = c.file.Namespace, 0
-	}
-
-	if err := checkRegistryFileSize(c.file.Size, c.total); err != nil {
+	if err := checkRegistryFileSize(c.file.Size); err != nil {
 		return fmt.Errorf("registry file %q: %w: %w", truncateKey(c.fileKey), err, ErrCorrupt)
 	}
-
-	c.total += c.file.Size
 
 	return nil
 }

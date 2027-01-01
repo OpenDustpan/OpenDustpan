@@ -652,9 +652,8 @@ func TestCheckListsRefusesHostileLists(t *testing.T) {
 	}
 }
 
-// TestCheckListsLimitsTheFilesOfANamespace proves that the files of one
-// namespace have a limit, and that the next namespace starts at 0.
-func TestCheckListsLimitsTheFilesOfANamespace(t *testing.T) {
+// TestCheckListsLimitsEachFile checks the streaming restore limit per file.
+func TestCheckListsLimitsEachFile(t *testing.T) {
 	t.Parallel()
 
 	files := func(namespaces ...string) goodEntries {
@@ -677,10 +676,17 @@ func TestCheckListsLimitsTheFilesOfANamespace(t *testing.T) {
 	}
 
 	r = newPartsRig(t)
-	if err := r.check(t.Context(), r.lists(t, files(partsNS, partsNS, partsNS, partsNS, partsNS))); !errors.Is(
-		err, ErrCorrupt,
-	) {
-		t.Errorf("checkLists above the limit = %v, want ErrCorrupt", err)
+	entries := files(partsNS, partsNS, partsNS, partsNS, partsNS)
+	if err := r.check(t.Context(), r.lists(t, entries)); err != nil {
+		t.Errorf("five files at the per-file limit: %v", err)
+	}
+
+	r = newPartsRig(t)
+	entries = files(partsNS)
+	entries.files[0].Size++
+	entries.blobs[0].Size++
+	if err := r.check(t.Context(), r.lists(t, entries)); !errors.Is(err, ErrCorrupt) {
+		t.Errorf("one oversized file = %v, want ErrCorrupt", err)
 	}
 }
 

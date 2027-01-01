@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -386,4 +388,30 @@ func (r *listReader[E]) next(ctx context.Context) (E, bool, error) {
 	r.page = r.page[1:]
 
 	return entry, true, nil
+}
+
+// readLimitedKey reads one part and checks its length before decoding it.
+func readLimitedKey(ctx context.Context, store blob.Store, key blob.Key, size int64) ([]byte, error) {
+	if size < 0 || size == math.MaxInt64 {
+		return nil, fmt.Errorf("invalid part size %d: %w", size, ErrCorrupt)
+	}
+
+	r, err := store.Get(ctx, key)
+	if errors.Is(err, blob.ErrNotFound) {
+		return nil, fmt.Errorf("missing part %q: %w", key, ErrCorrupt)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open part %q: %w", key, err)
+	}
+
+	data, readErr := io.ReadAll(io.LimitReader(r, size+1))
+	if err := errors.Join(readErr, r.Close()); err != nil {
+		return nil, fmt.Errorf("read part %q: %w", key, err)
+	}
+
+	if int64(len(data)) != size {
+		return nil, fmt.Errorf("part %q does not match size %d: %w", key, size, ErrCorrupt)
+	}
+
+	return data, nil
 }
