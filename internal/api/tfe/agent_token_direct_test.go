@@ -141,6 +141,12 @@ func (s acceptingSessions) AuthenticateSignOut(
 	return s.Authenticate(ctx, k, e)
 }
 
+func (s acceptingSessions) AuthenticateAgain(ctx context.Context, k session.Secret) (session.Match, error) {
+	var none audit.Entry
+
+	return s.Authenticate(ctx, k, none)
+}
+
 // TestAgentTokenRouteTakesNoSessionCookie sends the agent token request with a
 // valid session cookie and no Authorization header, to a handler whose session
 // check accepts every cookie. The route is for tokens only: it answers 401,

@@ -152,10 +152,10 @@ func getTokenPolicy(
 // sets no field, or a period out of range, answers 400. The deprecated
 // disableBreakGlass field accepts only false: true answers 400.
 func changeTokenPolicy(
-	w http.ResponseWriter, r *http.Request, svc *accesstoken.Service, _ identity.Principal, e audit.Entry,
+	w http.ResponseWriter, r *http.Request, svc *accesstoken.Service, by identity.Principal, e audit.Entry,
 ) (principalResult, error) {
 	// A longer lifetime is a weaker setting, so the change needs a fresh sign-in.
-	if err := requireFresh(r); err != nil {
+	if err := requireFreshBody(r, by, e.Action, accesstoken.PolicyRef); err != nil {
 		return failed(accesstoken.PolicyRef), err
 	}
 

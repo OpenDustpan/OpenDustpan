@@ -66,7 +66,11 @@ func changeGroupTrust(write groupTrustWrite) principalOp {
 		object := principal.GroupRef(id)
 
 		// The read stops at the first byte, so it needs no size limit.
-		if n, err := io.ReadFull(r.Body, make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		//
+		// Defense in depth: a refusal of the caller after the body never matches
+		// io.EOF. The exact comparison stays so that no error that wraps io.EOF
+		// ends the body.
+		if n, err := io.ReadFull(r.Body, make([]byte, 1)); n != 0 || err != io.EOF {
 			return failed(object), errGroupTrustBody
 		}
 

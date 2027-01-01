@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -62,6 +63,19 @@ var (
 // nothing.
 var ErrEndedByTime = fmt.Errorf("%w: the session ended by time", identity.ErrUnauthenticated)
 
+// EndedError reports a session that authenticated the start of a request and is
+// not valid at the end of its body: it ended, or its owner cannot sign in any
+// more. It wraps identity.ErrUnauthenticated.
+type EndedError struct{ cause error }
+
+// Error implements error.
+func (e *EndedError) Error() string {
+	return "the session ended during the request: " + e.cause.Error()
+}
+
+// Unwrap returns the refusal of the second check.
+func (e *EndedError) Unwrap() error { return e.cause }
+
 // errNoSessions reports a Checker with no session service.
 var errNoSessions = errors.New("sessionauth: no session service")
 
@@ -71,9 +85,12 @@ var errNoSessions = errors.New("sessionauth: no session service")
 // audit entry e of the request when the session is of a break-glass account, and
 // returns session.ErrRequestUnrecorded when it cannot. AuthenticateSignOut is
 // Authenticate with no such entry, for the request that ends the session.
+// AuthenticateAgain is the second check of a request that Authenticate let pass.
+// It writes no entry at all: the caller writes the entry of its refusal.
 type Sessions interface {
 	Authenticate(ctx context.Context, secret session.Secret, e audit.Entry) (session.Match, error)
 	AuthenticateSignOut(ctx context.Context, secret session.Secret, e audit.Entry) (session.Match, error)
+	AuthenticateAgain(ctx context.Context, secret session.Secret) (session.Match, error)
 }
 
 // Checker checks the session cookie of a request.
@@ -171,6 +188,9 @@ func (c *Caller) SignIn() SignIn {
 // Each request of a break-glass session has its audit entry when Authenticate
 // returns with no error. An entry that the server cannot write returns
 // session.ErrRequestUnrecorded: answer 503 and do no work.
+//
+// The check runs again after the last byte of the body of r, see package recheck.
+// A refusal then is an EndedError.
 func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, error) {
 	if c == nil {
 		return c.resolve(r, nil)
@@ -191,13 +211,21 @@ func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, err
 		return identity.Principal{}, none, fmt.Errorf("%w: %w", session.ErrRequestUnrecorded, namespace.ErrUnavailable)
 	}
 
+	recheck.Add(r.Context(), recheck.Check{
+		Repeat: func() error { return c.repeat(r) },
+		Denied: nil, Caller: p, Action: session.ActionAuthenticate,
+		Object: session.FullRef(caller.Match.Owner.ID, caller.Match.Session.ID),
+		Reason: "",
+	})
+
 	return p, caller, nil
 }
 
 // AuthenticateSignOut is Authenticate for the route that ends the session of
 // the caller, and for no other route. A break-glass session passes with no
 // entry of the request, so that a person can end it while the server cannot
-// write one: the end of the session writes its own entry.
+// write one: the end of the session writes its own entry. It has no second check
+// after the body: the request can only end the session that it names.
 func (c *Checker) AuthenticateSignOut(r *http.Request) (identity.Principal, Caller, error) {
 	if c == nil {
 		return c.resolve(r, nil)
@@ -511,6 +539,18 @@ func (c *Checker) freshFact(r *http.Request, m *session.Match) (*session.AccessC
 
 // sessionLookup answers the session of a secret for the request of an entry.
 type sessionLookup func(ctx context.Context, secret session.Secret, e audit.Entry) (session.Match, error)
+
+// repeat is the second check of the session of r. It writes no entry.
+func (c *Checker) repeat(r *http.Request) error {
+	_, _, err := c.resolve(r, func(ctx context.Context, secret session.Secret, _ audit.Entry) (session.Match, error) {
+		return c.sessions.AuthenticateAgain(ctx, secret)
+	})
+	if errors.Is(err, identity.ErrUnauthenticated) {
+		return &EndedError{cause: err}
+	}
+
+	return err
+}
 
 // resolve resolves the session cookie of r to its owner with lookup. It is the
 // common part of Authenticate and AuthenticateSignOut.

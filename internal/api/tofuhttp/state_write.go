@@ -132,6 +132,12 @@ func (h *Handler) allowance(
 		return namespace.Overrides{}, err
 	}
 
+	// The rules asked for the right to write without the lock before the body, so
+	// the check runs again after it. A write under its own lock does not use it.
+	if allow.Unlocked && !holdsNamedLock(ws, c.request.URL.Query().Get("ID"), c.principal.Subject) {
+		h.guard.Repeat(ctx, c.request, c.principal, identity.ActionUnitWriteUnlocked, obj)
+	}
+
 	return allow, nil
 }
 

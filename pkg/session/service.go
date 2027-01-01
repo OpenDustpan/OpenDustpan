@@ -24,6 +24,9 @@ const (
 	// ActionRenew is the action of a renewal of a session after its person
 	// changed a credential.
 	ActionRenew = "session:renew"
+	// ActionAuthenticate is the audit action of a session that ended before the
+	// server read the complete body of a request. No role holds it.
+	ActionAuthenticate = "session:authenticate"
 	// ActionGenerationBumped is the action of a bump of the session
 	// generation of a person. Its changes name the cause and the new
 	// generation.
@@ -287,6 +290,14 @@ func (s *Sessions) AuthenticateSignOut(ctx context.Context, secret Secret, e aud
 	return s.resolve(ctx, secret, &e, admitSignOut)
 }
 
+// AuthenticateAgain is the second check of a request that Authenticate let pass
+// before, for example after the last byte of its body. It applies the same rules,
+// and it writes no audit entry: Authenticate wrote the entry of the request, and
+// the caller writes the entry of a refusal here.
+func (s *Sessions) AuthenticateAgain(ctx context.Context, secret Secret) (Match, error) {
+	return s.resolve(ctx, secret, nil, admitAgain)
+}
+
 // SignOut ends the session id with the reason ReasonSignOut. e is the
 // entry of the caller; SignOut sets its time, scope, kind, outcome and
 // object. It returns the errors of Store.EndSession.
@@ -473,8 +484,18 @@ type admission func(ctx context.Context, m *Match, e *audit.Entry, now time.Time
 // with no entry, because the end of the session writes its own.
 func admitSignOut(context.Context, *Match, *audit.Entry, time.Time) error { return nil }
 
+// admitAgain is the admission of the second check of a request: a break-glass
+// session needs its valid reason still, and gets no entry.
+func admitAgain(_ context.Context, m *Match, _ *audit.Entry, _ time.Time) error {
+	if _, ok := m.Session.BreakGlassReason(); m.Owner.BreakGlass && !ok {
+		return fmt.Errorf("%w: %w", ErrUnauthenticated, ErrNoSignInReason)
+	}
+
+	return nil
+}
+
 // resolve reads the session of secret and checks that it can authenticate the
-// request e. admit runs after the checks and before the write of the use.
+// request e. A nil e writes no entry of a refusal. admit runs after the checks and before the write of the use.
 func (s *Sessions) resolve(ctx context.Context, secret Secret, e *audit.Entry, admit admission) (Match, error) {
 	m, err := s.store.GetSessionByDigest(ctx, DigestOf(secret))
 	if errors.Is(err, ErrNotFound) {

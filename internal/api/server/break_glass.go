@@ -217,6 +217,7 @@ func (h *Handler) breakGlassFresh(action identity.Action, serve RouteHandler) Ro
 			return
 		}
 
+		repeatStep(r, stepCheck{ask: h.requireAlwaysFresh, caller: p, action: string(action), object: obj.String()})
 		serve(w, r, p, obj)
 	}
 }
