@@ -1,9 +1,7 @@
 package run_test
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
@@ -16,11 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/source/fileset"
+	"opendustpan.org/opendustpan/internal/source/fileset/launcherfilestest"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -52,9 +51,9 @@ func newFilesServer(tb testing.TB) *filesServer {
 	s := &filesServer{
 		fakeServer: f, manifest: nil, tar: nil, answers: nil, during: nil, mu: sync.Mutex{}, calls: nil,
 	}
-	s.upload(tb, map[string]string{
+	s.give(launcherfilestest.Upload(tb, map[string]string{
 		"main.tf": "the uploaded code\n", "net/live.tf": "->../main.tf", "net/run*": "#!/bin/sh\necho it runs\n",
-	})
+	}))
 
 	return s
 }
@@ -102,67 +101,11 @@ func (s *filesServer) Download(
 	}, nil
 }
 
-// upload sets the manifest and the tar file of a file set with entries. A name that
-// ends with * is a program, and a content that starts with -> is a link.
-func (s *filesServer) upload(tb testing.TB, entries map[string]string) {
-	tb.Helper()
-
-	var archive, out bytes.Buffer
-
-	zip := gzip.NewWriter(&archive)
-	w := tar.NewWriter(zip)
-
-	for name, body := range entries {
-		hdr := &tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644, Size: int64(len(body))}
-
-		if program, ok := strings.CutSuffix(name, "*"); ok {
-			hdr.Name, hdr.Mode = program, 0o755
-		}
-
-		if target, ok := strings.CutPrefix(body, "->"); ok {
-			hdr.Typeflag, hdr.Linkname, hdr.Size, body = tar.TypeSymlink, target, 0, ""
-		}
-
-		if err := w.WriteHeader(hdr); err != nil {
-			tb.Fatalf("write the header of %q: %v", name, err)
-		}
-
-		if _, err := io.WriteString(w, body); err != nil {
-			tb.Fatalf("write %q: %v", name, err)
-		}
-	}
-
-	if err := w.Close(); err != nil {
-		tb.Fatalf("close the archive: %v", err)
-	}
-
-	if err := zip.Close(); err != nil {
-		tb.Fatalf("close the archive: %v", err)
-	}
-
-	spool, err := os.CreateTemp(tb.TempDir(), "spool")
-	if err != nil {
-		tb.Fatalf("make the spool: %v", err)
-	}
-
-	set, err := fileset.Convert(&archive, spool, &out, fileset.Producer{Name: "tfe.upload", Version: "cv-1"},
-		fileset.DefaultLimits())
-	if err != nil {
-		tb.Fatalf("convert the archive: %v", err)
-	}
-
-	if err = spool.Close(); err != nil {
-		tb.Fatalf("close the spool: %v", err)
-	}
-
-	s.give(set.Manifest(), out.Bytes())
-}
-
-// give makes manifest and content the file set of the job.
-func (s *filesServer) give(manifest, content []byte) {
-	s.manifest, s.tar = manifest, content
+// give makes upload the file set of the job.
+func (s *filesServer) give(upload launcherfilestest.Archive) {
+	s.manifest, s.tar = upload.Manifest, upload.Tar
 	s.assignment.FileSet = &protocol.FileSet{
-		Digest: "sha256:" + sum(string(manifest)), ManifestSize: int64(len(manifest)), TarSize: int64(len(content)),
+		Digest: "sha256:" + sum(string(s.manifest)), ManifestSize: int64(len(s.manifest)), TarSize: int64(len(s.tar)),
 		Limits: uploadLimits(),
 	}
 }
@@ -187,7 +130,9 @@ func (s *filesServer) failDownload(w io.Writer) (*session.Download, error) {
 func filesRun(t *testing.T, s *filesServer, user stepUserOf) runConfig {
 	t.Helper()
 
+	s.version = runner.FileSetAssignmentVersion
 	rc := config(t, s.fakeServer)
+	run.ReadFileSetVersion(rc.Config)
 	rc.Client.Transport = s
 
 	user(t, rc)
@@ -296,7 +241,8 @@ func fileSetRefusals(tb testing.TB) []fileSetRefusal {
 		},
 		{"another manifest", func(s *filesServer) { s.manifest[1] ^= 1 }, "the manifest does not match the digest"},
 		{
-			"a manifest that is no manifest", func(s *filesServer) { s.give([]byte("{}"), s.tar) },
+			"a manifest that is no manifest",
+			func(s *filesServer) { s.give(launcherfilestest.Archive{Manifest: []byte("{}"), Tar: s.tar}) },
 			"the file set is corrupt",
 		},
 		{"a shorter manifest", func(s *filesServer) { s.assignment.FileSet.ManifestSize++ }, "and the assignment says"},
@@ -326,7 +272,7 @@ func fileSetRefusals(tb testing.TB) []fileSetRefusal {
 		{"more files than the limit", func(s *filesServer) { s.assignment.FileSet.Limits.Entries = 1 }, "too-large"},
 		{"a file above its limit", func(s *filesServer) { s.assignment.FileSet.Limits.File = 1 }, "too-large"},
 		{"content above its limit", func(s *filesServer) { s.assignment.FileSet.Limits.Content = 1 }, "too-large"},
-		{"no files", func(s *filesServer) { s.upload(tb, nil) }, "the directory has no files"},
+		{"no files", func(s *filesServer) { s.give(launcherfilestest.Upload(tb, nil)) }, "the directory has no files"},
 		{"a file at an output", func(s *filesServer) {
 			s.assignment.Steps = []protocol.Step{planStep("plan", "exit 0", output(planKind, "main.tf"))}
 		}, outputFile},
@@ -478,6 +424,52 @@ func TestFileSetStops(t *testing.T) {
 
 			if (s.finish != nil) != tc.report {
 				t.Errorf("finish = %+v, want a report: %t", s.finish, tc.report)
+			}
+		})
+	}
+}
+
+// TestFileSetVersion checks the released protocol without enabling a newer
+// launcher. A refusal must come before a download, a renewal or a step.
+func TestFileSetVersion(t *testing.T) {
+	t.Parallel()
+
+	for v := 1; v <= runner.FileSetAssignmentVersion+1; v++ {
+		t.Run(fmt.Sprintf("version %d", v), func(t *testing.T) {
+			t.Parallel()
+
+			s := newFilesServer(t)
+			s.version = v
+			cfg := config(t, s.fakeServer)
+			cfg.Client.Transport = s
+
+			code := launcher.ExitSource
+			if v > runner.AssignmentVersion {
+				code = launcher.ExitOK
+			}
+
+			wantExit(t, cfg, code)
+			checkNoFiles(t, s, cfg)
+			if len(s.calls) != 0 || s.renewals != 0 || s.finish == nil || s.finish.Succeeded ||
+				!strings.Contains(s.finish.Message, fmt.Sprintf("version %d", v)) {
+				t.Errorf("downloads %v, renewals %d, finish %+v, want a version refusal", s.calls, s.renewals, s.finish)
+			}
+		})
+	}
+}
+
+func TestOrdinaryPlanVersions(t *testing.T) {
+	t.Parallel()
+
+	for v := 1; v <= runner.AssignmentVersion; v++ {
+		t.Run(fmt.Sprintf("version %d", v), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(step("ok", "true"))
+			f.version = v
+			wantExit(t, config(t, f), launcher.ExitOK)
+			if len(f.begun) != 1 || f.finish == nil || !f.finish.Succeeded {
+				t.Errorf("steps %q, finish %+v, want one successful step", f.begun, f.finish)
 			}
 		})
 	}
