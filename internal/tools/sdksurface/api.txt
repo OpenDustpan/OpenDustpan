@@ -2600,6 +2600,7 @@ const pkg/secret.MaxWrappedItemKeyBytes untyped int = 4096
 const pkg/secret.MaxWrapperIDBytes untyped int = 256
 const pkg/session.AccessCookie untyped string = "__Host-dustpan_access"
 const pkg/session.AccessLifetime time.Duration = 300000000000
+const pkg/session.ActionAuthenticate untyped string = "session:authenticate"
 const pkg/session.ActionBreakGlassLimitUnread untyped string = "session:break-glass-limit-unread"
 const pkg/session.ActionBreakGlassRequest untyped string = "session:break-glass-request"
 const pkg/session.ActionGenerationBumped untyped string = "session:generation-bumped"
@@ -3880,6 +3881,7 @@ func (*pkg/session.ProviderAdmin).List(ctx context.Context) ([]pkg/session.Provi
 func (*pkg/session.ProviderAdmin).Static(id string) bool
 func (*pkg/session.ProviderAdmin).Update(ctx context.Context, e pkg/audit.Entry, id string, c pkg/session.ProviderChange, reach func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error) (pkg/session.ProviderConfig, bool, error)
 func (*pkg/session.Sessions).Authenticate(ctx context.Context, secret pkg/session.Secret, e pkg/audit.Entry) (pkg/session.Match, error)
+func (*pkg/session.Sessions).AuthenticateAgain(ctx context.Context, secret pkg/session.Secret) (pkg/session.Match, error)
 func (*pkg/session.Sessions).AuthenticateSignOut(ctx context.Context, secret pkg/session.Secret, e pkg/audit.Entry) (pkg/session.Match, error)
 func (*pkg/session.Sessions).BreakGlassMaxLength(ctx context.Context) (time.Duration, error)
 func (*pkg/session.Sessions).MatchRequest(c pkg/session.RequestClaims, state pkg/session.Secret, provider string) (pkg/session.Request, error)
@@ -5038,6 +5040,7 @@ func pkg/access.DiscoveryGrantID(ctx context.Context, authz pkg/identity.Authori
 func pkg/access.ExpiredGrantEntry(e pkg/audit.Entry, id string, subject string, role string, object string) pkg/audit.Entry
 func pkg/access.FamilyOf(action pkg/identity.Action) (pkg/access.Family, bool)
 func pkg/access.FixedSettings(reaches bool) pkg/access.FixedSettingsPort
+func pkg/access.ForgetRequestCache(ctx context.Context)
 func pkg/access.GrantIDRef(id string) string
 func pkg/access.GrantRef(g pkg/access.Grant) string
 func pkg/access.GrantRowRef(id string, subject string, role string, object string) string

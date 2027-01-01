@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/jobclaim"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -656,6 +657,9 @@ func (h *Handler) enforcePublic(route Route) http.HandlerFunc {
 // action, answers 403: it already knows that the object exists.
 func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// The CLI reads the error documents of this API only.
+		recheck.AnswerWith(r.Context(), h.writeError)
+
 		ctx, release := jobclaim.Capture(jobattempt.WithRequest(r.Context()), route.Actions)
 		if release != nil {
 			defer release()

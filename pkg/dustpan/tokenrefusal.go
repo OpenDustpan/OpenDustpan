@@ -62,11 +62,24 @@ var _ identity.Authenticator = tokenRefusalAudit{
 	next: nil, store: nil, queue: nil, logger: nil, now: nil, onFailure: nil,
 }
 
+// noRefusalEntry is the key of withoutRefusalEntry.
+type noRefusalEntry struct{}
+
+// withoutRefusalEntry returns ctx for the second lookup of a token at the end of a
+// body. The watch of the body has the one entry of that refusal written.
+func withoutRefusalEntry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRefusalEntry{}, true)
+}
+
 // AuthenticateToken implements identity.Authenticator.
 func (a tokenRefusalAudit) AuthenticateToken(ctx context.Context, raw string) (identity.Principal, error) {
 	p, err := a.next.AuthenticateToken(ctx, raw)
 	if err == nil {
 		return p, nil
+	}
+
+	if ctx.Value(noRefusalEntry{}) != nil {
+		return p, err
 	}
 
 	// A refusal that a middle layer wraps reaches the audit too. A rate-limit

@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 	"weak"
 
@@ -647,5 +648,20 @@ func TestRouteOfEvents(t *testing.T) {
 
 	if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), stack.ErrTooLarge.Error()) {
 		t.Errorf("answer = %d %s, want 413 with the error of a stack", w.Code, w.Body)
+	}
+}
+
+// TestWrappedEndIsNoEndOfTheValue proves that a body with a complete value is refused
+// when its last read fails with an error that wraps io.EOF.
+func TestWrappedEndIsNoEndOfTheValue(t *testing.T) {
+	t.Parallel()
+
+	h := listHandler(t, 64<<20)
+	rec := httptest.NewRecorder()
+	serveBody(h, rec, bodyRequest(t, io.MultiReader(strings.NewReader(`{"values":["YQ=="]}`),
+		iotest.ErrReader(fmt.Errorf("the connection ended: %w", io.EOF)))), valuesRoute(noValues(t)))
+
+	if rec.Code < http.StatusBadRequest {
+		t.Errorf("answer = %d %s, want a refusal", rec.Code, rec.Body)
 	}
 }

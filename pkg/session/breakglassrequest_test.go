@@ -340,6 +340,36 @@ func TestBreakGlassSignOutIsExempt(t *testing.T) {
 	}
 }
 
+// TestBreakGlassSecondCheckWritesNoEntry checks that the second check of a request
+// applies the rules of the first one and writes no entry: the first check wrote the
+// entry of the request, and the caller writes the entry of a refusal.
+func TestBreakGlassSecondCheckWritesNoEntry(t *testing.T) {
+	t.Parallel()
+
+	f := newSessionsFixture(t)
+	f.addBreakGlass(t)
+
+	sess, secret := f.startGlass(t, signInReason)
+	_, unreasoned := f.startGlass(t, "")
+
+	if m, err := f.svc.AuthenticateAgain(t.Context(), secret); err != nil || m.Session.ID != sess.ID {
+		t.Fatalf("good session: %q, %v, want a pass", m.Session.ID, err)
+	}
+
+	if err := f.svc.SignOut(t.Context(), signInEntry(), breakGlassID, sess.ID); err != nil {
+		t.Fatalf("SignOut() = %v", err)
+	}
+
+	for name, s := range map[string]session.Secret{"ended": secret, "no reason": unreasoned} {
+		if _, err := f.svc.AuthenticateAgain(t.Context(), s); !errors.Is(err, session.ErrUnauthenticated) {
+			t.Errorf("%s: err = %v, want ErrUnauthenticated", name, err)
+		}
+	}
+
+	f.requests.checkRefused(t, 0, "")
+	f.requests.checkUnnamed(t, 0)
+}
+
 // TestBreakGlassRefusedRequestIsRecorded checks that a request of a break-glass
 // session past its limit, and of an ended one, leaves a denied entry, that only
 // the first says that time ended it, and that a refused session of another

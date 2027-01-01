@@ -86,6 +86,7 @@ import (
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -4741,7 +4742,43 @@ func (c requestCaller) callerForRequest(ctx context.Context, r *http.Request) (i
 	if err != nil || caller.Subject == "" {
 		return none, err
 	}
+
+	// The gate answers the adapter from memory, so this is the one lookup of the
+	// token. The second lookup goes around that memory.
+	recheck.Add(ctx, recheck.Check{
+		Repeat: func() error { return c.sameCaller(ctx, raw, caller) },
+		Denied: nil,
+		Caller: caller,
+		Action: accesstoken.ActionAuthenticate,
+		Object: audit.ServerScope.String(),
+		Reason: "",
+	})
+
 	return caller, nil
+}
+
+// sameCaller looks the token raw up again and refuses it when it is not valid any
+// more, or when it does not give the same rights as first. The authorizations of
+// the request use first, so an administrator who lost that right must sign in
+// again.
+func (c requestCaller) sameCaller(ctx context.Context, raw string, first identity.Principal) error {
+	now, err := c.authn.AuthenticateToken(withoutRefusalEntry(authgate.WithoutRequest(ctx)), raw)
+	if err != nil {
+		// A nil checker decides and writes no entry.
+		var none *allowChecker
+		if none.tokenDenial(ctx, netip.Addr{}, err).Denied {
+			return fmt.Errorf("look up the token again: %w: %w", errAddressRefused, err)
+		}
+
+		return fmt.Errorf("look up the token again: %w", err)
+	}
+
+	if now.Subject != first.Subject || now.Admin != first.Admin ||
+		now.TemporaryAdministrator != first.TemporaryAdministrator {
+		return errRightsChanged
+	}
+
+	return nil
 }
 
 // withRequestLog resolves the client address, mints a request ID, stores
@@ -4827,7 +4864,7 @@ func withRequestLog(
 		addr.warn(ctx, r, resolved, logger)
 
 		ctx = withSignInState(ctx, resolved)
-		r = r.WithContext(ctx)
+		r, watch := callers.watchBody(r.WithContext(ctx), logger)
 
 		wrapped := &statusWriter{ResponseWriter: w, status: http.StatusOK, bytes: 0}
 		admitted := callers.admit(wrapped, r, resolved, logger)
@@ -4848,7 +4885,7 @@ func withRequestLog(
 		start := time.Now()
 
 		if !admitted.refused && !callers.jobRoutes.refuses(wrapped, r, admitted.caller) {
-			next.ServeHTTP(wrapped, r)
+			watch.Serve(wrapped, r, next)
 		}
 
 		elapsed := time.Since(start)
@@ -5294,6 +5331,7 @@ func routes(a *adapters, cfg *settings, observed *metrics.ServerMetrics) (routeH
 			requestCaller{
 				authn: cfg.authenticator, allow: allow, acceptsBasic: backendBasicAuth(mux, a.tofuHTTP),
 				jobRoutes: a.jobRoutes,
+				late:      newLateRefusalAudit(cfg),
 			},
 			requestMetrics{observed: observed, root: mux, labels: labels},
 		))),
