@@ -739,6 +739,12 @@ func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, 
 		return
 	}
 
+	if err = h.allowHandoff(r, c.runner.ID, claim, kind); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	// A canceled job gets no job proxy. Its launcher session can still open: the
 	// launcher reports the end of the phase, and it gets no step and no
 	// credential.
@@ -763,6 +769,13 @@ func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, 
 		}
 	}
 
+	fence, err := h.fenceOf(r, c.runner.Namespace)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	secret, err := newSecret(runner.HandoffTokenPrefix)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -771,37 +784,39 @@ func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, 
 	}
 
 	now := h.now()
-	sum := sha256.Sum256([]byte(secret))
-	tok := runner.HandoffToken{
-		SHA256: hex.EncodeToString(
-			sum[:],
-		),
-		Kind:      kind,
-		Operation: string(claim.Operation),
-		Token:     claim.Token,
-		Runner:    c.runner.ID,
-		IssuedAt:  now,
-		ExpiresAt: now.Add(runner.HandoffTokenTTL),
-		UsedAt:    time.Time{},
-	}
+	tok := handoffToken(kind, secret, claim, c.runner.ID, now)
 
-	replaced, err := h.handoffs.IssueHandoffToken(ctx, tok, claim)
+	err = h.handoffs.IssueHandoffToken(ctx, tok, claim, fence,
+		func(old runner.HandoffReplacement) []audit.Entry {
+			return []audit.Entry{h.handoffReplacementEntry(r, &c.runner, &tok, old)}
+		})
 	if err != nil {
-		h.recordHandoffClaimRefusal(ctx, r, err, &c.runner)
+		h.handoffIssueFailed(ctx, r, err, &c.runner)
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	if replaced.State != "" {
-		if err = h.recordHandoffReplacement(r, &c.runner, &tok, replaced); err != nil {
-			h.writeError(ctx, w, err)
-
-			return
-		}
-	}
-
 	h.writeJSON(ctx, w, http.StatusOK, protocol.HandoffResponse{HandoffToken: secret, ExpiresAt: tok.ExpiresAt})
+}
+
+// handoffToken returns the token of the handoff of kind for claim of the
+// runner, with the hash of secret, at the time now.
+func handoffToken(
+	kind runner.SessionKind, secret string, claim durable.Claim, runnerID string, now time.Time,
+) runner.HandoffToken {
+	sum := sha256.Sum256([]byte(secret))
+
+	return runner.HandoffToken{
+		SHA256:    hex.EncodeToString(sum[:]),
+		Kind:      kind,
+		Operation: string(claim.Operation),
+		Token:     claim.Token,
+		Runner:    runnerID,
+		IssuedAt:  now,
+		ExpiresAt: now.Add(runner.HandoffTokenTTL),
+		UsedAt:    time.Time{},
+	}
 }
 
 // renew renews a claim of the runner that has no job session yet. After the

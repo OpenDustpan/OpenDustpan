@@ -39,6 +39,8 @@ delete expired nonces with a time that the instance passes.
 - A repeated or stale proof of a verified runner writes one denied entry.
 - A handoff token that replaces an earlier one writes the entry
   `handoff-replaced` with the state of the earlier token.
+- A claim can get 2 handoff tokens of one kind in one second from one instance.
+  The next request gets 429.
 
 Out of scope: the expiry of handoff tokens and join tokens, and the proof window,
 which stay on the clock of the instance.

@@ -982,66 +982,108 @@ func liveClaim(m *mem, c durable.Claim) bool {
 }
 
 func (m *mem) IssueHandoffToken(
-	_ context.Context, t runner.HandoffToken, c durable.Claim,
-) (runner.HandoffReplacement, error) {
+	_ context.Context, t runner.HandoffToken, c durable.Claim, fence namespace.Fence, audited runner.HandoffAudit,
+) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if err := checkFence(m, fence); err != nil {
+		return err
+	}
+
 	if !liveClaim(m, c) || c.Owner != t.Runner || m.ops[c.Operation].owner != t.Runner {
-		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, runner.ErrClaimLost
+		return runner.ErrClaimLost
 	}
 
-	r, ok := m.runners[t.Runner]
-	if !ok {
-		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, runner.ErrNotFound
+	if err := checkHandoffKind(m, t.Runner, m.ops[c.Operation].kind, fence); err != nil {
+		return err
 	}
 
-	p := m.pools[r.Pool]
-
-	kinds, err := runner.ClaimKinds(&p)
-	if err != nil {
-		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, err
-	}
-
-	if !slices.Contains(kinds, m.ops[c.Operation].kind) {
-		return runner.HandoffReplacement{
-			State:     "",
-			ExpiresAt: time.Time{},
-		}, fmt.Errorf(
-			"%w: the operation is not of a kind of the pool",
-			runner.ErrInvalid,
-		)
-	}
-
-	if _, err = runner.ParseSessionKind(string(t.Kind)); err != nil {
-		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, err
+	if _, err := runner.ParseSessionKind(string(t.Kind)); err != nil {
+		return err
 	}
 
 	if hasSessionOfKind(m, c.Operation, c.Token, t.Kind) {
-		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, runner.ErrConflict
+		return runner.ErrConflict
 	}
 
-	replaced := dropLaunchesOfKind(m, &t)
+	replaced := replacedLaunch(m, &t)
+	if replaced.State != "" {
+		if err := appendReplacement(m, fence, audited(replaced)); err != nil {
+			return err
+		}
+	}
+
+	dropLaunchesOfKind(m, &t)
 
 	m.launches[t.SHA256] = t
 	recordClaimTime(m, c.Operation, t.IssuedAt, "", 0)
 
-	return replaced, nil
+	return nil
 }
 
-// dropLaunchesOfKind deletes the handoff token of the claim and the kind of t,
-// and returns its replacement by t.
-func dropLaunchesOfKind(m *mem, t *runner.HandoffToken) runner.HandoffReplacement {
-	var replaced runner.HandoffReplacement
+// checkHandoffKind returns nil when the pool of the runner id is of the namespace
+// of fence and claims operations of the kind kind.
+func checkHandoffKind(m *mem, id string, kind durable.Kind, fence namespace.Fence) error {
+	r, ok := m.runners[id]
+	if !ok {
+		return runner.ErrNotFound
+	}
 
-	for h := range m.launches {
-		if o := m.launches[h]; o.Operation == t.Operation && o.Token == t.Token && o.Kind == t.Kind {
-			replaced = o.ReplacedBy(t.IssuedAt)
-			delete(m.launches, h)
+	p := m.pools[r.Pool]
+	if p.Namespace != fence.Namespace {
+		return runner.ErrNotFound
+	}
+
+	kinds, err := runner.ClaimKinds(&p)
+	if err != nil {
+		return err
+	}
+
+	if !slices.Contains(kinds, kind) {
+		return fmt.Errorf("%w: the operation is not of a kind of the pool", runner.ErrInvalid)
+	}
+
+	return nil
+}
+
+// appendReplacement appends the entries e of a replaced handoff token when each
+// one is valid and of the namespace of fence.
+func appendReplacement(m *mem, fence namespace.Fence, e []audit.Entry) error {
+	for i := range e {
+		if err := e[i].Validate(); err != nil {
+			return fmt.Errorf("audit entry: %w", err)
+		}
+
+		if e[i].Namespace != fence.Namespace {
+			return audit.ErrInvalidEntry
 		}
 	}
 
-	return replaced
+	appendAudit(m, fence, e)
+
+	return nil
+}
+
+// replacedLaunch returns what t replaces: the handoff token of its claim and
+// kind.
+func replacedLaunch(m *mem, t *runner.HandoffToken) runner.HandoffReplacement {
+	for h := range m.launches {
+		if o := m.launches[h]; o.Operation == t.Operation && o.Token == t.Token && o.Kind == t.Kind {
+			return o.ReplacedBy(t.IssuedAt)
+		}
+	}
+
+	return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}
+}
+
+// dropLaunchesOfKind deletes the handoff token of the claim and the kind of t.
+func dropLaunchesOfKind(m *mem, t *runner.HandoffToken) {
+	for h := range m.launches {
+		if o := m.launches[h]; o.Operation == t.Operation && o.Token == t.Token && o.Kind == t.Kind {
+			delete(m.launches, h)
+		}
+	}
 }
 
 // recordClaimTime records the claim time at of the live claim of the

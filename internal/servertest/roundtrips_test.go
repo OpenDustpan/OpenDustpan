@@ -1674,8 +1674,10 @@ func serviceFlows() []requestFlow {
 		// the poll, the handoff, the session exchange and the report upload.
 		// The session exchange reads the handoff token and its claim once before
 		// it keeps the nonce (7 round trips), and again when it opens the session.
+		// The handoff reads the namespace of the runner and locks its row (2
+		// round trips), so that a replaced token and its entry are one change.
 		// It was set from a run on PostgreSQL; lower it when the count drops.
-		{"sweep poll and report", 150, func(h *rtHarness) {
+		{"sweep poll and report", 152, func(h *rtHarness) {
 			h.ensureSweepPool()
 			sweepID := h.startSweepScan()
 			h.measure(func() { h.pollAndReportSweep(sweepID) })
