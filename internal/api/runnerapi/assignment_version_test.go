@@ -70,7 +70,7 @@ func TestAssignmentVersionFields(t *testing.T) {
 
 type assignmentCase struct {
 	name      string
-	files     *protocol.FileSet
+	files     *job.FileSet
 	names     []string
 	requested int
 	timed     bool
@@ -81,9 +81,9 @@ type assignmentCase struct {
 // handoff. An older caller can ask for more or less than the phase needs.
 func TestAssignmentDispatch(t *testing.T) {
 	t.Parallel()
-	files := &protocol.FileSet{
+	files := &job.FileSet{
 		Digest: "sha256:" + strings.Repeat("a", 64), ManifestSize: 60, TarSize: 1024,
-		Limits: protocol.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
+		Limits: job.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
 	}
 	for _, b := range backends() {
 		for _, tc := range []assignmentCase{
@@ -147,6 +147,16 @@ func (tc assignmentCase) claim(t *testing.T, b backend) {
 	tc.exchange(t, s, j.ID)
 }
 
+func (tc assignmentCase) matchesFiles(got *protocol.FileSet) bool {
+	want := tc.files
+	if got == nil || want == nil {
+		return got == nil && want == nil
+	}
+
+	return got.Digest == want.Digest && got.ManifestSize == want.ManifestSize &&
+		got.TarSize == want.TarSize && job.FileSetLimits(got.Limits) == want.Limits
+}
+
 func (tc assignmentCase) exchange(t *testing.T, s *sessionEnv, id job.ID) {
 	t.Helper()
 	x := s.newExchange(s.runner.handoff(s.work.Operation))
@@ -157,7 +167,7 @@ func (tc assignmentCase) exchange(t *testing.T, s *sessionEnv, id job.ID) {
 	var resp protocol.SessionResponse
 	decode(t, body, &resp)
 	a := resp.Assignment
-	if resp.AssignmentVersion != tc.version || !reflect.DeepEqual(a.FileSet, tc.files) ||
+	if resp.AssignmentVersion != tc.version || !tc.matchesFiles(a.FileSet) ||
 		a.Variables != (len(tc.names) > 0) ||
 		a.Source != nil ||
 		(a.TimeLimit != 0) != tc.timed {

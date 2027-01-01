@@ -183,6 +183,52 @@ func fullJob(t *testing.T) job.Job {
 	}
 }
 
+func TestBodyRunInputs(t *testing.T) {
+	t.Parallel()
+
+	j := fullJob(t)
+	j.Spec.Executor = job.ExecutorRunner
+	j.Spec.Operation = job.OperationPlan
+	j.Spec.Location = job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""}
+	j.Spec.LocationSource = ""
+	files := &job.FileSet{
+		Digest: "sha256:" + strings.Repeat("a", 64), ManifestSize: 60, TarSize: 1024,
+		Limits: job.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
+	}
+	names := []string{"region"}
+	spec, err := j.Spec.WithRunInputs(files, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Spec = spec
+	body, err := jobstore.EncodeJobBody(&j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, field := range []string{
+		`"fileSet":{"digest":`, `"manifestSize":60`, `"tarSize":1024`,
+		`"limits":{"manifest":100`, `"variables":["region"]`,
+	} {
+		if !strings.Contains(body, field) {
+			t.Errorf("missing stored field %s", field)
+		}
+	}
+	var got job.Job
+	if err := jobstore.DecodeJobBody(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	stored, variables := got.Spec.RunInputs()
+	if !reflect.DeepEqual(stored, files) || !reflect.DeepEqual(variables, names) {
+		t.Fatal("the stored inputs changed")
+	}
+
+	damaged := strings.Replace(body, `"repository":""`, `"repository":"untrusted"`, 1)
+	if err := jobstore.DecodeJobBody(damaged, &got); !errors.Is(err, jobstore.ErrDamaged) {
+		t.Fatalf("file set and location = %v, want damaged", err)
+	}
+}
+
 // TestBodyRoundTrip proves that the body keeps every field that no column
 // holds: a job that is encoded and decoded is the job.
 func TestBodyRoundTrip(t *testing.T) {

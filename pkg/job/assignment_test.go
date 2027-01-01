@@ -8,13 +8,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
-	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
-func testFiles() *protocol.FileSet {
-	return &protocol.FileSet{
+func testFiles() *job.FileSet {
+	return &job.FileSet{
 		Digest: "sha256:" + strings.Repeat("a", 64), ManifestSize: 60, TarSize: 1024,
-		Limits: protocol.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
+		Limits: job.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
 	}
 }
 
@@ -22,7 +21,7 @@ func TestStartAssignmentVersion(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		files *protocol.FileSet
+		files *job.FileSet
 		names []string
 	}{
 		{"files", testFiles(), nil},

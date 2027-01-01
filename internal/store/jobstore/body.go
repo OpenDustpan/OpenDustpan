@@ -15,7 +15,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
-	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -65,20 +64,35 @@ type editBody struct {
 	Keys map[string][]byte `json:"keys"`
 }
 
+type fileSetBody struct {
+	Digest       string            `json:"digest"`
+	ManifestSize int64             `json:"manifestSize"`
+	TarSize      int64             `json:"tarSize"`
+	Limits       fileSetLimitsBody `json:"limits"`
+}
+
+type fileSetLimitsBody struct {
+	Manifest int64 `json:"manifest"`
+	Tar      int64 `json:"tar"`
+	Content  int64 `json:"content"`
+	File     int64 `json:"file"`
+	Entries  int   `json:"entries"`
+}
+
 type specBody struct {
-	FileSet        *protocol.FileSet `json:"fileSet,omitempty"`
-	Variables      []string          `json:"variables,omitempty"`
-	Unit           unitBody          `json:"unit"`
-	Operation      string            `json:"operation"`
-	Purpose        string            `json:"purpose"`
-	Executor       string            `json:"executor"`
-	Location       locationBody      `json:"location"`
-	LocationSource string            `json:"locationSource,omitempty"`
-	Steps          []stepBody        `json:"steps"`
-	Pool           string            `json:"pool"`
-	Profile        string            `json:"profile"`
-	Edits          []editBody        `json:"edits"`
-	Delivery       string            `json:"delivery"`
+	FileSet        *fileSetBody `json:"fileSet,omitempty"`
+	Variables      []string     `json:"variables,omitempty"`
+	Unit           unitBody     `json:"unit"`
+	Operation      string       `json:"operation"`
+	Purpose        string       `json:"purpose"`
+	Executor       string       `json:"executor"`
+	Location       locationBody `json:"location"`
+	LocationSource string       `json:"locationSource,omitempty"`
+	Steps          []stepBody   `json:"steps"`
+	Pool           string       `json:"pool"`
+	Profile        string       `json:"profile"`
+	Edits          []editBody   `json:"edits"`
+	Delivery       string       `json:"delivery"`
 	// Defaulted is absent from a body that an older server wrote and from a
 	// job whose request gave every value, and both decode to no list.
 	Defaulted    []string `json:"defaulted,omitempty"`
@@ -426,10 +440,32 @@ func decodeUnit(b unitBody) (identity.Object, error) {
 	return o.WithUnitID(b.UnitID), nil
 }
 
+func encodeFileSet(files *job.FileSet) *fileSetBody {
+	if files == nil {
+		return nil
+	}
+
+	return &fileSetBody{
+		Digest: files.Digest, ManifestSize: files.ManifestSize, TarSize: files.TarSize,
+		Limits: fileSetLimitsBody(files.Limits),
+	}
+}
+
+func decodeFileSet(files *fileSetBody) *job.FileSet {
+	if files == nil {
+		return nil
+	}
+
+	return &job.FileSet{
+		Digest: files.Digest, ManifestSize: files.ManifestSize, TarSize: files.TarSize,
+		Limits: job.FileSetLimits(files.Limits),
+	}
+}
+
 func encodeSpec(s *job.Spec) specBody {
 	files, names := s.RunInputs()
 	out := specBody{
-		FileSet: files, Variables: names,
+		FileSet: encodeFileSet(files), Variables: names,
 		Unit: encodeUnit(s.Unit), Operation: string(s.Operation), Purpose: string(s.Purpose),
 		Executor: string(s.Executor),
 		Location: locationBody(s.Location), LocationSource: string(s.LocationSource), Steps: nil, Pool: s.Pool,
@@ -578,7 +614,7 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 	}
 
 	// Defense in depth: a restored spec must pass the same input checks as a new job.
-	out, err = out.WithRunInputs(b.FileSet, b.Variables)
+	out, err = out.WithRunInputs(decodeFileSet(b.FileSet), b.Variables)
 	if err != nil {
 		return job.Spec{}, fmt.Errorf("%w: %w: run inputs", errBodyValue, ErrDamaged)
 	}

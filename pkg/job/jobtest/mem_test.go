@@ -1495,6 +1495,10 @@ func (m *memDB) startOp(ctx context.Context, req *durable.StartRequest) (string,
 		return "", fmt.Errorf("start %s: %w", req.Kind, err)
 	}
 
+	if !job.AssignmentMatches(op.Version, req.Version) {
+		return "", durable.ErrKeyConflict
+	}
+
 	return string(op.ID), nil
 }
 
@@ -1502,6 +1506,15 @@ func (m *memDB) startOp(ctx context.Context, req *durable.StartRequest) (string,
 // required labels of the spec of j, whatever labels req holds.
 func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.StartRequest) (string, error) {
 	start := req.WithLabels(j.Spec.RequiredLabels())
+	version, err := j.Spec.AssignmentVersion(j.Phases[j.Current].Kind)
+	if err != nil {
+		return "", err
+	}
+
+	start.Version = max(start.Version, version)
+	if !job.AssignmentMatches(start.Version, version) {
+		return "", job.ErrInvalid
+	}
 
 	op, err := m.startOp(ctx, &start)
 	if err != nil {

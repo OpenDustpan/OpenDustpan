@@ -4,6 +4,7 @@ import (
 	"net"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -46,4 +47,4 @@ func SetSourceLimit(cfg *Config, limit time.Duration) { cfg.sourceLimit = limit 
 func SetPeerCheck(cfg *Config, check func(*net.UnixConn) (uint32, error)) { cfg.peerCheck = check }
 
 // PlanWord returns the index of the word plan in the arguments of tofu plan.
-func PlanWord(args []string) int { return protocol.PlanArgument(args) }
+func PlanWord(args []string) int { return job.PlanArgument(args) }

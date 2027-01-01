@@ -140,7 +140,7 @@ func (r *phaseRun) addVariables(step *protocol.Step, cmd *exec.Cmd) error {
 		return fmt.Errorf("check %s: %w", name, err)
 	}
 
-	cmd.Args = slices.Insert(cmd.Args, protocol.PlanArgument(cmd.Args)+1, "-var-file="+filepath.Join(sDir, name))
+	cmd.Args = slices.Insert(cmd.Args, job.PlanArgument(cmd.Args)+1, "-var-file="+filepath.Join(sDir, name))
 
 	return nil
 }
@@ -152,5 +152,5 @@ func (r *phaseRun) addVariables(step *protocol.Step, cmd *exec.Cmd) error {
 // check of the phase stays so that a new caller cannot give them to an apply.
 func takesVariables(a *protocol.Assignment, step *protocol.Step) bool {
 	return a.Phase == string(job.PhasePlan) && launcher.Tool(a.Tool) == launcher.ToolOpenTofu &&
-		step.Role == string(job.RoleTool) && protocol.PlanArgument(step.Args) > 0
+		step.Role == string(job.RoleTool) && job.PlanArgument(step.Args) > 0
 }

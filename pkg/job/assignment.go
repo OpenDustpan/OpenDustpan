@@ -3,22 +3,38 @@ package job
 import (
 	"fmt"
 	"slices"
-
-	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // FileSetAssignmentVersion is the first version that requires the launcher
 // to download a file set or run variables before it starts a step.
 const FileSetAssignmentVersion = 3
 
+// FileSet identifies the uploaded files of a job. Sizes are in bytes
+// before sealing. The job holds no file contents.
+type FileSet struct {
+	Digest       string
+	ManifestSize int64
+	TarSize      int64
+	Limits       FileSetLimits
+}
+
+// FileSetLimits holds the effective byte and entry limits of the pool.
+type FileSetLimits struct {
+	Manifest int64
+	Tar      int64
+	Content  int64
+	File     int64
+	Entries  int
+}
+
 type runInputs struct {
-	files     *protocol.FileSet
+	files     *FileSet
 	variables []string
 }
 
 // WithRunInputs fixes the file set and the names of the run variables.
 // The job never holds the values of the variables.
-func (s *Spec) WithRunInputs(files *protocol.FileSet, names []string) (Spec, error) {
+func (s *Spec) WithRunInputs(files *FileSet, names []string) (Spec, error) {
 	out := *s
 	out.inputs = nil
 	if files == nil && len(names) == 0 {
@@ -35,7 +51,7 @@ func (s *Spec) WithRunInputs(files *protocol.FileSet, names []string) (Spec, err
 }
 
 // RunInputs returns a copy of the metadata of the run inputs.
-func (s *Spec) RunInputs() (*protocol.FileSet, []string) {
+func (s *Spec) RunInputs() (*FileSet, []string) {
 	if s.inputs == nil {
 		return nil, nil
 	}
@@ -65,7 +81,7 @@ func (s *Spec) checkInputs(kind PhaseKind) error {
 	for i := range s.Steps {
 		step := &s.Steps[i]
 		if s.Unit.Tool() == "opentofu" && step.Phase == PhasePlan && step.Role == RoleTool &&
-			protocol.PlanArgument(step.Args) > 0 {
+			PlanArgument(step.Args) > 0 {
 			return nil
 		}
 	}

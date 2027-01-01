@@ -939,6 +939,18 @@ func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol
 	}
 }
 
+// assignedFiles returns the file metadata for the claimed job.
+func assignedFiles(files *job.FileSet) *protocol.FileSet {
+	if files == nil {
+		return nil
+	}
+
+	return &protocol.FileSet{
+		Digest: files.Digest, ManifestSize: files.ManifestSize, TarSize: files.TarSize,
+		Limits: protocol.FileSetLimits(files.Limits),
+	}
+}
+
 // sessionResponse returns the answer to the exchange: the session, its lease
 // and the assignment of the phase.
 func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protocol.SessionResponse, error) {
@@ -991,7 +1003,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		Assignment: protocol.Assignment{
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
 			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: code,
-			FileSet: files, Variables: len(names) != 0,
+			FileSet: assignedFiles(files), Variables: len(names) != 0,
 			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			TimeLimit: protocol.FromStd(phaseTimeLimit(&j, sp.claim.Phase)),

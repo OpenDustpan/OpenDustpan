@@ -3410,11 +3410,11 @@ func (*pkg/job.Spec).Execution() pkg/job.Execution
 func (*pkg/job.Spec).MissingLabels(runners []map[string]string) map[string]string
 func (*pkg/job.Spec).RequiredLabels() map[string]string
 func (*pkg/job.Spec).RevisionSource() pkg/job.RevisionSource
-func (*pkg/job.Spec).RunInputs() (*pkg/runner/protocol.FileSet, []string)
+func (*pkg/job.Spec).RunInputs() (*pkg/job.FileSet, []string)
 func (*pkg/job.Spec).WithExecution(e pkg/job.Execution) pkg/job.Spec
 func (*pkg/job.Spec).WithRequiredLabels(labels map[string]string) (pkg/job.Spec, error)
 func (*pkg/job.Spec).WithRevisionSource(r pkg/job.RevisionSource) (pkg/job.Spec, error)
-func (*pkg/job.Spec).WithRunInputs(files *pkg/runner/protocol.FileSet, names []string) (pkg/job.Spec, error)
+func (*pkg/job.Spec).WithRunInputs(files *pkg/job.FileSet, names []string) (pkg/job.Spec, error)
 func (*pkg/job.StartRefusalError).Error() string
 func (*pkg/job.StartRefusalError).Unwrap() error
 func (*pkg/job.TriggerRef).Validate() error
@@ -5666,6 +5666,7 @@ func pkg/job.ParseSourceKind(s string) (pkg/job.SourceKind, error)
 func pkg/job.ParseSweepFailure(s string) (pkg/job.SweepFailure, error)
 func pkg/job.PhaseKey(id pkg/job.ID, phase int) string
 func pkg/job.PhasesFor(k pkg/job.ExecutorKind, op pkg/job.Operation, p pkg/job.Purpose) ([]pkg/job.PhaseKind, error)
+func pkg/job.PlanArgument(args []string) int
 func pkg/job.PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
 func pkg/job.PlanIDOf(c pkg/job.PhaseClaim) string
 func pkg/job.PlanItem(unit pkg/history.Unit, plan string) pkg/history.ItemRef
@@ -6280,7 +6281,6 @@ func pkg/runner/protocol.FromStd(d time.Duration) pkg/runner/protocol.Duration
 func pkg/runner/protocol.GitRefusedReasons() []pkg/runner/protocol.GitRefusedReason
 func pkg/runner/protocol.HelperDeniedReasons() []pkg/runner/protocol.HelperDeniedReason
 func pkg/runner/protocol.NeedsNonce(p string) bool
-func pkg/runner/protocol.PlanArgument(args []string) int
 func pkg/runner/runneronly/sandboxroute.Probe(ctx context.Context, addr string, limit time.Duration) (pkg/runner/runneronly/sandboxroute.Result, error)
 func pkg/runner/runneronly/sandboxroute.ProxyEnv(spec pkg/runner.SandboxSpec) ([]string, error)
 func pkg/runner/runneronly/sandboxroute.Refuse(iso pkg/runner.Isolation, unit string) error
@@ -7684,6 +7684,8 @@ type pkg/job.Executor interface{Kind() pkg/job.ExecutorKind; Phases(ctx context.
 type pkg/job.ExecutorKind string
 type pkg/job.FenceSource interface{Fence(ctx context.Context, ns pkg/namespace.Name) (pkg/namespace.Fence, error)}
 type pkg/job.FileEdit struct{Path string; Keys map[string][]byte}
+type pkg/job.FileSet struct{Digest string; ManifestSize int64; TarSize int64; Limits pkg/job.FileSetLimits}
+type pkg/job.FileSetLimits struct{Manifest int64; Tar int64; Content int64; File int64; Entries int}
 type pkg/job.Filter struct{Namespace pkg/namespace.Name; UnitID string; States []pkg/job.State; Limit int; After pkg/job.ID; StateChangedBefore time.Time; StateChangedAfter time.Time}
 type pkg/job.FinalVersion struct{UnitID string; VersionID string; Commit string; Job pkg/job.ID; At time.Time}
 type pkg/job.FinalVersionReader interface{FinalVersion(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/job.FinalVersion, bool, error)}

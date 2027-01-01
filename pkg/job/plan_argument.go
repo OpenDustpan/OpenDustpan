@@ -1,4 +1,4 @@
-package protocol
+package job
 
 import (
 	"path/filepath"

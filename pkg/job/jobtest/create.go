@@ -14,7 +14,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 func testCreateGet(t *testing.T, h Harness) {
@@ -303,9 +302,9 @@ func testDispatchVersionConflict(t *testing.T, h Harness) {
 		maxManifest, maxTar             = 100, 2048
 		maxContent, maxFile, maxEntries = 800, 500, 5
 	)
-	files := &protocol.FileSet{
+	files := &job.FileSet{
 		Digest: suiteDigest, ManifestSize: manifestBytes, TarSize: tarBytes,
-		Limits: protocol.FileSetLimits{
+		Limits: job.FileSetLimits{
 			Manifest: maxManifest, Tar: maxTar, Content: maxContent, File: maxFile, Entries: maxEntries,
 		},
 	}
