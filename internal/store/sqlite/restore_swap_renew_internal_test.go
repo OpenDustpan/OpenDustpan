@@ -144,8 +144,12 @@ func slowSwapKeepsItsClaim(t *testing.T, set func(s *Store, hold func(ctx contex
 				Kind:       backup.RestoreOperationKind,
 				Version:    backup.RestoreOperationVersion,
 				MinVersion: backup.RestoreOperationVersion,
-				Steps:      []durable.Step{{Name: backup.RestoreStepSwap, Run: swap}},
-				EndStuck:   nil,
+				// The stage recorded the enter step, so the runner skips it.
+				Steps: []durable.Step{
+					{Name: backup.RestoreStepEnterMaintenance, Run: swap},
+					{Name: backup.RestoreStepSwap, Run: swap},
+				},
+				EndStuck: nil,
 			},
 		},
 		Lease:                slowSwapLease,

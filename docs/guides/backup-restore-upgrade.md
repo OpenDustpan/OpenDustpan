@@ -350,8 +350,10 @@ backup and restore routes stay available. The server leaves maintenance mode
 after the checks of the restored data passed, and after a failure or a cancel
 before the swap. If an earlier restore left the live data unchecked, a failure
 or a cancel before the next swap keeps the installation in maintenance mode.
-Maintenance mode also stays on if an operator entered it before the restore.
-If the restore fails after the swap and the restored data did not pass
+Maintenance mode also stays on if an operator entered it before the restore,
+or when an operator enters it during the restore and gets the answer 200: the
+restore keeps that mode on, so leave it yourself after the restore. If the
+restore fails after the swap and the restored data did not pass
 its checks, the installation stays in maintenance mode: see
 [A restore that failed after the swap](#a-restore-that-failed-after-the-swap).
 The server does not enter
@@ -365,6 +367,17 @@ mode. The answer names the work that blocked the enter and, in `canceled`, the
 work that the attempts canceled. Run the command again to cancel the work
 that started last.
 
+Do not leave maintenance mode while a restore runs. The server takes writes
+again after the leave, and the backup that the restore takes before the swap
+does not hold them. The restore then does not replace the live data, also when
+somebody entered maintenance mode again. It ends `failed` with this error:
+
+```text
+maintenance mode ended during the restore, so the live data can hold newer writes; the live data did not change; start the restore again
+```
+
+A maintenance mode that somebody entered after the leave stays on.
+
 Each write checks the stored installation state in its own database
 transaction. After one server enters maintenance mode, every other server
 refuses writes in its next request. A write that is already in progress
@@ -375,7 +388,8 @@ The enter waits for the writes in progress to end: up to 30 seconds on SQLite
 and up to 10 seconds on PostgreSQL. If they do not end in that time, the enter answers 503 with
 `Retry-After: 30` and the message `cannot enter maintenance mode: the writes
 in flight did not end in time: try again later`, and the installation stays
-in normal mode. Run the command again.
+in normal mode. Run the command again. An enter that finds maintenance mode on
+waits in the same way, for example while a restore replaces the live data.
 
 The audit log keeps its entries in maintenance mode: an entry that records a
 refusal, a sign-in or a restore is never dropped. A console session that
@@ -605,7 +619,7 @@ the data of a job that still runs. So examine `jobsLeft` before you start a
 restore. If it names a job, leave maintenance mode, wait until the job ends, and
 enter it again without `force`.
 
-An enter that fails after it started maintenance mode moves back to normal mode. If the database does not answer
+An enter that fails after it started maintenance mode moves back to normal mode. If another enter found the mode on in between, also on another server, maintenance mode stays on for that caller. The error of the failed enter then says that the mode stays on. Leave the mode, wait until the named work ends, and enter it again. A forced enter does not try again in this case. If the database does not answer
 at that moment, maintenance mode can stay on after the error. Read
 `GET /api/dustpan/v1/maintenance` before you try again.
 

@@ -138,6 +138,19 @@ type Store interface {
 	// restore did not pass its checks. The check runs in the transaction of the
 	// move.
 	SetStateIf(ctx context.Context, expected, next State) error
+	// EnterMaintenance runs SetStateIf from normal to maintenance, and returns
+	// the number of this entry. A store counts each entry, also a SetStateIf
+	// from maintenance to maintenance, which is an entry that finds the mode
+	// on. It also counts each end of maintenance mode. A restore keeps the
+	// counts of the live installation and never takes them from the backup.
+	EnterMaintenance(ctx context.Context) (int64, error)
+	// MoveBack stores normal when the stored state is maintenance and entry is
+	// the number of the last entry. It reports ErrStateChanged and changes
+	// nothing when the state is normal or when another entry came after this
+	// one: that caller has the answer that the mode is on. It does not read
+	// the wait of the audit chain, because an enter that found active work
+	// must move back to normal also while a change waits.
+	MoveBack(ctx context.Context, entry int64) error
 	// LeaveMaintenance stores normal when the stored state is maintenance and
 	// no change of the audit chain waits. It reads the wait in the
 	// transaction of the write and with a lock on the record of the chain, so
@@ -148,8 +161,7 @@ type Store interface {
 	// nothing. In the same transaction it clears the note that
 	// the chain entered maintenance mode, because the note is about the stay
 	// that ends. An enter with SetStateIf clears the note of an earlier stay
-	// too. SetStateIf does not read the wait: the rollback of an enter that
-	// found active work must move back to normal also while a change waits.
+	// too.
 	LeaveMaintenance(ctx context.Context) error
 }
 
@@ -183,7 +195,11 @@ type StateWriter interface {
 	// SetStateIf stores next only when the stored state is expected, with
 	// the rules of Store.SetStateIf, and with the claim check of the caller
 	// in the same transaction. It returns the error of the claim check
-	// first, and changes nothing then.
+	// first, and changes nothing then. From normal to maintenance it is an
+	// entry of the caller. From maintenance to maintenance it counts an entry
+	// that finds the mode on. From maintenance to normal it moves the entry
+	// of the caller back, with the rules of Store.MoveBack: it reports
+	// ErrStateChanged when another entry came after it.
 	SetStateIf(ctx context.Context, expected, next State) error
 	// LeaveMaintenance leaves maintenance mode with the rules of
 	// Store.LeaveMaintenance, and with the claim check of the caller first,
@@ -207,8 +223,8 @@ type StateWriter interface {
 // instances serialize on the stored state: each enter writes maintenance
 // only when the stored state is still normal, so a loser re-reads instead
 // of overwriting the winner; the non-force rollback writes normal only when
-// the row is still the maintenance this enter wrote, so it never undoes
-// another instance's enter. The winner always re-checks for active work
+// no other entry came after the entry that this enter wrote, so it never ends
+// the maintenance mode of another caller. The winner always re-checks for active work
 // after its write, so work that started before the write is still caught.
 type Service struct {
 	store      Store
@@ -287,7 +303,14 @@ type ActiveWorkError struct {
 	// Canceled holds the unit references that a forced enter canceled
 	// before it gave up, in a stable order. It is empty without force.
 	Canceled []string
+	// StaysOn reports that maintenance mode is on although the enter failed:
+	// another caller entered it too, after this enter turned it on.
+	StaysOn bool
 }
+
+// staysOnHelp says why the mode is on after a refused enter, and what to do.
+const staysOnHelp = "maintenance mode stays on, because another caller entered it too: " +
+	"leave maintenance mode, and enter it again when the work ends"
 
 // Error returns the sentinel text with the references of Work. When a job is
 // in Work, the text also gives the ways out.
@@ -295,6 +318,10 @@ func (e *ActiveWorkError) Error() string {
 	text := ErrActiveWork.Error() + ": " + strings.Join(e.Work, ", ")
 	if e.HasJobs {
 		text += "; " + jobsHelp
+	}
+
+	if e.StaysOn {
+		text += "; " + staysOnHelp
 	}
 
 	return text
@@ -372,7 +399,7 @@ func (s *Service) Get(ctx context.Context) (State, error) {
 // that names the work and every unit that the attempts canceled. A start
 // after the second check meets the tool adapters, which answer 503.
 func (s *Service) Enter(ctx context.Context, force bool) (EnterResult, error) {
-	return s.EnterWith(ctx, EnterOptions{Force: force, Writer: storeWriter{store: s.store}})
+	return s.EnterWith(ctx, EnterOptions{Force: force, Writer: newStoreWriter(s.store)})
 }
 
 // EnterOptions are the options of EnterWith and RecheckWith: whether to
@@ -387,7 +414,8 @@ type EnterOptions struct {
 // maintenance, and the move back to normal when work raced it. It calls
 // w.Check just before each cancel of active work, and cancels nothing when
 // the check fails. Each release of a lock names w.Actor in its audit entry.
-// When the state is already maintenance, it writes nothing and refuses
+// When the state is already maintenance, it only counts this entry, so that
+// an earlier entry that moves back does not end the mode, and it refuses
 // nothing. The result then names the jobs that still change resources, so that
 // a caller whose earlier enter failed learns of them.
 func (s *Service) EnterWith(ctx context.Context, opts EnterOptions) (EnterResult, error) {
@@ -402,16 +430,14 @@ func (s *Service) EnterWith(ctx context.Context, opts EnterOptions) (EnterResult
 		retry, res, err := s.enterAttempt(ctx, force, w)
 		canceled = append(canceled, res.Canceled...)
 
-		if retry {
+		// An enter that lost its write starts over. Work that raced a
+		// successful write only permits a bounded retry with force.
+		if retry && (err == nil || force && attempt < maxForceAttempts) {
 			continue
 		}
 
 		blocked, isBlocked := errors.AsType[*ActiveWorkError](err)
 		isBlocked = isBlocked && blocked != nil
-
-		if force && attempt < maxForceAttempts && isBlocked {
-			continue
-		}
 
 		if err == nil {
 			slices.Sort(canceled)
@@ -439,7 +465,7 @@ func (s *Service) EnterWith(ctx context.Context, opts EnterOptions) (EnterResult
 // state is the one the last call wrote, and each caller reports it. While
 // the hold reports true, Leave reports ErrHeld and keeps maintenance mode.
 func (s *Service) Leave(ctx context.Context) error {
-	return s.LeaveWith(ctx, storeWriter{store: s.store})
+	return s.LeaveWith(ctx, newStoreWriter(s.store))
 }
 
 // LeaveWith runs Leave, and makes the write of normal through w.
@@ -472,7 +498,8 @@ func (s *Service) LeaveWith(ctx context.Context, w StateWriter) error {
 	}
 
 	// A leave that found normal lost to another leave, and the state is what
-	// this leave wants.
+	// this leave wants. A writer with a claim also refuses with this error when
+	// another caller entered the mode too: the mode then stays for that caller.
 	if err := w.LeaveMaintenance(ctx); err != nil && !errors.Is(err, ErrStateChanged) {
 		return fmt.Errorf("leave maintenance mode: %w", err)
 	}
@@ -520,12 +547,9 @@ func (s *Service) RecheckWith(ctx context.Context, opts EnterOptions) (EnterResu
 	}
 
 	if !opts.Force {
-		if setErr := s.setStateIf(ctx, w, StateMaintenance, StateNormal); setErr != nil &&
-			!errors.Is(setErr, ErrStateChanged) {
-			return EnterResult{Entered: false, Canceled: nil, Left: nil}, setErr
-		}
+		_, refusal := s.refuseEntered(ctx, w, active)
 
-		return EnterResult{Entered: false, Canceled: nil, Left: nil}, activeWorkError(active)
+		return EnterResult{Entered: false, Canceled: nil, Left: nil}, refusal
 	}
 
 	canceled, err := s.cancelWork(ctx, w, active)
@@ -540,28 +564,53 @@ func (s *Service) RecheckWith(ctx context.Context, opts EnterOptions) (EnterResu
 // claim to check.
 type storeWriter struct {
 	store Store
+	// entry is the number of the last entry of this writer, or noEntry.
+	entry int64
+}
+
+// noEntry is the number of a writer that did not enter. No entry has it.
+const noEntry = -1
+
+// newStoreWriter returns the writer of one Enter or Leave.
+func newStoreWriter(store Store) *storeWriter {
+	return &storeWriter{store: store, entry: noEntry}
 }
 
 // SetStateIf implements StateWriter.
-func (w storeWriter) SetStateIf(ctx context.Context, expected, next State) error {
-	return w.store.SetStateIf(ctx, expected, next)
+func (w *storeWriter) SetStateIf(ctx context.Context, expected, next State) error {
+	switch {
+	case expected == StateNormal && next == StateMaintenance:
+		entry, err := w.store.EnterMaintenance(ctx)
+		if err != nil {
+			return err
+		}
+
+		w.entry = entry
+
+		return nil
+	case expected == StateMaintenance && next == StateNormal:
+		return w.store.MoveBack(ctx, w.entry)
+	default:
+		return w.store.SetStateIf(ctx, expected, next)
+	}
 }
 
 // LeaveMaintenance implements StateWriter.
-func (w storeWriter) LeaveMaintenance(ctx context.Context) error {
+func (w *storeWriter) LeaveMaintenance(ctx context.Context) error {
 	return w.store.LeaveMaintenance(ctx)
 }
 
 // Check implements StateWriter: the store has no claim.
-func (storeWriter) Check(context.Context, string) error { return nil }
+func (*storeWriter) Check(context.Context, string) error { return nil }
 
 // Actor implements StateWriter: Enter and Leave of a request name no actor.
-func (storeWriter) Actor() string { return "" }
+func (*storeWriter) Actor() string { return "" }
 
 // enterAttempt runs one enter attempt: read the state, check for active
 // work, cancel it with force, and write maintenance with a compare-and-set.
 // It reports retry when the write lost to another instance and the state
-// moved back to normal, so the caller tries again from the fresh state.
+// moved back to normal. With a refusal it reports retry only when the
+// rollback succeeded or the state is known to be normal again.
 //
 //nolint:revive // The force flag is the API: ADR 38 decision 5 names it, and the route maps it from the request body.
 func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (bool, EnterResult, error) {
@@ -578,7 +627,7 @@ func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (
 	}
 
 	if state == StateMaintenance {
-		return false, EnterResult{Entered: false, Canceled: nil, Left: s.jobsNow(ctx)}, nil
+		return s.join(ctx, w, nil)
 	}
 
 	active, _, err := s.blockingWork(ctx, EnterOptions{Force: force, Writer: w})
@@ -608,7 +657,7 @@ func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (
 			return false, EnterResult{Entered: false, Canceled: canceled, Left: nil}, setErr
 		}
 
-		return s.enterRaced(ctx, canceled)
+		return s.enterRaced(ctx, w, canceled)
 	}
 
 	// With force too: once the state is maintenance, a cancel is a checked
@@ -621,17 +670,17 @@ func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (
 
 	// The result holds what this attempt canceled also when work raced the
 	// write: a forced Enter that gives up names it in the error.
-	raced, racedErr := s.refuseRaced(ctx, EnterOptions{Force: force, Writer: w}, already)
+	retry, raced, racedErr := s.refuseRaced(ctx, EnterOptions{Force: force, Writer: w}, already)
 
-	return false, EnterResult{Entered: racedErr == nil, Canceled: canceled, Left: raced.Left}, racedErr
+	return retry, EnterResult{Entered: racedErr == nil, Canceled: canceled, Left: raced.Left}, racedErr
 }
 
 // enterRaced answers a lost compare-and-set: another instance changed the
 // state after this enter read it. Maintenance means someone else entered:
-// this enter owns nothing and answers what it canceled, if anything, while
-// the winner's own re-check covers the raced work. Normal means a leave or
+// this enter owns nothing and answers what it canceled, if anything. The
+// winner looks for raced work itself and names it to its own caller. Normal means a leave or
 // a rollback landed in between: the caller tries again from it.
-func (s *Service) enterRaced(ctx context.Context, canceled []string) (bool, EnterResult, error) {
+func (s *Service) enterRaced(ctx context.Context, w StateWriter, canceled []string) (bool, EnterResult, error) {
 	state, err := s.store.GetState(ctx)
 	if err != nil {
 		return false, EnterResult{
@@ -645,30 +694,47 @@ func (s *Service) enterRaced(ctx context.Context, canceled []string) (bool, Ente
 	}
 
 	if state == StateMaintenance {
-		return false, EnterResult{Entered: false, Canceled: canceled, Left: s.jobsNow(ctx)}, nil
+		return s.join(ctx, w, canceled)
 	}
 
-	return true, EnterResult{Entered: false, Canceled: nil, Left: nil}, nil
+	return true, EnterResult{Entered: false, Canceled: canceled, Left: nil}, nil
+}
+
+// join answers an enter that finds maintenance mode on. It counts the entry
+// first, so that the entry that turned the mode on cannot move back after this
+// answer. When the mode ended before the count, it reports retry.
+func (s *Service) join(ctx context.Context, w StateWriter, canceled []string) (bool, EnterResult, error) {
+	err := s.setStateIf(ctx, w, StateMaintenance, StateMaintenance)
+
+	switch {
+	case errors.Is(err, ErrStateChanged):
+		return true, EnterResult{Entered: false, Canceled: canceled, Left: nil}, nil
+	case err != nil:
+		return false, EnterResult{Entered: false, Canceled: canceled, Left: nil}, err
+	default:
+		return false, EnterResult{Entered: false, Canceled: canceled, Left: s.jobsNow(ctx)}, nil
+	}
 }
 
 // refuseRaced answers work that started between the enter check and its
 // write: it moves back to normal and reports ErrActiveWork naming it. The
-// rollback is a compare-and-set on maintenance, so it moves back only when
-// this enter still owns the row: it never undoes another instance's enter.
-// When the row already moved on (ErrStateChanged), the raced work is still
-// reported, but the state is left alone. Work in already is not raced: a
+// rollback names its entry, so it moves back only when no other entry came
+// after it: it never ends the maintenance mode of another caller. When
+// another entry came or the mode ended (ErrStateChanged), the raced work is
+// still reported, but the state is left alone, and the error says so when the
+// mode is on. Work in already is not raced: a
 // forced enter met it before the write and left it (a client-encrypted
 // state keeps its lock). The result of a forced enter names the jobs that
 // still run after the write. When the server cannot list the work, it moves
 // back to normal too: a second enter would find maintenance and list nothing.
-func (s *Service) refuseRaced(ctx context.Context, opts EnterOptions, already activeWork) (EnterResult, error) {
+func (s *Service) refuseRaced(ctx context.Context, opts EnterOptions, already activeWork) (bool, EnterResult, error) {
 	found, left, err := s.blockingWork(ctx, opts)
 	if err != nil {
 		if backErr := s.moveBack(ctx, opts.Writer); backErr != nil && !errors.Is(backErr, ErrStateChanged) {
 			err = errors.Join(err, backErr)
 		}
 
-		return EnterResult{Entered: false, Canceled: nil, Left: nil}, err
+		return false, EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 	}
 
 	raced := make(activeWork, 0, len(found))
@@ -680,21 +746,15 @@ func (s *Service) refuseRaced(ctx context.Context, opts EnterOptions, already ac
 	}
 
 	if len(raced) == 0 {
-		return EnterResult{Entered: false, Canceled: nil, Left: left}, nil
+		return false, EnterResult{Entered: false, Canceled: nil, Left: left}, nil
 	}
 
-	if err := s.moveBack(ctx, opts.Writer); err != nil {
-		if errors.Is(err, ErrStateChanged) {
-			return EnterResult{Entered: false, Canceled: nil, Left: nil}, activeWorkError(raced)
-		}
+	retry, refusal := s.refuseEntered(ctx, opts.Writer, raced)
 
-		return EnterResult{Entered: false, Canceled: nil, Left: nil}, err
-	}
-
-	return EnterResult{Entered: false, Canceled: nil, Left: nil}, activeWorkError(raced)
+	return retry, EnterResult{Entered: false, Canceled: nil, Left: nil}, refusal
 }
 
-// moveBackTimeout bounds the write that moves back to normal.
+// moveBackTimeout bounds each store call when moving back to normal.
 const moveBackTimeout = 10 * time.Second
 
 // moveBack moves the state of this enter from maintenance back to normal. The
@@ -707,11 +767,42 @@ func (s *Service) moveBack(ctx context.Context, w StateWriter) error {
 	return s.setStateIf(backCtx, w, StateMaintenance, StateNormal)
 }
 
+// refuseEntered answers work that an enter found after its write of
+// maintenance. It moves back to normal and reports ErrActiveWork that names
+// the work. When the move back finds another state (ErrStateChanged), it
+// leaves the state alone. The error then says whether the mode is on: another
+// caller entered it too, so a new attempt of this enter would find it on and
+// would not look for the work.
+// A retry is safe only when the mode is off. A failed state read or an
+// active maintenance mode could let a retry hide the raced work.
+func (s *Service) refuseEntered(ctx context.Context, w StateWriter, work activeWork) (bool, error) {
+	err := s.moveBack(ctx, w)
+	if err == nil {
+		return true, activeWorkError(work)
+	}
+
+	if !errors.Is(err, ErrStateChanged) {
+		return false, err
+	}
+
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), moveBackTimeout)
+	defer cancel()
+
+	state, err := s.store.GetState(readCtx)
+	if err != nil {
+		return false, fmt.Errorf("%w: get installation state: %w", activeWorkError(work), err)
+	}
+
+	if state == StateMaintenance {
+		return false, &ActiveWorkError{Work: work.names(), HasJobs: work.hasJobs(), Canceled: nil, StaysOn: true}
+	}
+
+	return true, activeWorkError(work)
+}
+
 // activeWorkError reports ErrActiveWork naming each unit of work.
 func activeWorkError(work activeWork) error {
-	hasJobs := slices.ContainsFunc(work, func(u activeUnit) bool { return u.jobID != "" })
-
-	return &ActiveWorkError{Work: work.names(), HasJobs: hasJobs, Canceled: nil}
+	return &ActiveWorkError{Work: work.names(), HasJobs: work.hasJobs(), Canceled: nil, StaysOn: false}
 }
 
 // setStateIf stores next through w only when the stored state is expected.
@@ -747,6 +838,11 @@ func sameUnit(a, b activeUnit) bool {
 // activeWork holds every running update, locked workspace and active job of
 // the installation.
 type activeWork []activeUnit
+
+// hasJobs reports whether a job is in w.
+func (w activeWork) hasJobs() bool {
+	return slices.ContainsFunc(w, func(u activeUnit) bool { return u.jobID != "" })
+}
 
 // names returns the unit references in a stable order.
 func (w activeWork) names() []string {

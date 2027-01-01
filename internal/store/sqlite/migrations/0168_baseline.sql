@@ -152,7 +152,9 @@ CREATE TABLE installation (
     state TEXT    NOT NULL DEFAULT 'normal' CHECK (state IN ('normal', 'maintenance')),
     kind TEXT CHECK (kind IS NULL OR kind IN ('dev', 'production')),
     housekeeping_installed_at_ms INTEGER,
-    failover_version_floor INTEGER NOT NULL DEFAULT 0 CHECK (failover_version_floor >= 0)
+    failover_version_floor INTEGER NOT NULL DEFAULT 0 CHECK (failover_version_floor >= 0),
+    maintenance_entries INTEGER NOT NULL DEFAULT 0,
+    maintenance_leaves INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 CREATE TABLE restores (
@@ -165,7 +167,9 @@ CREATE TABLE restores (
     ended_at_ms   INTEGER,
     error         TEXT    NOT NULL DEFAULT ''
 , dev_report TEXT NOT NULL DEFAULT '', maintenance_entered INTEGER NOT NULL DEFAULT 0
-    CHECK (maintenance_entered IN (0, 1)), audit_events TEXT NOT NULL DEFAULT '[]',
+    CHECK (maintenance_entered IN (0, 1)),
+    maintenance_entry INTEGER NOT NULL DEFAULT -1,
+    maintenance_leaves INTEGER NOT NULL DEFAULT -1, audit_events TEXT NOT NULL DEFAULT '[]',
     cleanup_deferrals INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_deferrals >= 0),
     cleanup_wait TEXT NOT NULL DEFAULT '',
     swap_tries INTEGER NOT NULL DEFAULT 0 CHECK (swap_tries >= 0),

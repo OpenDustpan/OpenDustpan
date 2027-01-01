@@ -544,7 +544,8 @@ func pgCopyMFATables() []pgCopyTable {
 func pgRestoreColumns() []string {
 	return []string{
 		"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
-		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
+		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered",
+		"maintenance_entry", "maintenance_leaves", "audit_events",
 		"cleanup_deferrals", "cleanup_wait", "swap_tries", "data_unchecked",
 	}
 }
@@ -555,7 +556,16 @@ func pgRestoreColumns() []string {
 // compares each list with the live columns, so a migration that adds a column
 // fails until its author adds the column here.
 func pgControlTables() []pgCopyTable {
-	core := []pgCopyTable{
+	return slices.Concat(
+		pgCoreControlTables(), pgStoreCheckControlTables(), pgBlobDeleteLeaseControlTables(), pgRunnerControlTables(),
+		pgNameLockControlTables(), pgMFAControlTables(), pgAgreementControlTables(),
+	)
+}
+
+// pgCoreControlTables holds the COPY columns of the durable tables and the
+// installation, backups and restores tables.
+func pgCoreControlTables() []pgCopyTable {
+	return []pgCopyTable{
 		{
 			table: backup.TableDurableOperations,
 			columns: []string{
@@ -603,8 +613,11 @@ func pgControlTables() []pgCopyTable {
 			orderBy: []string{pgColStartedAtMs, "id"},
 		},
 		{
-			table:   backup.TableInstallation,
-			columns: []string{"id", pgColState, "kind", "housekeeping_installed_at_ms", "failover_version_floor"},
+			table: backup.TableInstallation,
+			columns: []string{
+				"id", pgColState, "kind", "housekeeping_installed_at_ms", "failover_version_floor",
+				"maintenance_entries", "maintenance_leaves",
+			},
 			orderBy: []string{"id"},
 		},
 		{
@@ -618,11 +631,6 @@ func pgControlTables() []pgCopyTable {
 			orderBy: []string{"id"},
 		},
 	}
-
-	return slices.Concat(
-		core, pgStoreCheckControlTables(), pgBlobDeleteLeaseControlTables(), pgRunnerControlTables(),
-		pgNameLockControlTables(), pgMFAControlTables(), pgAgreementControlTables(),
-	)
 }
 
 // pgAgreementControlTables holds the COPY columns of the record that each
