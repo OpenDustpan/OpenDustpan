@@ -1,17 +1,18 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 )
 
 // goList returns the packages that pkg links, built with no cgo.
-func goList(t *testing.T, pkg string) []string {
+func goList(t *testing.T, arch, pkg string) []string {
 	t.Helper()
 
 	cmd := goCommand(t, "list", "-deps", pkg)
-	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOOS=linux")
+	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -28,6 +29,23 @@ func goList(t *testing.T, pkg string) []string {
 // attack surface of each job.
 func TestLinkedDependencies(t *testing.T) {
 	t.Parallel()
+
+	arches := []string{"amd64", "arm64"}
+	if !slices.Contains(arches, runtime.GOARCH) {
+		arches = append(arches, runtime.GOARCH)
+	}
+
+	for _, arch := range arches {
+		t.Run(arch, func(t *testing.T) {
+			t.Parallel()
+
+			checkLinkedDependencies(t, arch)
+		})
+	}
+}
+
+func checkLinkedDependencies(t *testing.T, arch string) {
+	t.Helper()
 
 	const module = "opendustpan.org/opendustpan/"
 
@@ -46,7 +64,7 @@ func TestLinkedDependencies(t *testing.T) {
 		module + "pkg/dustpan",
 	}
 
-	contract := goList(t, module+"pkg/launcher")
+	contract := goList(t, arch, module+"pkg/launcher")
 
 	// The safe errors of an HTTP call link the standard library and the TLS policy.
 	// The redirect of the default logger links only the standard library. The
@@ -70,7 +88,7 @@ func TestLinkedDependencies(t *testing.T) {
 		module + "pkg/runner/runneronly/sandboxroute",
 	}
 
-	for _, dep := range goList(t, module+"cmd/dustpan-launcher") {
+	for _, dep := range goList(t, arch, module+"cmd/dustpan-launcher") {
 		for _, prefix := range forbidden {
 			if dep == prefix || strings.HasPrefix(dep, prefix+"/") {
 				t.Errorf("the launcher links %q, which it must not link", dep)

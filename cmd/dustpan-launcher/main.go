@@ -90,9 +90,14 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 func launchMasked(argv []string, stderr io.Writer, mask *run.LogMask) launcher.ExitCode {
 	log := newLogger(stderr, mask)
 
-	// The proxy mode and the forward mode have their own command lines, so
-	// they are chosen by name before any parse of the modes of the steps.
+	// A helper link selects its own mode. Only the launcher can take
+	// proxy or forward as a command, even when a tool passes that word.
 	if len(argv) > 1 {
+		switch filepath.Base(argv[0]) {
+		case launcher.HelperOpenTofu, launcher.HelperGit, launcher.StepChild, launcher.SweepHelper:
+			return launchMode(argv, stderr, log, mask)
+		}
+
 		switch argv[1] {
 		case proxyModeName:
 			return launchProxy(argv, stderr, log)

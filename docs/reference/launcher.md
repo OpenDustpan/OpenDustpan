@@ -26,7 +26,11 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | `dustpan-sweep-helper pid1` or `dustpan-sweep-helper subreaper` | The sweep helper of a separate step user. The launcher starts it from `/proc/self/exe` as the step user. The binary refuses each other argument list. Do not start it by hand. |
 
 The two helpers are links to the launcher binary. The launcher selects the
-helper from the name of the link. A helper asks the launcher of the step for
+helper from the name of the link. If you pass `proxy` or `forward` to a
+credential helper, it rejects the operation with exit code 1. It does not
+start a network listener.
+
+A helper asks the launcher of the step for
 a token over the Unix socket that `DUSTPAN_HELPER_SOCKET` names. The helper
 of OpenTofu writes `{"token": "..."}` for the host of the server and `{}` for
 other hosts. The git helper writes a token only for `https`,
