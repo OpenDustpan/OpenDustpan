@@ -42,7 +42,11 @@ When a caller asks `GET /api/registry/packages?name={name}`, the server SHALL an
 
 #### Scenario: Unreadable namespace left out
 - **WHEN** a namespace that the caller cannot read holds a plugin of that name
-- **THEN** the answer has no entry for it.
+- **THEN** the answer has no entry for it, the continuation token does not tell that it was left out, and the server writes one denied audit entry through the denial limiter.
+
+#### Scenario: Each listed URL is audited
+- **WHEN** a list answers two entries
+- **THEN** the audit log holds one entry for the issue of each URL, and a list whose entry cannot be written answers no URL.
 
 #### Scenario: Bad list request
 - **WHEN** `name` is missing or outside its allowlist, or `limit` is outside 1 to 499
@@ -118,7 +122,7 @@ The server SHALL bind each plugin download URL to the ID of the principal record
 
 #### Scenario: Caller with no principal record
 - **WHEN** a caller that is not a bootstrap administrator has no principal record, or the caller is a job token
-- **THEN** the lookup answers 404, gives out no URL and writes a denied audit entry.
+- **THEN** the lookup answers 404 and the list answers no entry, and each gives out no URL and writes a denied audit entry.
 
 #### Scenario: URL with no principal ID
 - **WHEN** a client sends a token whose payload has no field for the principal ID

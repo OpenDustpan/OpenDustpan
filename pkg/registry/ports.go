@@ -2,12 +2,14 @@ package registry
 
 import (
 	"context"
+	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// MaxAddressPage is the largest limit of Store.Addresses.
+// MaxAddressPage is the largest limit of Store.Addresses and of
+// Store.PluginNamespaces.
 const MaxAddressPage = 1000
 
 // Store is the store of the private registry: the releases, and the holds on the
@@ -86,6 +88,11 @@ type Releases interface {
 	// returns an empty list for an address with no release, and ErrInvalid for
 	// an address that fails validation.
 	List(ctx context.Context, addr Address) ([]Release, error)
+	AddressStore
+}
+
+// AddressStore finds the addresses that have a release.
+type AddressStore interface {
 	// Addresses returns at most limit addresses of kind in namespace ns that
 	// have at least one release, ordered by name and system, and the cursor of
 	// the next page. The cursor after is the key of the last address of the
@@ -95,6 +102,15 @@ type Releases interface {
 	// is the last one. It returns ErrInvalid for a namespace, a kind, a cursor
 	// or a limit that fails validation.
 	Addresses(ctx context.Context, ns namespace.Name, kind Kind, after string, limit int) ([]Address, string, error)
+	// PluginNamespaces returns the names of at most limit namespaces that hold
+	// at least one release of the plugin name, in each state, ordered by name.
+	// Every returned name sorts after the namespace after, which is empty for
+	// the first page. A page with fewer than limit names is the last one. It
+	// returns ErrInvalid for a name, a namespace or a limit that fails
+	// validation. It does not check access: a name in the result says that the
+	// namespace exists, so the caller leaves out each namespace that its user
+	// may not read.
+	PluginNamespaces(ctx context.Context, name string, after namespace.Name, limit int) ([]namespace.Name, error)
 }
 
 // BlobHolds orders the publishes and the registry sweep on one content blob.
@@ -177,4 +193,23 @@ type SignatureVerifier interface {
 	// It denies on any other error (fail closed). The error text holds no
 	// byte of the key.
 	Verify(ctx context.Context, sums, signature []byte, keys []TrustedKey) (fingerprint string, err error)
+}
+
+// CheckPluginNamespacesPage checks the arguments of Store.PluginNamespaces and
+// returns ErrInvalid for a value outside its rule. Each adapter calls it.
+func CheckPluginNamespacesPage(name string, after namespace.Name, limit int) error {
+	probe := Address{Namespace: "probe", Kind: KindPlugin, Name: name, System: ""}
+	if after != "" {
+		probe.Namespace = after
+	}
+
+	if err := probe.Validate(); err != nil {
+		return fmt.Errorf("list plugin namespaces: %w", err)
+	}
+
+	if limit < 1 || limit > MaxAddressPage {
+		return fmt.Errorf("%w: limit %d", ErrInvalid, limit)
+	}
+
+	return nil
 }
