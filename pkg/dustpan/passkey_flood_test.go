@@ -681,10 +681,13 @@ func serveOwn(
 // drainLog holds the server after it marks readiness unavailable and before
 // it closes the listener. Only the goroutine announcing the drain waits.
 type drainLog struct {
-	slog.Handler
 	started chan struct{}
 	resume  chan struct{}
 }
+
+func (l *drainLog) Enabled(_ context.Context, level slog.Level) bool { return level == slog.LevelInfo }
+func (l *drainLog) WithAttrs([]slog.Attr) slog.Handler               { return l }
+func (l *drainLog) WithGroup(string) slog.Handler                    { return l }
 
 func (l *drainLog) Handle(_ context.Context, r slog.Record) error {
 	if r.Message == "draining: readiness answers 503" {
@@ -704,7 +707,6 @@ func serveDraining(
 
 	ln := openTestListener(t)
 	drain := &drainLog{
-		Handler: slog.NewTextHandler(io.Discard, nil),
 		started: make(chan struct{}), resume: make(chan struct{}),
 	}
 	srv := newFloodServer(t, st, settings, dustpan.WithListener(ln), dustpan.WithLogger(slog.New(drain)))
