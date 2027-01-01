@@ -122,6 +122,7 @@ type pluginInstallFlags struct {
 func (f *pluginInstallFlags) parse(args []string, stderr io.Writer) error {
 	flags := flag.NewFlagSet(pluginInstallName, flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.Usage = func() { PrintUsage(flags, RegistryPluginInstallCommand().Settings) }
 
 	if err := f.register(flags); err != nil {
 		return fmt.Errorf("read settings: %w", err)
@@ -131,7 +132,7 @@ func (f *pluginInstallFlags) parse(args []string, stderr io.Writer) error {
 	flags.StringVar(&f.arch, "arch", runtime.GOARCH, "Architecture of the archive")
 	flags.StringVar(&f.pulumi, "pulumi", "pulumi", "Pulumi CLI to run: a name in PATH or a file path")
 
-	if err := flags.Parse(args); err != nil {
+	if err := Parse(flags, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -539,7 +540,7 @@ type pulumiRun struct {
 // install runs the Pulumi CLI with an argument list, never a shell.
 func (f *pluginInstallFlags) install(ctx context.Context, run pulumiRun, stdout, stderr io.Writer) error {
 	args := []string{"plugin", "install", "resource", f.plugin.Name, f.version, "--file", run.archive}
-	// pulumiPath resolves the selected executable before the download. The plugin
+	// #nosec G204 -- pulumiPath resolves the local user’s choice of executable. The plugin
 	// name and version have passed their allowlists. Pass each argument directly.
 	cmd := exec.CommandContext(ctx, run.program, args...)
 	cmd.Env = run.env

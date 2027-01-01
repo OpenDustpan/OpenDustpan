@@ -155,7 +155,8 @@ func installWithNoNetwork(t *testing.T, env *e2e.Env, cli e2e.Install) {
 		"--pulumi", filepath.Join(scripts, "pulumi"),
 		e2e.Namespace+"/"+pluginName, "1.0.0")
 	if res.ExitCode != 0 || requests.Load() != 0 {
-		t.Fatalf("the install behind the proxy exits %d with %d requests: %s", res.ExitCode, requests.Load(), res.Stderr)
+		t.Fatalf("the install behind the proxy exits %d with %d requests: %s",
+			res.ExitCode, requests.Load(), res.Stderr)
 	}
 
 	wantFileInstalled(t, home)
