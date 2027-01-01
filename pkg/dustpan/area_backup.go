@@ -233,6 +233,13 @@ func backupOperations(store namespace.Store, watch *workerWatch) (durable.Store,
 	return ops, nil
 }
 
+// RestoreStagingStore is the staging port a namespace store must implement
+// when WithBackupTarget sets a non-nil target. Both built-in stores implement
+// this port. A server without a backup target does not need it.
+type RestoreStagingStore interface {
+	backup.RestoreStaging
+}
+
 // restoreInputs holds the values that newRestoreService reads. The assembly
 // fills each field; the backup area reads no other value.
 type restoreInputs struct {
@@ -416,7 +423,7 @@ func restoreLiveError(store any) error {
 	_, ok = store.(backup.RestoreOperations)
 	check("RestoreOperations", ok)
 
-	_, ok = store.(backup.RestoreStaging)
+	_, ok = store.(RestoreStagingStore)
 	check("RestoreStaging", ok)
 
 	return fmt.Errorf("%w: the store lacks %s", errRestoreNeedsLive, strings.Join(missing, ", "))

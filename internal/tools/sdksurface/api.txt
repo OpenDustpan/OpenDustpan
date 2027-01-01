@@ -7380,6 +7380,7 @@ type pkg/dustpan.OIDCProvider struct{HTTPClient *net/http.Client; ID string; Dis
 type pkg/dustpan.Option func(*pkg/dustpan.settings)
 type pkg/dustpan.OutputSharingStore interface{OutputSharing() pkg/outputshare.Store}
 type pkg/dustpan.ProfileJobOpener interface{OpenForJob(ctx context.Context, a *pkg/profile.Actor, in pkg/profile.JobOpen) (pkg/profile.JobValues, error)}
+type pkg/dustpan.RestoreStagingStore interface{pkg/backup.RestoreStaging}
 type pkg/dustpan.RunnerStores interface{pkg/runner.PoolStore; pkg/runner.MemberStore; pkg/runner.SessionStore; pkg/runner.SweepClaimStore}
 type pkg/dustpan.Server struct{}
 type pkg/dustpan.StoreOption func(*pkg/dustpan.storeConfig)
