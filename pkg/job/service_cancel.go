@@ -129,12 +129,12 @@ func (s *service) cancelAttempt(ctx context.Context, a Actor, id ID, reason stri
 // cancelOf returns the change that cancels j for the reason that a gave at the time at.
 func cancelOf(j *Job, a *Actor, at time.Time, reason string) Change {
 	// The cancel of a phase that waits for its next claim ends the job here, with
-	// no executor that can tell of the push. The audit entry keeps the reason of
-	// the caller.
+	// no executor that can tell of its change. The job then ends failed (Job.Next).
+	// The audit entry keeps the reason of the caller.
 	ended := cancelReason(a.Principal.Subject, at, reason)
-	if unknown := j.deliveryUnknown(); j.State == StateDispatched && unknown != "" {
+	if began, ok := j.changeReason(); ok && j.State == StateDispatched {
 		// The text to search for comes first, so a long reason cannot cut it.
-		ended = cutRunes(unknown+" The job was "+ended, audit.MaxReasonLen)
+		ended = cutRunes(strings.TrimSuffix(began, ".")+". The job was "+ended, audit.MaxReasonLen)
 	}
 
 	return Change{

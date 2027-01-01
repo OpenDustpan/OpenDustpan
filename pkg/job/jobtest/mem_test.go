@@ -688,7 +688,7 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, err
 	}
 
-	if err := checkEnd(&c); err != nil {
+	if err := c.ValidateEnd(); err != nil {
 		return job.Job{}, err
 	}
 
@@ -700,7 +700,7 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, job.ErrConflict
 	}
 
-	if _, err := job.Next(cur.State, c.Event); err != nil {
+	if _, err := cur.Next(c.Event); err != nil {
 		return job.Job{}, err
 	}
 
@@ -789,7 +789,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
 	next.Wait, next.WaitsFor = job.WaitNone, ""
-	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
+	if to == job.StateQueued || to == job.StateDispatched && (c.Event == job.EventRelease || c.Event == job.EventHeld) {
 		next.Wait = c.Wait
 	}
 
@@ -2043,20 +2043,6 @@ func (m *memDB) checkClaim(ctx context.Context, c durable.Claim) error {
 	return nil
 }
 
-// checkEnd returns job.ErrInvalid for a change whose end is not valid or
-// whose event cannot carry an end.
-func checkEnd(c *job.Change) error {
-	if c.End == nil {
-		return nil
-	}
-
-	if !job.AllowsEnd(c.Event) {
-		return fmt.Errorf("%w: event %s cannot end an operation", job.ErrInvalid, c.Event)
-	}
-
-	return c.End.Validate()
-}
-
 // bindClaim binds the event of c.Claim to its claim, with the checks of
 // jobstore.bindClaim. It changes nothing.
 func (m *memDB) bindClaim(ctx context.Context, cur *job.Job, c *job.Change) error {
@@ -2134,7 +2120,7 @@ func (m *memDB) releaseOperation(ctx context.Context, end *job.OperationEnd) err
 // applyIn makes the change c of cur on next, with the rules of its event, then
 // ends the operation of the end of c and binds the event to its claim.
 func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, now time.Time) error {
-	to, err := job.Next(cur.State, c.Event)
+	to, err := cur.Next(c.Event)
 	if err != nil {
 		return err
 	}

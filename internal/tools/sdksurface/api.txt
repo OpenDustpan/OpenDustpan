@@ -1202,6 +1202,7 @@ const pkg/job.EventClaim pkg/job.Event = "claim"
 const pkg/job.EventDelivered pkg/job.Event = "delivered"
 const pkg/job.EventDispatch pkg/job.Event = "dispatch"
 const pkg/job.EventExpire pkg/job.Event = "expire"
+const pkg/job.EventHeld pkg/job.Event = "held"
 const pkg/job.EventHold pkg/job.Event = "hold"
 const pkg/job.EventLastPhaseDone pkg/job.Event = "last-phase-done"
 const pkg/job.EventMerged pkg/job.Event = "merged"
@@ -1386,6 +1387,7 @@ const pkg/job.VerificationVerified pkg/job.Verification = "verified"
 const pkg/job.WaitApprovalDefaults pkg/job.WaitReason = "approval-defaults"
 const pkg/job.WaitChangeHold pkg/job.WaitReason = "change-hold"
 const pkg/job.WaitFrozen pkg/job.WaitReason = "frozen"
+const pkg/job.WaitGatesUnread pkg/job.WaitReason = "gates-unread"
 const pkg/job.WaitGitHostBudget pkg/job.WaitReason = "git-host-budget"
 const pkg/job.WaitLocked pkg/job.WaitReason = "locked"
 const pkg/job.WaitNone pkg/job.WaitReason = ""
@@ -3305,6 +3307,7 @@ func (*pkg/job.ArtifactSweeper).SweepJob(ctx context.Context, j *pkg/job.Job) (p
 func (*pkg/job.BusyError).Error() string
 func (*pkg/job.BusyError).Unwrap() error
 func (*pkg/job.Change).ValidateClaim() error
+func (*pkg/job.Change).ValidateEnd() error
 func (*pkg/job.ChunkError).Error() string
 func (*pkg/job.ChunkError).Unwrap() error
 func (*pkg/job.Cleanup).Validate() error
@@ -3374,6 +3377,7 @@ func (*pkg/job.Job).Hold() pkg/job.WaitHold
 func (*pkg/job.Job).HoldPlan(h pkg/job.PlanHolder) bool
 func (*pkg/job.Job).NeedsAbandon() bool
 func (*pkg/job.Job).NewestPlanID() string
+func (*pkg/job.Job).Next(ev pkg/job.Event) (pkg/job.State, error)
 func (*pkg/job.Job).PassedApply() bool
 func (*pkg/job.Job).RestoreChangeStep() (string, bool)
 func (*pkg/job.Job).UnstoredStateSteps(token int64) []string

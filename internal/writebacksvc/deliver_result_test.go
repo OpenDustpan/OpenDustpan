@@ -83,7 +83,7 @@ func TestDeliverCancelBetweenTries(t *testing.T) {
 func TestDeliverUnknownPush(t *testing.T) {
 	t.Parallel()
 
-	for _, find := range [][]error{down(5), {forge.ErrAuth}, {forge.ErrTooLarge}} {
+	for _, find := range [][]error{down(5), refusedToken(2), {forge.ErrTooLarge}} {
 		w := newPush(t)
 		w.fail["Commit"], w.fail["FindCommit"] = down(1), find
 		w.after["Commit"] = func() { w.writes++ }
@@ -509,7 +509,7 @@ func TestDeliverFailedReviewSearch(t *testing.T) {
 	w := newDelivery(t)
 	w.open(jobBranch, mainRef)
 	w.reviews[0].State = forge.ReviewMerged
-	w.job.Phases[0].Claims, w.fail["FindReviewCommit"] = 1, []error{forge.ErrAuth}
+	w.job.Phases[0].Claims, w.fail["FindReviewCommit"] = 1, refusedToken(2)
 	w.mustFail("connection is not usable")
 
 	if w.count("Commit") != 0 || w.count("FindCommit") != 0 {

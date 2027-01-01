@@ -99,6 +99,13 @@ phase back. The phase stays unclaimed, and a later poll tries again. The poll
 goes on to the next phase in the queue. It answers with the error when it finds
 no phase that can run. A failure of the queue itself ends the poll with an error.
 
+When the server cannot read the gates of the unit of a `dispatched` job, the job
+also waits, and shows the wait reason `gates-unread`. The first wait is 1 second.
+Each later wait is about twice as long, up to 1 minute. No runner gets the phase in
+this time. The first wait writes one audit entry in the namespace, with the outcome
+`denied` and the action `runner:claim`. The job runs after the server can read the
+gates again, or expires at its dispatch timeout.
+
 One poll tries at most 64 phases. When it holds two or more phases that it cannot
 run and 5 seconds passed, it tries no further phase. The queue goes by age, so 64
 such phases at its head keep each later phase of the pool waiting until the
