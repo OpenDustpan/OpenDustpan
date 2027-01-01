@@ -22,7 +22,7 @@ func stageExport(t *testing.T, s *Store) {
 		t.Fatalf("export portable: %v", err)
 	}
 
-	summary, err := s.StagePortable(t.Context(), sink.read, sum, files, storetest.StageAs(t, s))
+	summary, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s))
 	if err != nil || summary.RowCounts == nil {
 		t.Fatalf("stage portable: %v, row counts %v", err, summary.RowCounts)
 	}

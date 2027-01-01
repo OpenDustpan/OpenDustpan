@@ -221,7 +221,7 @@ func (l *restoreServiceLive) PeekPortableKey(
 func (l *restoreServiceLive) StagePortable(
 	ctx context.Context,
 	open backup.PortableOpener,
-	want backup.Summary,
+	want backup.StageWant,
 	files []backup.PortableFile,
 	opts backup.StageOptions,
 ) (backup.Summary, error) {

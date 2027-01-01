@@ -197,7 +197,7 @@ func loadCheckPlan(ctx context.Context, target blob.Store, id ID, live CheckStor
 type stagePlan struct {
 	// attempt is the attempt directory that the manifest names.
 	attempt string
-	want    Summary
+	want    StageWant
 	files   []PortableFile
 	opts    StageOptions
 }

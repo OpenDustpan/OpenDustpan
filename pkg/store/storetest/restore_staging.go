@@ -100,7 +100,7 @@ func (r *stagedRestore) input(t *testing.T) backup.RestoreStageInput {
 	t.Helper()
 
 	return backup.RestoreStageInput{
-		Open: r.sink.read, Want: r.sum, Files: r.files, Options: StageAs(t, r.dst), Strip: false,
+		Open: r.sink.read, Want: backup.WantOf(r.sum), Files: r.files, Options: StageAs(t, r.dst), Strip: false,
 		StripMode: backup.DevStripDetect,
 	}
 }

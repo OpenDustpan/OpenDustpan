@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/pgtest"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -102,7 +103,7 @@ func restoreOwnBackup(t *testing.T, s *Store) error {
 		t.Fatalf("export portable: %v", err)
 	}
 
-	if _, err = s.StagePortable(ctx, sink.read, sum, files, storetest.StageAs(t, s)); err != nil {
+	if _, err = s.StagePortable(ctx, sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s)); err != nil {
 		t.Fatalf("stage portable: %v", err)
 	}
 

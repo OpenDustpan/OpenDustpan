@@ -526,7 +526,7 @@ func importWALBackup(t *testing.T, dir string, bk walBackup) *sqlite.Store {
 
 	opts := storetest.StageAs(t, dst)
 
-	_, err = dst.StagePortable(ctx, storetest.PortableOpener(bk.files), bk.sum, bk.descs, opts)
+	_, err = dst.StagePortable(ctx, storetest.PortableOpener(bk.files), backup.WantOf(bk.sum), bk.descs, opts)
 	if err != nil {
 		t.Fatalf("stage backup: %v", err)
 	}

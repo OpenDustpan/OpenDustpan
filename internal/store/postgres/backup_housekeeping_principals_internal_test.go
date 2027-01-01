@@ -58,7 +58,7 @@ func checkHousekeepingExport(t *testing.T, s *Store, want error) {
 	t.Helper()
 	ctx := t.Context()
 	files, sum, descs := storetest.PortableFiles(t, s)
-	_, err := s.StagePortable(ctx, storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s))
+	_, err := s.StagePortable(ctx, storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, s))
 	if want == nil {
 		if err != nil {
 			t.Fatalf("stage valid backup: %v", err)

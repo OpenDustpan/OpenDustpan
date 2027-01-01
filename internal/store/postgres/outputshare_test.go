@@ -557,7 +557,7 @@ func TestOutputSharingSettingSurvivesABackupRestore(t *testing.T) {
 		t.Fatalf("set nobody: %v", err)
 	}
 
-	_, err = ps.StagePortable(ctx, storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, ps))
+	_, err = ps.StagePortable(ctx, storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, ps))
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}

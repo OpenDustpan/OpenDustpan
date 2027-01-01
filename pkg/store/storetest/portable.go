@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"bufio"
 	"bytes"
 	"compress/gzip"
@@ -242,7 +243,7 @@ func testPortableStages(t *testing.T, newStore PortableFactory) {
 
 	sink, sum, files := exportPortable(t, s)
 
-	staged, err := s.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, s))
+	staged, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s))
 	if err != nil {
 		t.Fatalf("stage portable backup: %v", err)
 	}
@@ -272,7 +273,7 @@ func testPortableStageRefusesCorrupt(t *testing.T, newStore PortableFactory) {
 	raw := data.Bytes()
 	raw[len(raw)/2] ^= 0xff
 
-	_, err := s.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, s))
+	_, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s))
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("stage a corrupt table file: err = %v, want ErrCorrupt", err)
 	}
@@ -289,7 +290,7 @@ func testPortableStageRefusesVersion(t *testing.T, newStore PortableFactory) {
 	sink, sum, files := exportPortable(t, s)
 	sum.SchemaVersion++
 
-	_, err := s.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, s))
+	_, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s))
 	if !errors.Is(err, backup.ErrSchemaMismatch) {
 		t.Fatalf("stage another schema version: err = %v, want ErrSchemaMismatch", err)
 	}
@@ -306,7 +307,7 @@ func testPortableStageRefusesBaseline(t *testing.T, newStore PortableFactory) {
 	sink, sum, files := exportPortable(t, s)
 	sum.SchemaVersion = backup.BaselineSchemaVersion - 1
 
-	_, err := s.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, s))
+	_, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s))
 	if !errors.Is(err, backup.ErrSchemaBeforeBaseline) {
 		t.Fatalf("stage a backup from before the baseline: err = %v, want ErrSchemaBeforeBaseline", err)
 	}
@@ -670,7 +671,7 @@ func assertStageRefused(
 ) {
 	t.Helper()
 
-	_, err := s.StagePortable(t.Context(), sink.read, export.sum, export.files, StageAs(t, s))
+	_, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(export.sum), export.files, StageAs(t, s))
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("stage a bad files list: err = %v, want ErrCorrupt", err)
 	}
@@ -741,7 +742,7 @@ func testPortableStageRefusesForeignKeys(t *testing.T, newStore PortableFactory)
 
 	dst := newStore(t)
 
-	_, err := dst.StagePortable(t.Context(), PortableOpener(tampered), want, tamperedFiles, StageAs(t, dst))
+	_, err := dst.StagePortable(t.Context(), PortableOpener(tampered), backup.WantOf(want), tamperedFiles, StageAs(t, dst))
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("stage stacks without their namespace: err = %v, want ErrCorrupt", err)
 	}
@@ -778,7 +779,7 @@ func testPortableStageRefusesBrokenStream(t *testing.T, newStore PortableFactory
 
 	dst := newStore(t)
 
-	_, err := dst.StagePortable(t.Context(), PortableOpener(raw), sum, files, StageAs(t, dst))
+	_, err := dst.StagePortable(t.Context(), PortableOpener(raw), backup.WantOf(sum), files, StageAs(t, dst))
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("stage a corrupt stream: err = %v, want ErrCorrupt", err)
 	}
@@ -788,9 +789,32 @@ func testPortableStageRefusesBrokenStream(t *testing.T, newStore PortableFactory
 	}
 }
 
-// testPortableStageRefusesBlobs checks that a summary whose blob references
-// differ from the staged data fails the stage with ErrCorrupt, and leaves the
-// live data empty.
+// onePerPage gives the references of refs in pages of one reference, so a
+// stage reads more than one page.
+type onePerPage []backup.BlobRef
+
+// Count returns the number of references.
+func (p onePerPage) Count() int64 { return int64(len(p)) }
+
+// Visit calls page with each reference.
+func (p onePerPage) Visit(ctx context.Context, page func(refs []backup.BlobRef) error) error {
+	for refs := range slices.Chunk(p, 1) {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("read the blob references: %w", err)
+		}
+
+		if err := page(refs); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// testPortableStageRefusesBlobs checks that blob references that differ from
+// the staged data fail the stage with ErrCorrupt, and leave the live data
+// empty. The references come in more than one page. The same references with no
+// change pass.
 func testPortableStageRefusesBlobs(t *testing.T, newStore PortableFactory) {
 	t.Helper()
 
@@ -800,23 +824,51 @@ func testPortableStageRefusesBlobs(t *testing.T, newStore PortableFactory) {
 	sink, sum, files := exportPortable(t, s)
 
 	// A sealed reference matches by key and flag only, so the test changes
-	// the size of the first reference of a blob that is not sealed.
+	// the first reference of a blob that is not sealed.
 	i := slices.IndexFunc(sum.Blobs, func(ref backup.BlobRef) bool { return !ref.Sealed })
-	if i < 0 {
-		t.Fatal("export names no unsealed blob, want the blob of a checkpoint")
+	if i < 0 || len(sum.Blobs) < 2 {
+		t.Fatalf("export names %d blobs, want 2 or more and the blob of a checkpoint", len(sum.Blobs))
 	}
 
-	sum.Blobs[i].Size++
+	last := len(sum.Blobs) - 1
+
+	for name, change := range map[string]func(refs onePerPage) backup.BlobPages{
+		"another size": func(refs onePerPage) backup.BlobPages { refs[i].Size++; return refs },
+		"another MD5":  func(refs onePerPage) backup.BlobPages { refs[i].MD5[0]++; return refs },
+		"another flag": func(refs onePerPage) backup.BlobPages { refs[i].Sealed = true; return refs },
+		"no last page": func(refs onePerPage) backup.BlobPages { return refs[:last] },
+		"one page more": func(refs onePerPage) backup.BlobPages {
+			more := refs[last]
+			more.Key += "x"
+
+			return append(refs, more)
+		},
+	} {
+		dst := newStore(t)
+		want := backup.StageWant{Blobs: change(slices.Clone(onePerPage(sum.Blobs))), Summary: backup.WantOf(sum).Summary}
+
+		_, err := dst.StagePortable(t.Context(), sink.read, want, files, StageAs(t, dst))
+		if !errors.Is(err, backup.ErrCorrupt) {
+			t.Fatalf("stage with %s: err = %v, want ErrCorrupt", name, err)
+		}
+
+		if left := mustListNamespaces(t, dst); len(left) != 0 {
+			t.Fatalf("namespaces after a refused stage with %s = %+v, want none", name, left)
+		}
+	}
 
 	dst := newStore(t)
+	want := backup.StageWant{Blobs: nil, Summary: backup.WantOf(sum).Summary}
 
-	_, err := dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, dst))
-	if !errors.Is(err, backup.ErrCorrupt) {
-		t.Fatalf("stage wrong blob references: err = %v, want ErrCorrupt", err)
+	if _, err := dst.StagePortable(t.Context(), sink.read, want, files, StageAs(t, dst)); !errors.Is(
+		err, backup.ErrMissingDependency,
+	) {
+		t.Fatalf("stage with no blob pages: err = %v, want ErrMissingDependency", err)
 	}
 
-	if left := mustListNamespaces(t, dst); len(left) != 0 {
-		t.Fatalf("namespaces after a refused stage = %+v, want none", left)
+	want.Blobs = onePerPage(sum.Blobs)
+	if _, err := dst.StagePortable(t.Context(), sink.read, want, files, StageAs(t, dst)); err != nil {
+		t.Fatalf("stage with the same references in pages of one: %v", err)
 	}
 }
 
@@ -912,7 +964,7 @@ func testPortableNoPlainWebhookURL(t *testing.T, newStore PortableFactory) {
 		t.Fatalf("the secret file holds %d rows, want 4: the chat URL, the webhook URL and two keys", len(secrets))
 	}
 
-	if _, err := s.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, s)); err != nil {
+	if _, err := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, s)); err != nil {
 		t.Fatalf("stage the export of the webhook sink: %v", err)
 	}
 

@@ -5167,6 +5167,7 @@ func pkg/backup.CheckStageKind(opts pkg/backup.StageOptions, live pkg/installati
 func pkg/backup.CheckStageSchema(backupVersion int, liveVersion int) error
 func pkg/backup.CheckUnverified(staged []string, listed []string) error
 func pkg/backup.CleanSubject(subject string) (string, bool)
+func pkg/backup.CompareBlobs(ctx context.Context, staged []pkg/backup.BlobRef, want pkg/backup.BlobPages) error
 func pkg/backup.DecodeRestoreEvents(stored string) ([]string, error)
 func pkg/backup.DecodeRestoreMaintenance(result []byte) (pkg/backup.RestoreMaintenanceResult, error)
 func pkg/backup.DecodeRestoreSwap(result []byte) (pkg/backup.KeepAccessResult, error)
@@ -5228,6 +5229,7 @@ func pkg/backup.ValidateCleanupDeferral(id pkg/backup.RestoreID, wait string, en
 func pkg/backup.ValidateRestoreEvent(object string) error
 func pkg/backup.ValidateSwapDecision(d pkg/backup.SwapDecision) error
 func pkg/backup.ValidateSwapTry(id pkg/backup.RestoreID, entries []pkg/audit.Entry) error
+func pkg/backup.WantOf(sum pkg/backup.Summary) pkg/backup.StageWant
 func pkg/backup.WarningFor(code pkg/backup.RestoreWarningCode) (pkg/backup.RestoreWarning, bool)
 func pkg/backup.WritePortable(ctx context.Context, sink pkg/backup.PortableSink, read pkg/backup.PortableReader, checker pkg/backup.JobRowChecker) ([]pkg/backup.PortableFile, pkg/backup.LeftOutJobs, error)
 func pkg/backup/backuptest.CarriedEnds() []string
@@ -7099,6 +7101,7 @@ type pkg/backup.AccessKeepingApplier interface{ApplyStagingKeepingAccess(ctx con
 type pkg/backup.AccessMismatchError struct{Namespaces []pkg/backup.NamespaceMismatchError; Objects []string}
 type pkg/backup.Applier interface{ApplyStaging(ctx context.Context) error}
 type pkg/backup.BlobFindings struct{Named int "json:\"named\""; Missing int "json:\"missing\""; Damaged int "json:\"damaged\""; Keys []string "json:\"keys\""; DamagedHeld int "json:\"damagedHeld,omitempty\""; Files []pkg/backup.LiveFile "json:\"files,omitempty\""}
+type pkg/backup.BlobPages interface{Count() int64; Visit(ctx context.Context, page func(refs []pkg/backup.BlobRef) error) error}
 type pkg/backup.BlobRef struct{MD5 [16]byte; Key string; Size int64; Sealed bool}
 type pkg/backup.BlobsNotBackedError struct{Count int; First string}
 type pkg/backup.CarriedTOTPDisable struct{FactorID string; PersonID string}
@@ -7161,7 +7164,7 @@ type pkg/backup.PortableFile struct{Table string "json:\"table\""; Path string "
 type pkg/backup.PortableOpener func(path string) (io.ReadCloser, error)
 type pkg/backup.PortableReader func(ctx context.Context, table pkg/backup.PortableTable, emit func(values []any) error) error
 type pkg/backup.PortableSink func(path string) (io.WriteCloser, error)
-type pkg/backup.PortableStager interface{StagePortable(ctx context.Context, open pkg/backup.PortableOpener, want pkg/backup.Summary, files []pkg/backup.PortableFile, opts pkg/backup.StageOptions) (pkg/backup.Summary, error)}
+type pkg/backup.PortableStager interface{StagePortable(ctx context.Context, open pkg/backup.PortableOpener, want pkg/backup.StageWant, files []pkg/backup.PortableFile, opts pkg/backup.StageOptions) (pkg/backup.Summary, error)}
 type pkg/backup.PortableTable struct{Table string; OrderBy []string; Columns []pkg/backup.Column}
 type pkg/backup.Record struct{StartedAt time.Time; EndedAt time.Time; ID pkg/backup.ID; Target string; Error string; State pkg/backup.State; Attempt string}
 type pkg/backup.Registry interface{CreateBackup(ctx context.Context, r pkg/backup.Record) error; FailEndedBackups(ctx context.Context, endedAt time.Time) ([]pkg/backup.ID, error); FinishBackup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, end pkg/backup.End) (pkg/backup.Record, error); LastGoodBackup(ctx context.Context) (time.Time, error); RecordBackupAttempt(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, attempt string, entries []pkg/audit.Entry) error; StartBackup(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest) error; StartBackupClaimed(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest, claim pkg/durable.StartClaim) (pkg/durable.Operation, error); pkg/backup.RegistryReader}
@@ -7183,7 +7186,7 @@ type pkg/backup.RestoreOperations interface{AppendRestoreAudit(ctx context.Conte
 type pkg/backup.RestoreRecord struct{StartedAt time.Time; EndedAt time.Time; ID pkg/backup.RestoreID; BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; RequestedBy string; Error string; State pkg/backup.RestoreState; DevReport *pkg/backup.DevStripReport; CleanupWait string; CleanupDeferrals int; DataUnchecked bool}
 type pkg/backup.RestoreRequest struct{BackupID pkg/backup.ID; PreBackupID pkg/backup.ID; CheckOnly bool; Force bool; RequestedBy string; KeepAccessTables bool}
 type pkg/backup.RestoreService struct{}
-type pkg/backup.RestoreStageInput struct{Open pkg/backup.PortableOpener; Want pkg/backup.Summary; Files []pkg/backup.PortableFile; Options pkg/backup.StageOptions; Strip bool; StripMode pkg/backup.DevStripMode}
+type pkg/backup.RestoreStageInput struct{Open pkg/backup.PortableOpener; Want pkg/backup.StageWant; Files []pkg/backup.PortableFile; Options pkg/backup.StageOptions; Strip bool; StripMode pkg/backup.DevStripMode}
 type pkg/backup.RestoreStaging interface{ApplyRestoreArea(ctx context.Context, f pkg/durable.StepFence, a pkg/backup.StagingArea, d pkg/backup.SwapDecision) (pkg/backup.KeepAccessResult, error); CheckKeptAccess(ctx context.Context, a pkg/backup.StagingArea) error; CleanRestoreAreas(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.RestoreID, lockWait time.Duration) ([]pkg/backup.StagingArea, error); DropStagedIssuerKeys(ctx context.Context, a pkg/backup.StagingArea, keep string) ([]pkg/backup.IssuerKeysDropped, error); ListRestoreAreas(ctx context.Context) ([]pkg/backup.StagingArea, error); StageRestore(ctx context.Context, a pkg/backup.StagingArea, in pkg/backup.RestoreStageInput) (pkg/backup.Summary, pkg/backup.DevStripReport, error)}
 type pkg/backup.RestoreState string
 type pkg/backup.RestoreWarning struct{Code pkg/backup.RestoreWarningCode; Text string}
@@ -7194,6 +7197,7 @@ type pkg/backup.RunnerChanges struct{RetiredRunners int64 "json:\"retiredRunners
 type pkg/backup.Service struct{}
 type pkg/backup.ShredChanges struct{PurgedUnits int64 "json:\"purgedUnits\""; RedactedItems int64 "json:\"redactedItems\""; StoppedRecords int64 "json:\"stoppedRecords\""}
 type pkg/backup.StageOptions struct{BackupKind pkg/installation.Kind; AllowDev bool; RestoreAt time.Time}
+type pkg/backup.StageWant struct{Blobs pkg/backup.BlobPages; Summary pkg/backup.Summary}
 type pkg/backup.StagingArea struct{Restore pkg/backup.RestoreID; Token int64}
 type pkg/backup.State string
 type pkg/backup.StateOpener interface{OpenStateBlob(ctx context.Context, key pkg/blob.Key) (io.ReadCloser, error); PrepareStateBlobs(ctx context.Context, keys []pkg/blob.Key) (func(ctx context.Context, key pkg/blob.Key) (io.ReadCloser, error), error)}
