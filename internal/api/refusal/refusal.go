@@ -284,7 +284,13 @@ func (r *Recorder) Repeat(
 		Repeat: func() error { return r.Decide(ctx, p, action, obj) },
 		Denied: func(cause error) {
 			code, _ := limitOf(cause)
-			r.RecordKeyed(ctx, req, p, Denial{Action: action, Object: obj, Reason: ReasonFor(cause), ReasonWithin: nil, Window: 0}, KeyHint{Code: code, ByClient: false})
+			r.RecordKeyed(
+				ctx,
+				req,
+				p,
+				Denial{Action: action, Object: obj, Reason: ReasonFor(cause), ReasonWithin: nil, Window: 0},
+				KeyHint{Code: code, ByClient: false},
+			)
 		},
 		Caller: p, Action: string(action), Object: obj.String(), Reason: "",
 	})
@@ -509,7 +515,13 @@ func (r *Recorder) decideAndRecord(
 	reason := ReasonFor(err)
 
 	code, _ := limitOf(err)
-	r.RecordKeyed(ctx, req, p, Denial{Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0}, KeyHint{Code: code, ByClient: false})
+	r.RecordKeyed(
+		ctx,
+		req,
+		p,
+		Denial{Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
+		KeyHint{Code: code, ByClient: false},
+	)
 
 	return err
 }

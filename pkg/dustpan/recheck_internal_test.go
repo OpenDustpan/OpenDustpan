@@ -69,7 +69,7 @@ func TestTokenRightsThatChangeRefuseTheBody(t *testing.T) {
 
 			c := requestCaller{
 				acceptsBasic: nil, authn: &changingAuthn{change: tc.change, calls: 0},
-				allow: newTestGate(t, nil), late: noLateRefusalAudit(),
+				allow: newTestGate(t, nil), late: noLateRefusalAudit(), jobRoutes: noJobRoutes(),
 			}
 			r, _ := recheck.Start(
 				httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("{}")),
