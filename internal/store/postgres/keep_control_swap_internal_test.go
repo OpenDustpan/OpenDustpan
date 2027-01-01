@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"opendustpan.org/opendustpan/internal/stucktest"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -100,7 +101,7 @@ func stageWithDurableRows(t *testing.T) (*Store, string) {
 		t.Fatalf("export portable: %v", err)
 	}
 
-	staged, err := s.StagePortable(ctx, sink.read, sum, files, storetest.StageAs(t, s))
+	staged, err := s.StagePortable(ctx, sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s))
 	if err != nil {
 		t.Fatalf("stage portable: %v", err)
 	}

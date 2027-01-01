@@ -143,7 +143,7 @@ func restoreFirstAdministrator(t *testing.T, s *postgres.Store, apply faRestoreA
 
 	change()
 
-	if _, err = s.StagePortable(t.Context(), sink.read, sum, files, storetest.StageAs(t, s)); err != nil {
+	if _, err = s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s)); err != nil {
 		t.Fatalf("stage portable: %v", err)
 	}
 

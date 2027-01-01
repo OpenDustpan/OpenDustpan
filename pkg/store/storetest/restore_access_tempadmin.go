@@ -162,7 +162,7 @@ func stageKeepTempAdminBackup(t *testing.T, ports keepAccessPorts) {
 	files, sum, descs := keepTempAdminBackup(t, ports.stager)
 	opts := StageAs(t, ports.stager)
 
-	if _, err := ports.stager.StagePortable(t.Context(), PortableOpener(files), sum, descs, opts); err != nil {
+	if _, err := ports.stager.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, opts); err != nil {
 		t.Fatalf("stage the backup with a temp_admins row: %v", err)
 	}
 }
@@ -212,7 +212,7 @@ func testRestoreReplaceAccessTakesBackupTempAdmins(t *testing.T, newStore Restor
 
 	opts := StageAs(t, dstPorts.stager)
 
-	if _, err := dstPorts.stager.StagePortable(t.Context(), PortableOpener(files), sum, descs, opts); err != nil {
+	if _, err := dstPorts.stager.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, opts); err != nil {
 		t.Fatalf("stage the backup: %v", err)
 	}
 

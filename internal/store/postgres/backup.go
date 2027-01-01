@@ -1520,7 +1520,7 @@ const stagingSchemaPrefix = "restore_stage_"
 // of the live installation.
 type stagingInput struct {
 	load      func(ctx context.Context, schema string) error
-	want      backup.Summary
+	want      backup.StageWant
 	staging   string
 	live      installation.Kind
 	restoreAt time.Time
@@ -1582,12 +1582,12 @@ func (s *Store) buildChecked(ctx context.Context, in stagingInput) (backup.Summa
 		return backup.Summary{}, checkErr
 	}
 
-	sum, err := s.summarizeStaging(ctx, in.staging, in.want)
+	sum, err := s.summarizeStaging(ctx, in.staging, in.want.Summary)
 	if err != nil {
 		return backup.Summary{}, err
 	}
 
-	if blobErr := checkStagedBlobData(sum, in.want); blobErr != nil {
+	if blobErr := checkStagedBlobData(ctx, sum, in.want); blobErr != nil {
 		return backup.Summary{}, blobErr
 	}
 
@@ -2083,47 +2083,13 @@ func stagingBlobRefs(ctx context.Context, pool pgQuerier, staging string) ([]bac
 // manifest: the references must match, and every blob that the staged data
 // names without a check value must be one that the manifest lists as not
 // copied.
-func checkStagedBlobData(staged, want backup.Summary) error {
-	if err := checkStagedBlobRefs(staged.Blobs, want.Blobs); err != nil {
-		return err
+func checkStagedBlobData(ctx context.Context, staged backup.Summary, want backup.StageWant) error {
+	if err := backup.CompareBlobs(ctx, staged.Blobs, want.Blobs); err != nil {
+		return fmt.Errorf("check staged backup: %w", err)
 	}
 
-	if err := backup.CheckUnverified(staged.Unverified, want.Unverified); err != nil {
+	if err := backup.CheckUnverified(staged.Unverified, want.Summary.Unverified); err != nil {
 		return fmt.Errorf("staged backup: %w", err)
-	}
-
-	return nil
-}
-
-// checkStagedBlobRefs compares the blob references of the staged data with the
-// manifest: the staged data must name exactly the keys of the manifest with
-// the same sealed flags. Unsealed entries also match in size and checksum;
-// sealed entries name sealed stored bytes in the manifest, so only the key
-// and the flag match.
-func checkStagedBlobRefs(staged, want []backup.BlobRef) error {
-	byKey := func(a, b backup.BlobRef) int { return strings.Compare(a.Key, b.Key) }
-
-	ordered := slices.Clone(staged)
-	slices.SortFunc(ordered, byKey)
-
-	wanted := slices.Clone(want)
-	slices.SortFunc(wanted, byKey)
-
-	same := func(a, b backup.BlobRef) bool {
-		if a.Key != b.Key || a.Sealed != b.Sealed {
-			return false
-		}
-
-		return a.Sealed || (a.Size == b.Size && a.MD5 == b.MD5)
-	}
-
-	if !slices.EqualFunc(ordered, wanted, same) {
-		return fmt.Errorf(
-			"staged backup names %d blob references, the manifest names %d: %w",
-			len(ordered),
-			len(wanted),
-			backup.ErrCorrupt,
-		)
 	}
 
 	return nil

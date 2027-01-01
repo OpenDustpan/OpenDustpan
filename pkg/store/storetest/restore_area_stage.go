@@ -103,7 +103,7 @@ func stageInNormal(t *testing.T, s StagedAreaStore) StagedArea {
 	}
 
 	in := backup.RestoreStageInput{
-		Open: sink.read, Want: sum, Files: files, Options: StageAs(t, s), Strip: false,
+		Open: sink.read, Want: backup.WantOf(sum), Files: files, Options: StageAs(t, s), Strip: false,
 		StripMode: backup.DevStripDetect,
 	}
 

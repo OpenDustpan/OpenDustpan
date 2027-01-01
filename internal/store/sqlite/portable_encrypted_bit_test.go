@@ -30,7 +30,7 @@ func TestPortableRestoreClearsTheClientEncryptionBit(t *testing.T) {
 	files, sum, descs := storetest.PortableFiles(t, ps)
 
 	_, stageErr := ps.StagePortable(
-		ctx, storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, ps),
+		ctx, storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, ps),
 	)
 	if stageErr != nil {
 		t.Fatalf("stage portable backup = %v", stageErr)

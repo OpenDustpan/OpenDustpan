@@ -53,7 +53,7 @@ func stageSavedViews(t *testing.T, newStore PortableFactory, dst PortableStore, 
 
 	files, descs, sum = AddPortableRows(t, files, descs, sum, "saved_views", rows...)
 
-	_, err := dst.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst))
+	_, err := dst.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, dst))
 
 	return err
 }

@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/jobexpiry/jobexpirytest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -86,7 +87,7 @@ func TestBackupKeepsTheRetentionPeriods(t *testing.T) {
 		files, sum, descs := storetest.PortableFiles(t, s)
 
 		_, err := s.StagePortable(
-			t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s),
+			t.Context(), storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, s),
 		)
 		if err != nil {
 			t.Fatalf("stage the portable backup: %v", err)
@@ -133,7 +134,7 @@ func TestBackupRefusesAWrongRetentionPeriod(t *testing.T) {
 		files, sum, descs := storetest.PortableFiles(t, s)
 
 		_, err = s.StagePortable(
-			t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s),
+			t.Context(), storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, s),
 		)
 
 		return err

@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -60,7 +61,7 @@ func RunJobRestoreReconcile(t *testing.T, newPair func(t *testing.T) (src, dst J
 
 	staged := StageAs(t, dst.Store)
 
-	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, staged)
+	_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), backup.WantOf(sum), descs, staged)
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}

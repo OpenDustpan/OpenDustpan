@@ -88,7 +88,7 @@ func openSeededKeepStore(t *testing.T) *Store {
 		t.Fatalf("export portable: %v", exportErr)
 	}
 
-	if _, stageErr := s.StagePortable(t.Context(), sink.read, sum, files, storetest.StageAs(t, s)); stageErr != nil {
+	if _, stageErr := s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s)); stageErr != nil {
 		t.Fatalf("stage portable: %v", stageErr)
 	}
 
@@ -213,7 +213,7 @@ func TestKeepAccessRefusesPlacementRuleOfAnotherNamespace(t *testing.T) {
 		t.Fatalf("export portable: %v", err)
 	}
 
-	_, err = s.StagePortable(t.Context(), sink.read, sum, files, storetest.StageAs(t, s))
+	_, err = s.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s))
 	if err != nil {
 		t.Fatalf("stage portable: %v", err)
 	}
