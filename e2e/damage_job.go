@@ -32,7 +32,7 @@ func (e *Env) DamageJob(ctx context.Context, tb testing.TB, id string) {
 		query.Add("_pragma", "busy_timeout(10000)")
 
 		dsn := (&url.URL{
-			Scheme: "file", Path: strings.TrimPrefix(e.dbURL, "sqlite:"), RawQuery: query.Encode(),
+			Scheme: sqliteFileScheme, Path: strings.TrimPrefix(e.dbURL, "sqlite:"), RawQuery: query.Encode(),
 		}).String()
 
 		conn, err := sql.Open("sqlite3", dsn)

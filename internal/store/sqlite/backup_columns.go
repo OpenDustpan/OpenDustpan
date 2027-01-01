@@ -836,6 +836,10 @@ func sqliteSweepTables() []sqliteBackupTable {
 				backupColExpiresAtMs,
 			},
 		},
+		{
+			table:   backup.TableRegistrySweepCursor,
+			columns: []string{"id", "after_key", backupColUpdatedAtMs},
+		},
 	}
 }
 

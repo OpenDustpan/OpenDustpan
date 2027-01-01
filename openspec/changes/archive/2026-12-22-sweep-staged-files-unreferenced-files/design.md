@@ -2,6 +2,10 @@
 
 The first registry slice deletes staged files only during a later stage in the same namespace. A namespace that uploads once keeps its files. A refused publish leaves content blobs with no reference. The change adds one installation task. The age is fixed at 24 hours in code.
 
+## ADR check
+
+The [proposal](proposal.md#adr-check) records the decisions for the sweep, the claim and the audit log.
+
 ## Decisions
 
 1. **One hold table orders a publish and a delete.** A content key is the hash of its bytes. So a publish can find a blob that no release names, trust it, and store a release that names it while a sweep deletes it. `registry_blob_holds` has one row for each namespace ID, content hash and holder, with a purpose (`publish` or `delete`) and an end time on the database clock. Each transaction that reads or writes a hold checks the fence and locks the namespace row (PostgreSQL) or holds the write lock (SQLite). So for one blob either the publish or the delete comes first.
@@ -32,7 +36,7 @@ The first registry slice deletes staged files only during a later stage in the s
 | port adapter | The delete transaction checks the namespace ID, the claim, the holds and the release rows. | TestRegistryBlobHolds, in both adapters |
 | port adapter | The publish transaction checks the live hold on each hash. | TestRegistryBlobHolds/a_publish_needs_a_live_hold |
 | service, publish | A publish holds the blobs before it looks at a content key. | TestPublishHoldsBlobsWhileItStores |
-| service, sweep | The sweep authorizes its principal, checks the age and holds a blob delete lease. | the sweep tests of tasks 1.8 to 1.12 |
+| service, sweep | The sweep authorizes its principal, checks the age and holds a blob delete lease. | TestSweepRules, TestSweepDenied, TestSweepClock and TestSweepStopsWhileHeld in `internal/registry/sweep` |
 
 ## Quality attributes
 
@@ -63,5 +67,5 @@ The first registry slice deletes staged files only during a later stage in the s
 | Store delete | The blob store fails | The next run | Blob kept, delete hold until 1 hour passed, entry written |
 | End of the hold | The database fails after the store delete | None needed | No blob, delete hold until 1 hour passed |
 | Publish copy or store | Any error | The client | Holds released, or ended after 30 minutes |
-| Page listing | The blob store fails | The durable step, with backoff | Cursor at the last good page |
+| Page listing | The blob store fails | The durable step, with backoff | The walk continues with the next namespace and clears the cursor at the end |
 | Takeover | The claim ends during a run | The new holder resumes from the cursor | The old holder deletes nothing more |

@@ -84,6 +84,8 @@ type Harness struct {
 	// archives of each release row, so that the row still holds its hashes. It
 	// is nil for a store that holds no text.
 	DamageReleases func(t *testing.T)
+	// DamageCursor writes a text that is no key as the place of the walk.
+	DamageCursor func(t *testing.T)
 	// Maintenance puts the installation in maintenance mode. It is nil for a
 	// store that has no installation state.
 	Maintenance func(t *testing.T)

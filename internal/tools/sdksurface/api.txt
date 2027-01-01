@@ -50,6 +50,7 @@ const pkg/access.RoleHousekeepingItemKeyCleanup untyped string = "housekeeping-i
 const pkg/access.RoleHousekeepingJobReconcile untyped string = "housekeeping-job-reconcile"
 const pkg/access.RoleHousekeepingNameLockPrune untyped string = "housekeeping-name-lock-prune"
 const pkg/access.RoleHousekeepingProfilePurge untyped string = "housekeeping-profile-purge"
+const pkg/access.RoleHousekeepingRegistrySweep untyped string = "housekeeping-registry-sweep"
 const pkg/access.RoleHousekeepingSavedViewCleanup untyped string = "housekeeping-saved-view-cleanup"
 const pkg/access.RoleHousekeepingSourceSweep untyped string = "housekeeping-source-sweep"
 const pkg/access.RoleHousekeepingTempAdminExpiry untyped string = "housekeeping-temp-admin-expiry"
@@ -400,6 +401,7 @@ const pkg/backup.TablePrincipalGroups untyped string = "principal_groups"
 const pkg/backup.TablePrincipals untyped string = "principals"
 const pkg/backup.TableProfileOpenSessions untyped string = "profile_open_sessions"
 const pkg/backup.TableRegistryBlobHolds untyped string = "registry_blob_holds"
+const pkg/backup.TableRegistrySweepCursor untyped string = "registry_sweep_cursor"
 const pkg/backup.TableRestores untyped string = "restores"
 const pkg/backup.TableRoles untyped string = "roles"
 const pkg/backup.TableServiceClassificationRules untyped string = "service_classification_rules"
@@ -1039,6 +1041,7 @@ const pkg/identity.ActionServerSweepAgentReveals pkg/identity.Action = "server:s
 const pkg/identity.ActionServerSweepArtifacts pkg/identity.Action = "server:sweep-artifacts"
 const pkg/identity.ActionServerSweepBlobs pkg/identity.Action = "server:sweep-blobs"
 const pkg/identity.ActionServerSweepCheckpoints pkg/identity.Action = "server:sweep-checkpoints"
+const pkg/identity.ActionServerSweepRegistry pkg/identity.Action = "server:sweep-registry"
 const pkg/identity.ActionServerSweepSource pkg/identity.Action = "server:sweep-source"
 const pkg/identity.ActionTokenManageOwn pkg/identity.Action = "token:manage-own"
 const pkg/identity.ActionUnitClaimRegister pkg/identity.Action = "unit:claim-register"
@@ -2241,6 +2244,7 @@ const pkg/registry.Published pkg/registry.State = 0
 const pkg/registry.Retracted pkg/registry.State = 2
 const pkg/registry.Revoked pkg/registry.State = 3
 const pkg/registry.SHA256Length untyped int = 64
+const pkg/registry.UnusedFileAge time.Duration = 86400000000000
 const pkg/registry/pgpverify.MaxKeyBytes untyped int = 1048576
 const pkg/registry/pgpverify.MaxKeys untyped int = 64
 const pkg/registry/pgpverify.MaxSignatureBytes untyped int = 65536
@@ -5142,6 +5146,7 @@ func pkg/blob.SweepNow(ctx context.Context, c pkg/blob.DatabaseClock, instance t
 func pkg/blob.Walk(ctx context.Context, s pkg/blob.Store, prefix string, fn func(pkg/blob.Object) error) error
 func pkg/blob.WalkAfter(ctx context.Context, s pkg/blob.Store, prefix string, after pkg/blob.Key, fn func(pkg/blob.Object) error) error
 func pkg/blob.WalkPages(ctx context.Context, s pkg/blob.Store, prefix string, fn func([]pkg/blob.Object) error) error
+func pkg/blob.WalkPagesAfter(ctx context.Context, s pkg/blob.Store, prefix string, after pkg/blob.Key, fn func([]pkg/blob.Object) error) error
 func pkg/blob/blobtest.ListAll(ctx context.Context, s pkg/blob.Store, prefix string) ([]pkg/blob.Object, error)
 func pkg/blob/blobtest.Run(t *testing.T, newStore pkg/blob/blobtest.Factory)
 func pkg/blob/cache.New(inner pkg/blob.Store, cfg pkg/blob/cache.Config) (*pkg/blob/cache.Store, error)
@@ -6190,16 +6195,19 @@ func pkg/registry.CheckPluginNamespacesPage(name string, after pkg/namespace.Nam
 func pkg/registry.CompareAddresses(a pkg/registry.Address, b pkg/registry.Address) int
 func pkg/registry.CompareVersions(a string, b string) int
 func pkg/registry.DecodeFileFlags(text string) ([]string, error)
+func pkg/registry.LastSweepKey(id pkg/namespace.ID) (pkg/blob.Key, error)
 func pkg/registry.NewBlobDelete(key pkg/registry.SweepKey, claim pkg/durable.Claim) pkg/registry.BlobDelete
 func pkg/registry.NewBlobHold(hashes []string) (pkg/registry.BlobHold, error)
 func pkg/registry.ParseAddressKey(ns pkg/namespace.Name, kind pkg/registry.Kind, key string) (pkg/registry.Address, error)
 func pkg/registry.ParseState(raw string) (pkg/registry.State, error)
+func pkg/registry.ParseSweepCursor(key pkg/blob.Key) (pkg/registry.SweepKey, error)
 func pkg/registry.ParseSweepKey(id pkg/namespace.ID, key pkg/blob.Key) (pkg/registry.SweepKey, error)
 func pkg/registry.PluginArchiveName(name string, version string, platform string) string
 func pkg/registry.PluginSignatureName(name string, version string) string
 func pkg/registry.PluginSumsName(name string, version string) string
 func pkg/registry.SafeNamespaceName(ns pkg/namespace.Name) bool
 func pkg/registry.StagingKey(id pkg/namespace.ID, upload string) (pkg/blob.Key, error)
+func pkg/registry.SweepDirs(id pkg/namespace.ID) ([]string, error)
 func pkg/registry.ValidFingerprint(s string) bool
 func pkg/registry.ValidH1(h1 string) bool
 func pkg/registry.ValidateSHA256(sum string) error
@@ -8494,12 +8502,13 @@ type pkg/registry.Release struct{State pkg/registry.State; PublishedAt time.Time
 type pkg/registry.Releases interface{FlagProviderFile(ctx context.Context, ref pkg/registry.FileRef, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Get(ctx context.Context, addr pkg/registry.Address, version string) (pkg/registry.Release, error); List(ctx context.Context, addr pkg/registry.Address) ([]pkg/registry.Release, error); ListUnflagged(ctx context.Context, addr pkg/registry.Address) ([]pkg/registry.Release, error); Move(ctx context.Context, move pkg/registry.Move, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ProviderFileFlags(ctx context.Context, addr pkg/registry.Address, version string) ([]string, error); Publish(ctx context.Context, r pkg/registry.Release, hold pkg/registry.BlobHold, fence pkg/namespace.Fence, e pkg/audit.Entry) error; pkg/registry.AddressStore}
 type pkg/registry.SignatureVerifier interface{Verify(ctx context.Context, sums []byte, signature []byte, keys []pkg/registry.TrustedKey) (fingerprint string, err error)}
 type pkg/registry.State uint8
-type pkg/registry.Store interface{pkg/registry.Releases; pkg/registry.BlobHolds}
+type pkg/registry.Store interface{pkg/registry.Releases; pkg/registry.BlobHolds; pkg/registry.SweepCursors}
 type pkg/registry.StoredFile struct{SHA256 string; Size int64; MD5 string}
+type pkg/registry.SweepCursors interface{SetSweepCursor(ctx context.Context, claim pkg/durable.Claim, after pkg/blob.Key) error; SweepCursor(ctx context.Context) (pkg/blob.Key, error)}
 type pkg/registry.SweepKey struct{}
 type pkg/registry.TrustedKey struct{Fingerprint string; Armored []byte}
 type pkg/registry/pgpverify.Verifier struct{Now func() time.Time}
-type pkg/registry/registrytest.Harness struct{Store pkg/registry.Store; Keys pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry; ID func(t *testing.T, name pkg/namespace.Name) pkg/namespace.ID; Operations pkg/durable.Store; ExpireHolds func(t *testing.T); ExpireClaims func(t *testing.T); DamageReleases func(t *testing.T); Maintenance func(t *testing.T); HoldRows func(t *testing.T, name pkg/namespace.Name) []pkg/registry/registrytest.holdRow; KeepStoredFiles func(t *testing.T); RefuseEntries func(t *testing.T); WhileLocked func(t *testing.T, name pkg/namespace.Name, add *pkg/registry/registrytest.holdRow, call func() error) error}
+type pkg/registry/registrytest.Harness struct{Store pkg/registry.Store; Keys pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry; ID func(t *testing.T, name pkg/namespace.Name) pkg/namespace.ID; Operations pkg/durable.Store; ExpireHolds func(t *testing.T); ExpireClaims func(t *testing.T); DamageReleases func(t *testing.T); DamageCursor func(t *testing.T); Maintenance func(t *testing.T); HoldRows func(t *testing.T, name pkg/namespace.Name) []pkg/registry/registrytest.holdRow; KeepStoredFiles func(t *testing.T); RefuseEntries func(t *testing.T); WhileLocked func(t *testing.T, name pkg/namespace.Name, add *pkg/registry/registrytest.holdRow, call func() error) error}
 type pkg/registry/registrytest.KeyFactory func(t *testing.T) pkg/registry/registrytest.KeyHarness
 type pkg/registry/registrytest.KeyHarness struct{Store pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry; Rename func(t *testing.T, name pkg/namespace.Name, newName pkg/namespace.Name); Purge func(t *testing.T, name pkg/namespace.Name)}
 type pkg/registry/registrytest.StoreFactory func(t *testing.T) pkg/registry/registrytest.Harness

@@ -1574,6 +1574,12 @@ type RegistryRelease struct {
 	ReleaseState    string
 }
 
+type RegistrySweepCursor struct {
+	ID          int64
+	AfterKey    string
+	UpdatedAtMs int64
+}
+
 type RemoteRun struct {
 	ID                     string
 	WorkspaceID            string

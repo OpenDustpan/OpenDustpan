@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/registry/pgpfixture"
 	"opendustpan.org/opendustpan/internal/registry/service"
@@ -56,45 +55,6 @@ func TestStageLimits(t *testing.T) {
 
 	if st.SHA256 != hashOf([]byte("hello")) || st.Size != 5 {
 		t.Fatalf("Stage = %+v, want the server's own hash and size", st)
-	}
-}
-
-func TestStageSweepsOldFiles(t *testing.T) {
-	t.Parallel()
-
-	e := newEnv(t, false)
-
-	first, err := e.svc.Stage(context.Background(), e.caller, acme, strings.NewReader("old"))
-	if err != nil {
-		t.Fatalf("Stage: %v", err)
-	}
-
-	if got := e.listing(t, e.ids[acme], "staging"); len(got) != 1 {
-		t.Fatalf("staged files = %v, want 1", got)
-	}
-
-	// A later stage, after the grace period, removes the old file. The age of
-	// a staged file is its modification time in the file system, which is the
-	// real time, so the later clock starts from the real time too.
-	later := time.Now().Add(service.StagingGrace + time.Hour)
-
-	ns := nsStub{}
-	for name, id := range e.ids {
-		ns[name] = namespaceOf(name, id, e.now)
-	}
-
-	svc, err := service.New(config(e.store, e.blobs, ns, later))
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
-
-	if _, err = svc.Stage(context.Background(), e.caller, acme, strings.NewReader("new")); err != nil {
-		t.Fatalf("Stage: %v", err)
-	}
-
-	got := e.listing(t, e.ids[acme], "staging")
-	if len(got) != 1 || strings.HasSuffix(got[0], first.Token) {
-		t.Fatalf("staged files = %v, want only the new one", got)
 	}
 }
 

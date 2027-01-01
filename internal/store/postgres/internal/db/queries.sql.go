@@ -14712,6 +14712,18 @@ func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryRelease
 	return i, err
 }
 
+const getRegistrySweepCursor = `-- name: GetRegistrySweepCursor :one
+SELECT after_key FROM registry_sweep_cursor WHERE id = 1
+`
+
+// The place of the walk of the registry sweep. One row exists at most.
+func (q *Queries) GetRegistrySweepCursor(ctx context.Context) (string, error) {
+	row := q.db.QueryRow(ctx, getRegistrySweepCursor)
+	var after_key string
+	err := row.Scan(&after_key)
+	return after_key, err
+}
+
 const getRemoteRun = `-- name: GetRemoteRun :one
 SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
 FROM remote_runs WHERE id = $1
@@ -38800,6 +38812,22 @@ func (q *Queries) SetQuotaSettled(ctx context.Context, arg SetQuotaSettledParams
 		arg.Scope,
 		arg.SettledCount,
 	)
+	return err
+}
+
+const setRegistrySweepCursor = `-- name: SetRegistrySweepCursor :exec
+INSERT INTO registry_sweep_cursor (id, after_key, updated_at_ms)
+VALUES (1, $1, $2)
+ON CONFLICT (id) DO UPDATE SET after_key = excluded.after_key, updated_at_ms = excluded.updated_at_ms
+`
+
+type SetRegistrySweepCursorParams struct {
+	AfterKey    string
+	UpdatedAtMs int64
+}
+
+func (q *Queries) SetRegistrySweepCursor(ctx context.Context, arg SetRegistrySweepCursorParams) error {
+	_, err := q.db.Exec(ctx, setRegistrySweepCursor, arg.AfterKey, arg.UpdatedAtMs)
 	return err
 }
 
