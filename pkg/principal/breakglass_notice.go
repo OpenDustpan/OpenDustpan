@@ -218,13 +218,24 @@ func (s *Service) disableActor(ctx context.Context, p identity.Principal) (notic
 }
 
 // IsBootstrapIdentity reports whether p is the static bootstrap
-// administrator token: the administrator flag, a subject, no kind, no stored
-// token, no credential kind, no job and no temporary administrator. A
-// personal token with Admin, a console session, a job token and a temporary
-// administrator each fail one of these facts. It is the one definition of
-// the bootstrap identity, so that two checks cannot disagree.
+// administrator. It relies on the mark of the static token first
+// (identity.Principal.IsBootstrap): an administrator of another authenticator
+// that leaves the kind and the credential empty does not have it. It is the
+// one definition of the bootstrap identity, so that two checks cannot
+// disagree.
+//
+// Defense in depth: the other conditions stay. The mark shows only where the
+// principal came from. They refuse a copy that got a stored token, a job, a
+// session or a temporary administrator after the static token made it, and
+// they do not rely on the mark.
+//
+// The conditions on Kind and Credential hold the present shape of the
+// bootstrap principal. A change that makes the static token set a kind or a
+// credential must change these two conditions, and the checks of an empty kind
+// in checkDisableCaller and disableActor. The mark does not change.
 func IsBootstrapIdentity(p identity.Principal) bool {
-	return p.Admin && p.Subject != "" && p.Kind == "" && p.TokenID == "" && p.Credential == "" && p.JobID == "" &&
+	return p.IsBootstrap() &&
+		p.Admin && p.Subject != "" && p.Kind == "" && p.TokenID == "" && p.Credential == "" && p.JobID == "" &&
 		!p.TemporaryAdministrator && p.TemporaryExpiresAt.IsZero() && p.TokenExpiresAt.IsZero()
 }
 

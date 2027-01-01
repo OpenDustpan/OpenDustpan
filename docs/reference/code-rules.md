@@ -25,8 +25,9 @@ suffix" for each reason that gets this text.
 
 - The route `POST /api/server/first-administrator` accepts only the static
   bootstrap administrator, and only while the marker "first administrator
-  made" is not stored. A personal token, a temporary administrator and a
-  console session get a refusal. After the marker, the route answers 409 with
+  made" is not stored. A personal token, a temporary administrator, a
+  console session and an administrator of an embedder's own authenticator get
+  a refusal. After the marker, the route answers 409 with
   the code `first-administrator.already-made`.
 - The code is 32 bytes from the system random source. The server stores a
   digest only, compares it in constant time, and never writes the code to a

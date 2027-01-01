@@ -711,6 +711,26 @@ func TestStaticTokensTwo(t *testing.T) {
 	}
 }
 
+// TestStaticTokensMark proves that each token of a list gives the bootstrap
+// mark.
+func TestStaticTokensMark(t *testing.T) {
+	t.Parallel()
+
+	tokens := []string{strings.Repeat("a", 32), strings.Repeat("b", 32)}
+
+	authn, err := identity.NewStaticTokens(tokens...)
+	if err != nil {
+		t.Fatalf("two tokens: %v", err)
+	}
+
+	for _, token := range tokens {
+		p, err := authn.AuthenticateToken(t.Context(), token)
+		if err != nil || !p.IsBootstrap() {
+			t.Errorf("principal = %+v, %v, want the bootstrap mark", p, err)
+		}
+	}
+}
+
 // TestStaticTokensUnknown proves a wrong token is ErrUnauthenticated.
 func TestStaticTokensUnknown(t *testing.T) {
 	t.Parallel()
@@ -1001,6 +1021,15 @@ func TestStaticTokenHasNoKind(t *testing.T) {
 
 	if p.Kind != "" || p.Credential != "" || p.JobID != "" || !p.ActsAsPerson() {
 		t.Fatalf("principal = %+v, want no kind, no credential and a person", p)
+	}
+
+	if !p.IsBootstrap() {
+		t.Fatal("the principal of a static token has no bootstrap mark")
+	}
+
+	refused, err := authn.AuthenticateToken(t.Context(), strings.Repeat("b", 32))
+	if !errors.Is(err, identity.ErrUnauthenticated) || refused.IsBootstrap() {
+		t.Fatalf("another token = %+v, %v, want no principal and ErrUnauthenticated", refused, err)
 	}
 }
 

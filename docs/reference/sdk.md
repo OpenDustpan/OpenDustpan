@@ -158,6 +158,24 @@ rewritten rule again before the upgrade. The server also checks each stored
 gate again against schema 1.1 before it evaluates the gate, and a gate that
 fails counts as a gate in error.
 
+## Your own authenticator
+
+`identity.NewStaticToken` and `identity.NewStaticTokens` make the bootstrap
+administrator of the installation. Your program then decides who has that
+token. `dustpan.WithAuthenticator` also takes your own authenticator. An
+administrator that it makes, a principal with `Admin` set, is not the
+bootstrap administrator, also when it leaves `Kind` and `Credential` empty:
+
+- It cannot make the one-time code of the first administrator. The route
+  answers 403.
+- It can end a break-glass account, with either of the two routes, only when
+  its `Subject` and `Kind` are those of an enabled principal record. For an
+  empty `Kind`, the routes answer 500 with the code
+  `principal.break-glass-notice-refused`.
+
+To keep the two rights, put a static token before your authenticator in an
+`identity.Chain`.
+
 ## Profile provider and rotator adapters
 
 Package `pkg/profile/provider` holds two ports. A `Provider` gets a login,

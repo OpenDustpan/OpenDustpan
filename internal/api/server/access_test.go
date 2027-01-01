@@ -33,15 +33,21 @@ import (
 
 // subjectAuthenticator signs a token in as the subject the token names:
 // "admin" is the bootstrap administrator, and every other token is a
-// principal with no administrator flag.
+// principal with no administrator flag. The bootstrap administrator comes from
+// the real static token. "embedder" is an administrator with the same
+// exported fields that no static token made.
 type subjectAuthenticator struct{}
 
-func (subjectAuthenticator) AuthenticateToken(_ context.Context, token string) (identity.Principal, error) {
+func (subjectAuthenticator) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
+	if token == "admin" {
+		return staticAdmin(ctx, token)
+	}
+
 	return identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 		Subject:        token,
 		DisplayName:    token,
-		Admin:          token == "admin",
+		Admin:          token == "embedder",
 		TokenID:        "",
 		TokenExpiresAt: time.Time{},
 		Kind:           "",
