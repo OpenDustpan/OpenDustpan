@@ -191,6 +191,16 @@ func (w jobStackWrites) CheckEncrypt(ctx context.Context, jobID string, id stack
 	return nil
 }
 
+// CheckLease implements the job port of the stack services.
+func (w jobStackWrites) CheckLease(ctx context.Context, jobID string, id stack.ID) error {
+	claim, err := w.claims.claim(ctx, jobID)
+	if err != nil {
+		return err
+	}
+
+	return holdsUnit(claim, stack.InventoryTool, id.String())
+}
+
 // checkStateWrite returns nil when the job jobID holds the unit of tool with
 // the stable ID unitID and its current phase passed the apply decision.
 func (s jobClaimSubjects) checkStateWrite(ctx context.Context, jobID, tool, unitID string) error {

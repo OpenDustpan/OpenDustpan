@@ -134,6 +134,11 @@ func TestJobStackWritesConformance(t *testing.T) {
 
 		return stackWritesOf(t, j)
 	})
+	jobwritestest.RunLeaseSuite(t, func(t *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.LeasePort[stack.ID] {
+		t.Helper()
+
+		return stackWritesOf(t, j)
+	})
 	jobwritestest.RunEncryptSuite(t,
 		func(t *testing.T, j jobwritestest.Job[stack.ID]) jobwritestest.EncryptPort[stack.ID] {
 			t.Helper()
@@ -185,6 +190,11 @@ func TestJobStackWritesFailClosed(t *testing.T) {
 			if err == nil || errors.Is(err, identity.ErrDenied) != tc.denied {
 				t.Fatalf("CheckStateWrite() = %v, want an error with denied = %v", err, tc.denied)
 			}
+
+			err = w.CheckLease(t.Context(), "job-a", "same-1")
+			if err == nil || errors.Is(err, identity.ErrDenied) != tc.denied {
+				t.Fatalf("CheckLease() = %v, want an error with denied = %v", err, tc.denied)
+			}
 		})
 	}
 }
@@ -222,6 +232,21 @@ func TestACanceledJobWritesUntilTheEndOfTheGrace(t *testing.T) {
 			err := port.CheckStateWrite(t.Context(), "job-a", "ws-1")
 			if tc.allowed && err != nil || !tc.allowed && !errors.Is(err, identity.ErrDenied) {
 				t.Fatalf("CheckStateWrite() = %v, want allowed = %t", err, tc.allowed)
+			}
+
+			// The lease of a Pulumi update ends at the same time.
+			j = jobOnUnit(t, jobwritestest.Job[workspace.ID]{
+				ID: "job-a", Holds: "stack-1", PassedApply: false, Ended: false, Canceling: true, StepRuns: false,
+			}, stack.InventoryTool)
+			j.StateChangedAt = tc.at
+
+			leases := jobStackWrites{claims: newJobClaimSubjects(
+				fakeJobReader{jobs: map[job.ID]job.Job{j.ID: j}}, nil,
+			).withClock(func() time.Time { return now })}
+
+			err = leases.CheckLease(t.Context(), "job-a", "stack-1")
+			if tc.allowed && err != nil || !tc.allowed && !errors.Is(err, identity.ErrDenied) {
+				t.Fatalf("CheckLease() = %v, want allowed = %t", err, tc.allowed)
 			}
 		})
 	}
