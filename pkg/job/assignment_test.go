@@ -121,7 +121,7 @@ func TestQueuedAssignmentVersions(t *testing.T) {
 		3: {3},
 		4: {4},
 	} {
-		for stored := 0; stored <= 5; stored++ {
+		for stored := range 6 {
 			if got := job.AssignmentMatches(stored, required); got != slices.Contains(allowed, stored) {
 				t.Errorf("stored %d, required %d: match = %t", stored, required, got)
 			}
