@@ -122,7 +122,7 @@ func connectRows(ctx context.Context, tx serverAuditTx, w agent.ConnectWrite) er
 	locks := make(map[namespace.Name]auditlock.Tx, len(grants))
 
 	for i := range grants {
-		locked, err := writeConnectGrant(ctx, q, grants[i])
+		locked, err := writeConnectGrant(ctx, tx, grants[i])
 		if err != nil {
 			return err
 		}
@@ -192,10 +192,12 @@ func insertConnectAgentRecord(
 // writeConnectGrant checks the fence and the rule of one ceiling grant in
 // the transaction, then inserts the grant. It returns the audit lock of the
 // namespace of the grant.
-func writeConnectGrant(ctx context.Context, q *db.Queries, gw agent.GrantWrite) (auditlock.Tx, error) {
+func writeConnectGrant(ctx context.Context, tx serverAuditTx, gw agent.GrantWrite) (auditlock.Tx, error) {
 	var none auditlock.Tx
 
-	locked, err := checkGrantFence(ctx, q, gw)
+	q := tx.q
+
+	locked, err := checkGrantFence(ctx, tx.open, gw)
 	if err != nil {
 		return none, err
 	}
@@ -303,7 +305,7 @@ func checkEntryFences(entries []audit.Entry, fences map[string]namespace.Fence) 
 // the installation, and the failover version of the namespace otherwise. A
 // stale fence stores no row. It returns the lock that it took, and no lock for
 // the installation.
-func checkGrantFence(ctx context.Context, q *db.Queries, gw agent.GrantWrite) (auditlock.Tx, error) {
+func checkGrantFence(ctx context.Context, open auditlock.Open, gw agent.GrantWrite) (auditlock.Tx, error) {
 	var none auditlock.Tx
 
 	ns := gw.Grant.Object.Namespace()
@@ -314,7 +316,7 @@ func checkGrantFence(ctx context.Context, q *db.Queries, gw agent.GrantWrite) (a
 	// Defense in depth: connectFences checked the fence against the grant
 	// before the transaction. This check stays so that a change under the
 	// connect rolls it back.
-	locked, err := auditlock.Fence(ctx, q, gw.Fence)
+	locked, err := auditlock.Fence(ctx, open, gw.Fence)
 	if errors.Is(err, namespace.ErrNotFound) || errors.Is(err, namespace.ErrFenced) {
 		return none, agent.ErrConnectFenceStale
 	}

@@ -59,6 +59,7 @@ func translateCases(connectErr error) []translateCase {
 		{"cannot connect now", pgError("57P03"), storeerr.Shutdown},
 		{"read only transaction", pgError("25006"), storeerr.ReadOnly},
 		{"statement timeout", pgError("57014"), storeerr.StatementTimeout},
+		{"transaction timeout", pgError("25P04"), storeerr.TransactionTimeout},
 		{"wrapped class", fmt.Errorf("transaction: %w", pgError("57P01")), storeerr.Shutdown},
 		{"unique violation", pgError("23505"), ""},
 		{"similar prefix", pgError("0A000"), ""},

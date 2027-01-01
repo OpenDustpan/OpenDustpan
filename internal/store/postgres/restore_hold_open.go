@@ -4,18 +4,14 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
-	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
-	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 )
 
 // openOwnedHolds runs before the previous database goes away. The merge
 // can rebind the owner ID, so compare the pre-merge identity as well.
-func openOwnedHolds(ctx context.Context, tx pgx.Tx, now int64, live, previous string) error {
-	q := db.New(tx)
+func (t restoreJobTx) openOwnedHolds(ctx context.Context, now int64, live, previous string) error {
+	q := t.q
 	path, err := q.CurrentSearchPath(ctx)
 	if err != nil {
 		return err
@@ -23,7 +19,6 @@ func openOwnedHolds(ctx context.Context, tx pgx.Tx, now int64, live, previous st
 	if pathErr := setReplaySearchPath(ctx, q, live); pathErr != nil {
 		return pathErr
 	}
-	swap := restoreJobTx{q: q, tx: tx, locked: auditlock.Tx{}}
 	stmt := statementOf(`
  SELECT h.unit_id, h.cause, h.job_id, h.phase, i.namespace, i.tool, i.name
  FROM change_holds AS h
@@ -36,7 +31,7 @@ func openOwnedHolds(ctx context.Context, tx pgx.Tx, now int64, live, previous st
    AND (h.unit_id, h.cause, h.job_id, h.phase) > ($1,$2,$3,$4)
  ORDER BY h.unit_id, h.cause, h.job_id, h.phase LIMIT $5`)
 	page := func(ctx context.Context, after changehold.Key, limit int) ([]jobstore.RestoredHold, error) {
-		rows, readErr := stmt.query(ctx, tx, after.UnitID, string(after.Cause), after.Job, after.Phase, limit)
+		rows, readErr := stmt.query(ctx, t.tx, after.UnitID, string(after.Cause), after.Job, after.Phase, limit)
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -52,7 +47,7 @@ func openOwnedHolds(ctx context.Context, tx pgx.Tx, now int64, live, previous st
 		}
 		return result, rows.Err()
 	}
-	if openErr := jobstore.OpenRestoredHolds(ctx, swap, now, page); openErr != nil {
+	if openErr := jobstore.OpenRestoredHolds(ctx, &t, now, page); openErr != nil {
 		return openErr
 	}
 	return q.SetLocalSearchPath(ctx, path)

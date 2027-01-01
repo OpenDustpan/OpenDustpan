@@ -245,16 +245,18 @@ func (s *Store) guardBreakGlassGrant(
 // for a group write. This guard stops the write alone, so a new caller of the
 // store cannot skip it.
 func (s *Store) guardBreakGlassGroup(
-	ctx context.Context, id string, change func(q *db.Queries) error,
-) func(q *db.Queries) error {
-	return func(q *db.Queries) error {
+	ctx context.Context, id string, change func(tx serverAuditTx) error,
+) func(tx serverAuditTx) error {
+	return func(tx serverAuditTx) error {
+		q := tx.q
+
 		scopes, err := breakGlassGroupScopes(ctx, q, id)
 		if err != nil {
 			return err
 		}
 
 		if len(scopes) == 0 {
-			return change(q)
+			return change(tx)
 		}
 
 		guards, err := s.enforceBeforeGroupWrite(ctx, q, scopes)
@@ -262,7 +264,7 @@ func (s *Store) guardBreakGlassGroup(
 			return err
 		}
 
-		if err := change(q); err != nil {
+		if err := change(tx); err != nil {
 			return err
 		}
 
@@ -306,7 +308,7 @@ func enforceAfterGroupWrite(ctx context.Context, guards []*principal.BreakGlassC
 // fn back to a savepoint, appends the denied entry of the refusal in the same
 // transaction, commits and returns the refusal. A failed append, of e or of
 // the denied entry, rolls the whole transaction back and returns that error.
-func (s *Store) inBreakGlassGroupTx(ctx context.Context, e audit.Entry, fn func(q *db.Queries) error) error {
+func (s *Store) inBreakGlassGroupTx(ctx context.Context, e audit.Entry, fn func(tx serverAuditTx) error) error {
 	// Defense in depth: appendServerEntry checks the entry again in the
 	// transaction, and the HTTP handler and the service check it too. This
 	// check stays so that an invalid entry stops the write before the
@@ -329,7 +331,7 @@ func (s *Store) inBreakGlassGroupTx(ctx context.Context, e audit.Entry, fn func(
 
 // groupWrite is one guarded group write: the rows of fn and the audit entry.
 type groupWrite struct {
-	fn      func(q *db.Queries) error
+	fn      func(tx serverAuditTx) error
 	refusal error
 	entry   audit.Entry
 }
@@ -344,7 +346,7 @@ func (w *groupWrite) run(ctx context.Context, tx pgx.Tx, stx serverAuditTx) erro
 		return fmt.Errorf("start the savepoint of the group write: %w", err)
 	}
 
-	fnErr := w.fn(stx.q)
+	fnErr := w.fn(stx)
 	if fnErr == nil {
 		if _, err := appendServerEntry(ctx, stx, w.entry); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)

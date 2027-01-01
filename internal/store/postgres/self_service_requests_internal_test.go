@@ -105,8 +105,11 @@ func selfServiceStateWrite(
 
 		// The unit can be in another namespace than the fence. The publication locks the
 		// namespace of the unit itself, so such a write gets as far as the marker, and
-		// the test reaches the check of the marker.
-		locked, err := auditlock.Existing(ctx, own.q, w.Unit.Namespace())
+		// the test reaches the check of the marker. Only a transaction with the lock of
+		// @server can lock two namespaces, so the test says that it holds that lock.
+		open := auditlock.NewOpen(own.q).WithServerLock()
+
+		locked, err := auditlock.Existing(ctx, open, w.Unit.Namespace())
 		if err != nil {
 			return err
 		}

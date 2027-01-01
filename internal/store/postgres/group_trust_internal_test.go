@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"opendustpan.org/opendustpan/internal/signinpath"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -81,7 +82,7 @@ func TestGroupWithHalfATrustGivesNoTrust(t *testing.T) {
 	tx := claimTx{
 		q:     s.queries,
 		facts: signinpath.NewFacts(nil, nil),
-		srv:   serverAuditTx{q: s.queries},
+		srv:   serverAuditTx{q: s.queries, open: auditlock.Open{}},
 	}
 
 	info, ok, err := tx.Group(t.Context(), "grp-half")
@@ -100,7 +101,11 @@ func TestFullSyncReadsOnlyTheExactText(t *testing.T) {
 	t.Parallel()
 
 	s := openUnmanagedScansInternalStore(t)
-	tx := claimTx{q: s.queries, facts: signinpath.NewFacts(nil, nil), srv: serverAuditTx{q: s.queries}}
+	tx := claimTx{
+		q:     s.queries,
+		facts: signinpath.NewFacts(nil, nil),
+		srv:   serverAuditTx{q: s.queries, open: auditlock.Open{}},
+	}
 
 	for _, value := range []string{"true", "false", "", "TRUE", "1", "true ", "on"} {
 		want := value == "true"

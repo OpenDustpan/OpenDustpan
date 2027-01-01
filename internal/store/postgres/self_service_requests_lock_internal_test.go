@@ -97,11 +97,84 @@ func checkNamespaceIsLocked(t *testing.T, s *Store, ns namespace.Name) {
 	}
 }
 
+// swapOpenForTest is the Open of a swap: its transaction holds the lock of @server.
+func swapOpenForTest(q *db.Queries) auditlock.Open { return auditlock.NewOpen(q).WithServerLock() }
+
 func restoredForTest(q *db.Queries, locks map[namespace.Name]auditlock.Tx) restoredSelfServiceTx {
 	return restoredSelfServiceTx{selfServiceTx: &selfServiceTx{
 		tx: nil, q: q, units: nil, locked: auditlock.Tx{},
 		fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, starts: nil,
 	}, locks: locks, inFlight: nil}
+}
+
+// TestRestoredLockStartsNoLimit locks two namespaces as a swap does. The transaction
+// keeps no time limit and takes no place in the write queue, so a long swap can end.
+func TestRestoredLockStartsNoLimit(t *testing.T) {
+	t.Parallel()
+
+	s := openForSavedViews(t)
+	both := []namespace.Name{requesttest.Ours, requesttest.Theirs}
+
+	for _, ns := range both {
+		ensureInternalNamespace(t, s, ns)
+	}
+
+	const sql = `SELECT current_setting('transaction_timeout'),
+    (SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid())`
+
+	err := s.runTxHandle(t.Context(), func(tx pgx.Tx, q *db.Queries) error {
+		var (
+			before, after string
+			locks         int
+		)
+
+		if err := tx.QueryRow(t.Context(), sql).Scan(&before, &locks); err != nil {
+			return fmt.Errorf("read the limit before the locks: %w", err)
+		}
+
+		if _, err := lockNamespacesInOrder(t.Context(), swapOpenForTest(q), both); err != nil {
+			return err
+		}
+
+		if err := tx.QueryRow(t.Context(), sql).Scan(&after, &locks); err != nil {
+			return fmt.Errorf("read the limit after the locks: %w", err)
+		}
+
+		if after != before || locks != 0 {
+			t.Errorf("limit %s and %d advisory locks after the locks of a swap, want %s and none", after, locks, before)
+		}
+
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("lock two namespaces: %v", err)
+	}
+}
+
+// TestRestoredLockNeedsTheServerLock asks for the lock of a swap in transactions that do
+// not hold the lock of @server. Such a write must wait in the queue.
+func TestRestoredLockNeedsTheServerLock(t *testing.T) {
+	t.Parallel()
+
+	s := openForSavedViews(t)
+	ensureInternalNamespace(t, s, requesttest.Ours)
+
+	err := s.runTxHandle(t.Context(), func(_ pgx.Tx, q *db.Queries) error {
+		for name, open := range map[string]auditlock.Open{
+			"no lock of the scope @server": auditlock.NewOpen(q),
+			"the zero value":               {},
+		} {
+			_, err := auditlock.Restored(t.Context(), open, requesttest.Ours)
+			if !errors.Is(err, auditlock.ErrNotOpen) {
+				t.Errorf("%s: lock of a swap = %v, want auditlock.ErrNotOpen", name, err)
+			}
+		}
+
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("transaction: %v", err)
+	}
 }
 
 // TestRestoredSelfServiceAppends appends to two namespaces in one transaction, as a
@@ -117,7 +190,7 @@ func TestRestoredSelfServiceAppends(t *testing.T) {
 	}
 
 	err := s.runTxHandle(t.Context(), func(_ pgx.Tx, q *db.Queries) error {
-		locks, err := lockNamespacesInOrder(t.Context(), q, both)
+		locks, err := lockNamespacesInOrder(t.Context(), swapOpenForTest(q), both)
 		if err != nil {
 			return err
 		}
@@ -156,7 +229,7 @@ func TestRestoredSelfServiceAppendRefusals(t *testing.T) {
 	ensureInternalNamespace(t, s, requesttest.Theirs)
 
 	err := s.runTxHandle(t.Context(), func(_ pgx.Tx, q *db.Queries) error {
-		locks, err := lockNamespacesInOrder(t.Context(), q, []namespace.Name{requesttest.Ours})
+		locks, err := lockNamespacesInOrder(t.Context(), swapOpenForTest(q), []namespace.Name{requesttest.Ours})
 		if err != nil {
 			return err
 		}
@@ -171,7 +244,7 @@ func TestRestoredSelfServiceAppendRefusals(t *testing.T) {
 
 	for _, ns := range []namespace.Name{"ghost", audit.ServerScope} {
 		err := s.runTxHandle(t.Context(), func(_ pgx.Tx, q *db.Queries) error {
-			_, err := lockNamespacesInOrder(t.Context(), q, []namespace.Name{ns})
+			_, err := lockNamespacesInOrder(t.Context(), swapOpenForTest(q), []namespace.Name{ns})
 
 			return err
 		}, nil)
@@ -217,7 +290,7 @@ func checkLockOrder(t *testing.T, order []namespace.Name) {
 
 	t.Cleanup(func() { rollbackTestTx(t, tx) })
 
-	if _, err = auditlock.Fence(t.Context(), db.New(tx), held); err != nil {
+	if _, err = auditlock.Fence(t.Context(), auditlock.NewOpen(db.New(tx)), held); err != nil {
 		t.Fatalf("lock the first namespace: %v", err)
 	}
 
@@ -225,7 +298,7 @@ func checkLockOrder(t *testing.T, order []namespace.Name) {
 
 	go func() {
 		done <- s.runTxHandle(t.Context(), func(_ pgx.Tx, q *db.Queries) error {
-			_, lockErr := lockNamespacesInOrder(t.Context(), q, order)
+			_, lockErr := lockNamespacesInOrder(t.Context(), swapOpenForTest(q), order)
 
 			return lockErr
 		}, nil)
@@ -249,9 +322,27 @@ func checkLockOrder(t *testing.T, order []namespace.Name) {
 
 // TestSelfServiceSubmitTakesTheNamespaceAlone holds the namespace as a write that
 // appends nothing does. A submit counts requests, revisions and quota, so it must run
-// next to no other write of the namespace: it waits until that write ends.
+// next to no other write of the namespace: it waits until that write ends. Each case
+// holds only one of the two locks, so a submit that takes one of them only fails.
 func TestSelfServiceSubmitTakesTheNamespaceAlone(t *testing.T) {
 	t.Parallel()
+
+	for name, hold := range map[string]string{
+		"the row":         "SELECT 1 FROM namespaces WHERE name = $1 FOR SHARE",
+		"the write queue": auditlock.SharedQueueSQL,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			checkSubmitWaitsFor(t, hold)
+		})
+	}
+}
+
+// checkSubmitWaitsFor submits a request while another transaction holds what the
+// statement hold takes.
+func checkSubmitWaitsFor(t *testing.T, hold string) {
+	t.Helper()
 
 	s := openForSavedViews(t)
 	h := selfServiceGuardHarness(t, s)
@@ -264,8 +355,7 @@ func TestSelfServiceSubmitTakesTheNamespaceAlone(t *testing.T) {
 
 	t.Cleanup(func() { rollbackTestTx(t, tx) })
 
-	const share = "SELECT 1 FROM namespaces WHERE name = $1 FOR SHARE"
-	if _, err = tx.Exec(t.Context(), share, requesttest.Ours.String()); err != nil {
+	if _, err = tx.Exec(t.Context(), hold, requesttest.Ours.String()); err != nil {
 		t.Fatalf("share the namespace: %v", err)
 	}
 
@@ -332,7 +422,7 @@ func TestEndRestoredSelfServiceInTwoNamespaces(t *testing.T) {
 	}
 
 	err := s.runTxHandle(t.Context(), func(_ pgx.Tx, q *db.Queries) error {
-		return endRestoredSelfService(t.Context(), q, "rst-1")
+		return endRestoredSelfService(t.Context(), swapOpenForTest(q), "rst-1")
 	}, nil)
 	if err != nil {
 		t.Fatalf("end the restored revisions: %v", err)

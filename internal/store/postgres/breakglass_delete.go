@@ -26,7 +26,10 @@ func (s *Store) DeleteBreakGlassWithNotice(ctx context.Context, id string, e aud
 	}
 
 	return s.inAuditedTxOf(ctx, &e, func(tx serverAuditTx) error {
-		return s.deleteBreakGlassTx(ctx, tx.q, breakGlassDelete{id: id, ns: "", e: &e, n: n})
+		return s.deleteBreakGlassTx(ctx, tx.q, breakGlassDelete{
+			id: id, ns: "", e: &e, n: n,
+			lock: func(s access.Subject) (subjectGrantLocks, error) { return lockGrantNamespaces(ctx, tx, s) },
+		})
 	})
 }
 
@@ -51,7 +54,10 @@ func (s *Store) DeleteNamespaceBreakGlassWithNotice(
 	}
 
 	return s.inLockedFencedAuditedTxOf(ctx, fence, &e, func(q *db.Queries) error {
-		return s.deleteBreakGlassTx(ctx, q, breakGlassDelete{id: id, ns: fence.Namespace, e: &e, n: n})
+		return s.deleteBreakGlassTx(ctx, q, breakGlassDelete{
+			id: id, ns: fence.Namespace, e: &e, n: n,
+			lock: func(s access.Subject) (subjectGrantLocks, error) { return ownNamespaceLocks(s), nil },
+		})
 	})
 }
 
@@ -61,13 +67,14 @@ func (s *Store) DeleteNamespaceBreakGlassWithNotice(
 // The floor check comes before the append, so the lock of the outbox never
 // orders two writers.
 // breakGlassDelete is the input of deleteBreakGlassTx: the account id, the
-// scope ns ("" for the installation), the entry that the transaction appends
-// and the notice.
+// scope ns ("" for the installation), the entry that the transaction appends,
+// the notice, and lock, which takes the locks of the namespaces of the grants.
 type breakGlassDelete struct {
-	e  *audit.Entry
-	n  notify.Notification
-	id string
-	ns namespace.Name
+	lock func(s access.Subject) (subjectGrantLocks, error)
+	e    *audit.Entry
+	n    notify.Notification
+	id   string
+	ns   namespace.Name
 }
 
 func (s *Store) deleteBreakGlassTx(ctx context.Context, q *db.Queries, d breakGlassDelete) error {
@@ -79,7 +86,7 @@ func (s *Store) deleteBreakGlassTx(ctx context.Context, q *db.Queries, d breakGl
 
 	// The read of the account locks its row, so the locks of the namespaces come
 	// before it.
-	locks, err := lockGrantNamespaces(ctx, q, access.Subject{Kind: access.SubjectPrincipal, ID: id}, *e)
+	locks, err := d.lock(access.Subject{Kind: access.SubjectPrincipal, ID: id})
 	if err != nil {
 		return err
 	}

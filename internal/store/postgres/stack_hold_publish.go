@@ -29,7 +29,7 @@ func (s *Store) publishHeldStack(
 	var keys []blob.Key
 	err := s.inSharedAppendTx(ctx, in.Fence, func(locked auditlock.Tx) error {
 		q := locked.Queries()
-		p, err := prepareStackRelease(ctx, q, in)
+		p, err := prepareStackRelease(ctx, locked, in)
 		if err != nil {
 			return err
 		}

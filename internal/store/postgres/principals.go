@@ -464,21 +464,21 @@ func endGroupMemberships(ctx context.Context, q *db.Queries, id string, at int64
 // end.members and the grants of subject, at the time of e and in the
 // transaction of e. It returns ErrNotFound when end.record ends no row.
 func (s *Store) endRecord(ctx context.Context, e audit.Entry, subject access.Subject, end ending) error {
-	return s.inAuditedTx(ctx, e, s.endRecordTx(ctx, e, subject, end))
+	return s.inAuditedTxOf(ctx, &e, s.endRecordTx(ctx, e, subject, end))
 }
 
 // endRecordTx returns the body of the transaction of endRecord. It locks the
 // namespaces of the grants of subject before the row of the subject.
 func (s *Store) endRecordTx(
 	ctx context.Context, e audit.Entry, subject access.Subject, end ending,
-) func(q *db.Queries) error {
-	return func(q *db.Queries) error {
-		locks, err := lockGrantNamespaces(ctx, q, subject, e)
+) func(tx serverAuditTx) error {
+	return func(tx serverAuditTx) error {
+		locks, err := lockGrantNamespaces(ctx, tx, subject)
 		if err != nil {
 			return err
 		}
 
-		return s.endLockedRecord(ctx, q, e, locks, end)
+		return s.endLockedRecord(ctx, tx.q, e, locks, end)
 	}
 }
 
@@ -673,7 +673,7 @@ func (s *Store) AddMember(
 			return err
 		}
 
-		if err := check(ctx, grantReads(tx)); err != nil {
+		if err := check(ctx, grantReads{q: tx.q}); err != nil {
 			return err
 		}
 
@@ -798,26 +798,30 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, principalID string, e
 	return s.inBreakGlassGroupTx(
 		ctx,
 		e,
-		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
-			if err := localGroup(ctx, q, groupID); err != nil {
-				return err
-			}
+		s.guardBreakGlassGroup(
+			ctx,
+			groupID,
+			onQueries(guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
+				if err := localGroup(ctx, q, groupID); err != nil {
+					return err
+				}
 
-			n, err := q.RemoveGroupMember(ctx, db.RemoveGroupMemberParams{
-				RemovedAtMs: nullMillis(codec.Millis(e.At)),
-				GroupID:     groupID,
-				PrincipalID: principalID,
-			})
-			if err != nil {
-				return fmt.Errorf("end group member: %w", err)
-			}
+				n, err := q.RemoveGroupMember(ctx, db.RemoveGroupMemberParams{
+					RemovedAtMs: nullMillis(codec.Millis(e.At)),
+					GroupID:     groupID,
+					PrincipalID: principalID,
+				})
+				if err != nil {
+					return fmt.Errorf("end group member: %w", err)
+				}
 
-			if n == 0 {
-				return principal.ErrNotFound
-			}
+				if n == 0 {
+					return principal.ErrNotFound
+				}
 
-			return nil
-		})),
+				return nil
+			})),
+		),
 	)
 }
 

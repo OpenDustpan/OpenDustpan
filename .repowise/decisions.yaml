@@ -5424,3 +5424,15 @@ decisions:
   accepted_artifact: "docs/adr/0487-lost-key-encryption-keys-narrow-startup-and-restore-exceptions.md"
   evidence:
   - "docs/adr/0487-lost-key-encryption-keys-narrow-startup-and-restore-exceptions.md"
+- id: "adr-0488"
+  title: "ADR 488: A fenced write has a time limit"
+  decision: "1. **A fenced transaction keeps its namespace for at most 20 seconds (lead, 2026-12-26).** The time starts when the write gets the lock of the write queue. The wait before that does not count. The wait for the row of the namespace, all later statements and the pauses between them count.\n2. **The statement that takes the queue starts the limit.** It sets `transaction_timeout` for the transaction, after the lock, and it records the end of the hold. PostgreSQL does not restart a running timer for a new value, so the statement turns the timer off first. A later queue lock in the same transaction does not start the time again.\n3. **No other setting makes the limit longer.** This includes the attempt deadline of an item key: it ends a transaction at the deadline or at the end of the hold, whichever comes first. A larger `transaction_timeout` of the database, its role or the connection string does not make the limit longer. The smaller value wins. The value of the operator counts from the start of the transaction, so it can also end a write that waits. The server changes the setting for its own transaction only.\n4. **At the limit, PostgreSQL ends the transaction and its connection.** Nothing of the write is stored. The API answers 503 with `Retry-After`. The log names the operation of the store. The limit ends when the commit starts: see \"What the limit does not cover\".\n5. **A wait ends too.** Each statement that waits for a lock ends after 25 seconds, and each round trip after 30 seconds (ADR 298).\n6. **The limit is a code rule.** It is in the catalog of code rules, and the settings of the installation show it as `database.postgres.fencedWriteTimeout`.\n7. **The named limits stay.** The backup, the restore swap and the migrations keep the limits of ADR 298 decision 3.\n8. **SQLite has no such limit.** It has one writer at a time, in one process. Another write waits for the busy bound of the store and then gets an error.\n\nLater changes, from the status line of ADR 488: A decision of the lead under the delegation of ADR 298. The owner may change it."
+  reason: "ADR 298 decision 3 limits each statement to 25 seconds, and a transaction with no statement to 60 seconds. It sets no limit for a complete transaction. So a write that stops in the middle can keep its namespace for 60 seconds, and a write of many short statements can keep it for longer."
+  scope:
+  - "docs/adr/0488-a-fenced-write-has-a-time-limit.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-26"
+  accepted_artifact: "docs/adr/0488-a-fenced-write-has-a-time-limit.md"
+  evidence:
+  - "docs/adr/0488-a-fenced-write-has-a-time-limit.md"

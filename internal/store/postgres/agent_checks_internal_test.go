@@ -440,7 +440,7 @@ func TestCheckGrantFenceRefusesAStaleFence(t *testing.T) {
 
 	for _, tc := range cases {
 		err := st.inTx(ctx, func(q *db.Queries) error {
-			_, err := checkGrantFence(ctx, q, tc.gw)
+			_, err := checkGrantFence(ctx, auditlock.NewOpen(q), tc.gw)
 
 			return err
 		})
@@ -451,7 +451,7 @@ func TestCheckGrantFenceRefusesAStaleFence(t *testing.T) {
 
 	// auditlock.Fence alone reports the namespace sentinels.
 	err := st.inTx(ctx, func(q *db.Queries) error {
-		_, err := auditlock.Fence(ctx, q, namespace.Fence{Namespace: name, FailoverVersion: 2})
+		_, err := auditlock.Fence(ctx, auditlock.NewOpen(q), namespace.Fence{Namespace: name, FailoverVersion: 2})
 
 		return err
 	})

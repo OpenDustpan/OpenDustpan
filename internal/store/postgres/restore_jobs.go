@@ -22,10 +22,11 @@ import (
 type restoreJobTx struct {
 	stateCloseTx
 
-	tx pgx.Tx
+	tx   pgx.Tx
+	open auditlock.Open
 }
 
-var _ jobstore.RestoreTx = restoreJobTx{q: nil, locked: auditlock.Tx{}, tx: nil}
+var _ jobstore.RestoreTx = (*restoreJobTx)(nil)
 
 // OpenJobs implements jobstore.RestoreTx.
 func (t restoreJobTx) OpenJobs(ctx context.Context, after job.ID, limit int) ([]jobstore.Row, error) {
@@ -84,7 +85,7 @@ WHERE id = $5 AND lock_holder <> $2`
 // UpdateJob locks the namespace of this job in the swap transaction. A
 // restore can end jobs from several namespaces in one transaction.
 func (t restoreJobTx) UpdateJob(ctx context.Context, r jobstore.Row, prev int64) (bool, error) {
-	locked, err := auditlock.Existing(ctx, t.q, r.Namespace)
+	locked, err := auditlock.Restored(ctx, t.open, r.Namespace)
 	if err != nil {
 		return false, fmt.Errorf("lock the audit log of the job: %w", err)
 	}
@@ -95,7 +96,7 @@ func (t restoreJobTx) UpdateJob(ctx context.Context, r jobstore.Row, prev int64)
 // AppendAudit implements jobstore.RestoreTx.
 func (t restoreJobTx) AppendAudit(ctx context.Context, entries []audit.Entry) error {
 	for i := range entries {
-		locked, err := auditlock.Existing(ctx, t.q, entries[i].Namespace)
+		locked, err := auditlock.Restored(ctx, t.open, entries[i].Namespace)
 		if err != nil {
 			return err
 		}
@@ -112,8 +113,14 @@ func (t restoreJobTx) AppendAudit(ctx context.Context, entries []audit.Entry) er
 // must end, in tx, and returns the counts for the restore. It runs after the copy of the
 // durable operations and after the swap kept the chain state, because it
 // appends audit entries. The queries read the live schema only.
-func endRestoredJobs(ctx context.Context, tx pgx.Tx, live string, restore backup.RestoreID) (backup.JobChanges, error) {
-	q := db.New(tx)
+func endRestoredJobs(
+	ctx context.Context,
+	tx pgx.Tx,
+	open auditlock.Open,
+	live string,
+	restore backup.RestoreID,
+) (backup.JobChanges, error) {
+	q := open.Queries()
 
 	previous, err := q.CurrentSearchPath(ctx)
 	if err != nil {
@@ -124,7 +131,9 @@ func endRestoredJobs(ctx context.Context, tx pgx.Tx, live string, restore backup
 		return backup.JobChanges{}, pathErr
 	}
 
-	ended, err := jobstore.EndRestored(ctx, restoreJobTx{q: q, locked: auditlock.Tx{}, tx: tx}, restore.String())
+	ended, err := jobstore.EndRestored(
+		ctx, restoreJobTx{q: q, locked: auditlock.Tx{}, tx: tx, open: open}, restore.String(),
+	)
 	if err != nil {
 		return backup.JobChanges{}, fmt.Errorf("end the restored jobs: %w", err)
 	}

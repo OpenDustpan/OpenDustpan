@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -17,8 +18,13 @@ import (
 // prepareStackRelease runs inside the release write transaction. Take the
 // audit lock before the namespace and stack locks. The transaction must keep
 // the locks through the update, hold ends and success entry.
-func prepareStackRelease(ctx context.Context, q *db.Queries, in *changehold.Release) (*changehold.StackRelease, error) {
-	ref, err := stackReleaseTarget(ctx, q, in)
+func prepareStackRelease(
+	ctx context.Context,
+	held auditlock.Tx,
+	in *changehold.Release,
+) (*changehold.StackRelease, error) {
+	q := held.Queries()
+	ref, err := stackReleaseTarget(held, in)
 	if err != nil {
 		return nil, err
 	}
@@ -91,13 +97,13 @@ func activeForStackRelease(
 }
 
 func stackReleaseTarget(
-	ctx context.Context, q *db.Queries, in *changehold.Release,
+	held auditlock.Tx, in *changehold.Release,
 ) (stack.Ref, error) {
 	ref, err := in.StackTarget()
 	if err != nil {
 		return stack.Ref{}, err
 	}
-	if fenceErr := checkFenceForShare(ctx, q, in.Fence); fenceErr != nil {
+	if fenceErr := held.Check(in.Fence.Namespace); fenceErr != nil {
 		return stack.Ref{}, fenceErr
 	}
 
