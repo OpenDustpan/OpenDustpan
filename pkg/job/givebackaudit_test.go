@@ -126,6 +126,12 @@ func (s *failingJobs) Get(context.Context, job.ID) (job.Job, error) {
 	return s.j, s.err
 }
 
+// Apply implements job.Store. It stores nothing, so the claimer gives the claim
+// back with no wait.
+func (*failingJobs) Apply(context.Context, job.Change, namespace.Fence, []audit.Entry) (job.Job, error) {
+	return job.Job{}, errGiveBackJobRead
+}
+
 // failingNamespaces is a job.NamespaceReader that returns err, or ns when err
 // is nil.
 type failingNamespaces struct {

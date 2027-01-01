@@ -19,7 +19,7 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, err
 	}
 
-	if err := checkEnd(&c); err != nil {
+	if err := c.ValidateEnd(); err != nil {
 		return job.Job{}, err
 	}
 
@@ -76,7 +76,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 		return job.Job{}, job.ErrConflict
 	}
 
-	to, err := job.Next(cur.State, c.Event)
+	to, err := cur.Next(c.Event)
 	if err != nil {
 		return job.Job{}, err
 	}
@@ -282,7 +282,7 @@ func endOperation(ctx context.Context, tx Tx, cur *job.Job, c *job.Change) error
 	// Defense in depth: Apply checks the end before it opens the
 	// transaction, and this check stays so that a new caller of applyIn cannot
 	// end an operation with an event that carries no phase.
-	if err := checkEnd(c); err != nil {
+	if err := c.ValidateEnd(); err != nil {
 		return err
 	}
 
@@ -364,20 +364,6 @@ func bindClaim(ctx context.Context, tx Tx, cur *job.Job, c *job.Change) error {
 	return nil
 }
 
-// checkEnd returns job.ErrInvalid for a change whose end is not valid or
-// whose event cannot carry an end.
-func checkEnd(c *job.Change) error {
-	if c.End == nil {
-		return nil
-	}
-
-	if !job.AllowsEnd(c.Event) {
-		return fmt.Errorf("%w: event %s cannot end an operation", job.ErrInvalid, c.Event)
-	}
-
-	return c.End.Validate()
-}
-
 // loadJob returns the job id of the namespace ns, or job.ErrNotFound.
 //
 // Defense in depth: the fence names one namespace, and a job of another
@@ -403,7 +389,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, updated time
 	next.State, next.Version, next.UpdatedAt = to, prev+1, updated
 
 	next.Wait, next.WaitsFor = job.WaitNone, ""
-	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
+	if to == job.StateQueued || to == job.StateDispatched && (c.Event == job.EventRelease || c.Event == job.EventHeld) {
 		next.Wait = c.Wait
 	}
 

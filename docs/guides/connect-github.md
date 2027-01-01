@@ -314,13 +314,14 @@ A write-back uses this budget too:
 | The delivery as a direct push | 3 |
 | The delivery as a review request | 4 |
 | A read of the values of an edit | 2 |
+| The read of the review request after a delivery | 2 |
 
 A step signs this number of calls when it is the first use of the connection. It
 signs fewer calls when the server still has the tokens of an earlier step.
 
 In each minute, one connection has 5 starts, 5 reads and 5 deliveries on each
 instance. Together they use at most 40 of the 80 calls when no call needs a retry.
-A retry and the cleanup of a job need more calls. A delivery that starts again
+The reads of the review requests are not in this number. A retry and the cleanup of a job need more calls. A delivery that starts again
 after it began its commit first looks for that commit, which also needs more. So several busy namespaces
 together can still use up the budget.
 

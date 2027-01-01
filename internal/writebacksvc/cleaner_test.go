@@ -568,7 +568,7 @@ func TestCleanup(t *testing.T) {
 			true,
 		},
 		{
-			"a refused credential", func(w *world) { w.fail["FindReview"] = []error{forge.ErrAuth} },
+			"a refused credential", func(w *world) { w.fail["FindReview"] = refusedToken(2) },
 			result{job.CleanupKept, "connection cannot do the cleanup", forge.ReviewOpen, false, 1},
 			false,
 		},

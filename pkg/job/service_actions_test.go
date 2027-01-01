@@ -77,6 +77,17 @@ func checkCancelEntry(t *testing.T, r *rig) {
 	}
 }
 
+// cancelTellsCase is one case of TestServiceActionsCancelTellsOfAPush.
+type cancelTellsCase struct {
+	state    job.State
+	delivery job.Delivery
+	begun    bool
+	step     string
+	recorded bool
+	reason   string
+	want     string
+}
+
 // TestServiceActionsCancelTellsOfAPush cancels a write-back that waits for its
 // next claim after its delivery began. The reason names what to search for, also
 // when the reason of the caller is long. The audit entry keeps the reason of the caller.
@@ -88,48 +99,58 @@ func TestServiceActionsCancelTellsOfAPush(t *testing.T) {
 	long := strings.Repeat("x", audit.MaxReasonLen)
 	trailer := job.TrailerJob + ": " + string(approveID)
 
-	for _, tc := range []struct {
-		state    job.State
-		delivery job.Delivery
-		begun    bool
-		step     string
-		reason   string
-		want     string
-	}{
-		{job.StateDispatched, job.DeliveryDirectPush, true, job.WriteBackStepCommit, "wrong unit", trailer},
-		{job.StateDispatched, job.DeliveryDirectPush, true, job.WriteBackStepCommit, long, trailer},
-		{job.StateDispatched, job.DeliveryReviewRequest, true, job.WriteBackStepReview, "wrong unit", branch},
-		{job.StateDispatched, job.DeliveryDirectPush, false, "other", "wrong unit", ""},
-		{job.StateDispatched, job.DeliveryReviewRequest, true, job.WriteBackStepCommit, "wrong unit", ""},
+	for _, tc := range []cancelTellsCase{
+		{job.StateDispatched, job.DeliveryDirectPush, true, job.WriteBackStepCommit, false, "wrong unit", trailer},
+		{job.StateDispatched, job.DeliveryDirectPush, true, job.WriteBackStepCommit, false, long, trailer},
+		{job.StateDispatched, job.DeliveryReviewRequest, true, job.WriteBackStepReview, false, "wrong unit", branch},
+		{
+			job.StateDispatched, job.DeliveryReviewRequest, true, job.WriteBackStepReview, true, "wrong unit",
+			"recorded its review request",
+		},
+		{job.StateDispatched, job.DeliveryDirectPush, false, "other", false, "wrong unit", ""},
+		{job.StateDispatched, job.DeliveryReviewRequest, true, job.WriteBackStepCommit, false, "wrong unit", ""},
 		// The executor of a running phase tells the result when it ends.
-		{job.StateRunning, job.DeliveryDirectPush, true, job.WriteBackStepCommit, "wrong unit", ""},
+		{job.StateRunning, job.DeliveryDirectPush, true, job.WriteBackStepCommit, false, "wrong unit", ""},
 	} {
-		r := cancelRig(t)
-		r.seed(func(j *job.Job) {
-			j.State, j.Spec.Delivery = tc.state, tc.delivery
-			j.Phases = []job.Phase{phaseOf(job.PhaseDeliver, 1, []job.StepRecord{begun(tc.step, 1)})}
-			if tc.begun {
-				j.Intent = &job.DeliveryIntent{Branch: branch, Changes: "sha256:1"}
-			}
-		})
+		runCancelTellsCase(t, tc, branch)
+	}
+}
 
-		if _, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, tc.reason); err != nil {
-			t.Fatalf("Cancel = %v", err)
+// runCancelTellsCase cancels the write-back of tc and checks the reason of the change.
+func runCancelTellsCase(t *testing.T, tc cancelTellsCase, branch string) {
+	t.Helper()
+
+	r := cancelRig(t)
+	r.seed(func(j *job.Job) {
+		j.State, j.Spec.Delivery = tc.state, tc.delivery
+		j.Phases = []job.Phase{phaseOf(job.PhaseDeliver, 1, []job.StepRecord{begun(tc.step, 1)})}
+		if tc.begun {
+			j.Intent = &job.DeliveryIntent{Branch: branch, Changes: "sha256:1"}
 		}
 
-		reason := r.store.applies[0].Reason
-		if tells := strings.Contains(reason, "It is not known"); tells != (tc.want != "") ||
-			!strings.Contains(reason, tc.want) || !strings.Contains(reason, "canceled by carol at ") {
-			t.Errorf("%s %s: reason = %q, want %q and the person", tc.state, tc.delivery, reason, tc.want)
+		if tc.recorded {
+			d := goodDelivery()
+			d.Delivery, d.ReviewRequest = tc.delivery, "7"
+			j.Delivery = &d
 		}
+	})
 
-		if err := audit.ValidateReason(reason); err != nil {
-			t.Errorf("%s %s: the reason is not valid: %v", tc.state, tc.delivery, err)
-		}
+	if _, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, tc.reason); err != nil {
+		t.Fatalf("Cancel = %v", err)
+	}
 
-		if e := r.store.applyEntries[0][0]; e.Reason != tc.reason {
-			t.Errorf("%s %s: the entry has the reason %q, want the one of the caller", tc.state, tc.delivery, e.Reason)
-		}
+	reason := r.store.applies[0].Reason
+	if tells := strings.Contains(reason, "It is not known"); tells != (tc.want != "") ||
+		!strings.Contains(reason, tc.want) || !strings.Contains(reason, "canceled by carol at ") {
+		t.Errorf("%s %s: reason = %q, want %q and the person", tc.state, tc.delivery, reason, tc.want)
+	}
+
+	if err := audit.ValidateReason(reason); err != nil {
+		t.Errorf("%s %s: the reason is not valid: %v", tc.state, tc.delivery, err)
+	}
+
+	if e := r.store.applyEntries[0][0]; e.Reason != tc.reason {
+		t.Errorf("%s %s: the entry has the reason %q, want the one of the caller", tc.state, tc.delivery, e.Reason)
 	}
 }
 
