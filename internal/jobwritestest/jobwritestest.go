@@ -36,6 +36,11 @@ type EncryptPort[ID ~string] interface {
 	CheckEncrypt(ctx context.Context, jobID string, id ID) error
 }
 
+// LeasePort answers whether the job jobID may use the lease of an update of the unit id.
+type LeasePort[ID ~string] interface {
+	CheckLease(ctx context.Context, jobID string, id ID) error
+}
+
 // Job is the job that an adapter must know in one case of the suite.
 type Job[ID ~string] struct {
 	// ID is the ID of the job.
@@ -65,6 +70,9 @@ func (AnyJob[ID]) CheckLock(context.Context, string, ID) error { return nil }
 // CheckEncrypt implements EncryptPort.
 func (AnyJob[ID]) CheckEncrypt(context.Context, string, ID) error { return nil }
 
+// CheckLease implements LeasePort.
+func (AnyJob[ID]) CheckLease(context.Context, string, ID) error { return nil }
+
 // Jobs is a Port in memory. It knows the jobs that it holds.
 type Jobs[ID ~string] []Job[ID]
 
@@ -88,6 +96,17 @@ func (w Jobs[ID]) CheckLock(_ context.Context, jobID string, id ID) error {
 	}
 
 	return fmt.Errorf("%w: the job takes no lock", identity.ErrDenied)
+}
+
+// CheckLease implements LeasePort.
+func (w Jobs[ID]) CheckLease(_ context.Context, jobID string, id ID) error {
+	for _, j := range w {
+		if jobID != "" && id != "" && j.ID == jobID && j.Holds == id && !j.Ended {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: the job uses no lease", identity.ErrDenied)
 }
 
 // CheckEncrypt implements EncryptPort.
@@ -238,6 +257,49 @@ func RunEncryptSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[
 
 			if err := newPort(t, tc.job).CheckEncrypt(t.Context(), tc.ask, tc.id); !errors.Is(err, tc.want) {
 				t.Fatalf("CheckEncrypt() = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// RunLeaseSuite checks the contract of LeasePort. newPort returns an adapter that
+// knows only the job j.
+func RunLeaseSuite[ID ~string](t *testing.T, newPort func(t *testing.T, j Job[ID]) LeasePort[ID]) {
+	t.Helper()
+
+	held, other := ID("unit-held"), ID("unit-other")
+
+	apply := Job[ID]{ID: suiteJob, Holds: held, PassedApply: true, Ended: false, Canceling: false, StepRuns: false}
+	plan, ended, canceling, noUnit := apply, apply, apply, apply
+	plan.PassedApply = false
+	ended.Ended = true
+	canceling.Canceling = true
+	noUnit.Holds = ""
+
+	tests := []struct {
+		name string
+		job  Job[ID]
+		ask  string
+		id   ID
+		want error
+	}{
+		{name: "an apply phase uses its lease", job: apply, ask: suiteJob, id: held, want: nil},
+		{name: "a plan phase uses its lease", job: plan, ask: suiteJob, id: held, want: nil},
+		{name: "a canceling job uses its lease", job: canceling, ask: suiteJob, id: held, want: nil},
+		{name: "a job uses no lease of another unit", job: apply, ask: suiteJob, id: other, want: identity.ErrDenied},
+		{name: "a job that ended uses no lease", job: ended, ask: suiteJob, id: held, want: identity.ErrDenied},
+		{name: "an unknown job uses no lease", job: apply, ask: otherJob, id: held, want: identity.ErrDenied},
+		{name: "an empty job ID uses no lease", job: apply, ask: "", id: held, want: identity.ErrDenied},
+		{name: "a blank job ID uses no lease", job: apply, ask: " \t", id: held, want: identity.ErrDenied},
+		{name: noUnitCase, job: noUnit, ask: suiteJob, id: "", want: identity.ErrDenied},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := newPort(t, tc.job).CheckLease(t.Context(), tc.ask, tc.id); !errors.Is(err, tc.want) {
+				t.Fatalf("CheckLease() = %v, want %v", err, tc.want)
 			}
 		})
 	}
