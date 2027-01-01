@@ -1141,10 +1141,9 @@ func (h *Handler) stepBegin(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	if err = h.beginStep(ctx, &sp, name); err != nil {
-		switch {
-		case errors.Is(err, job.ErrCanceled), errors.Is(err, durable.ErrCanceled):
+		if errors.Is(err, job.ErrCanceled) || errors.Is(err, durable.ErrCanceled) {
 			h.recordStepRefusal(r, c, &sp, name, reasonCanceled)
-		case errors.Is(err, job.ErrConflict):
+		} else if errors.Is(err, job.ErrConflict) {
 			h.recordStepRefusal(r, c, &sp, name, protocol.ErrorConflict)
 		}
 

@@ -94,9 +94,12 @@ func interruptedTofuApply(t *testing.T, env *e2e.Env) {
 
 func checkInterruptedJob(t *testing.T, env *e2e.Env, id string) {
 	t.Helper()
+	type opening struct {
+		Reason string `json:"reason"`
+	}
 	var doc struct {
-		State      string
-		ChangeHold struct{ Reason string }
+		State      string  `json:"state"`
+		ChangeHold opening `json:"changeHold"`
 	}
 	status, body, err := env.APIStatus(t.Context(), http.MethodGet, jobPath(e2e.Namespace, id), "")
 	if err != nil || status != http.StatusOK || json.Unmarshal([]byte(body), &doc) != nil ||
@@ -124,7 +127,9 @@ func recoverInterruptedTofu(t *testing.T, s *unstoredRecoveryScenario, args []st
 	pull := step("read released state", nil, "state", "pull")
 	pull.Env = retry.Env
 	pull.Redact = true
-	var state struct{ Lineage string }
+	var state struct {
+		Lineage string `json:"lineage"`
+	}
 	if err := json.Unmarshal([]byte(env.Step(ctx, t, pull).Stdout), &state); err != nil ||
 		state.Lineage == "" || state.Lineage == "merge-test" {
 		t.Fatal("release did not replace the original lineage")
