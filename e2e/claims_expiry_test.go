@@ -38,7 +38,10 @@ func TestClaimsLeaseExpires(t *testing.T) {
 		t.Run(string(store), func(t *testing.T) {
 			t.Parallel()
 
-			claimsLeaseScenario(t, e2e.NewEnvWithClaimTiming(t.Context(), t, store))
+			env := startWorkerEnv(t, func() *e2e.Env {
+				return e2e.NewEnvWithClaimTiming(t.Context(), t, store)
+			})
+			claimsLeaseScenario(t, env)
 		})
 	}
 }
