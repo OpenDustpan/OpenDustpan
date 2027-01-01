@@ -680,7 +680,7 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 	}
 
 	// Defense in depth: a restored job must meet the same display rules as a new job.
-	if err := out.CheckDisplay(); err != nil {
+	if err = out.CheckDisplay(); err != nil {
 		return job.Spec{}, fmt.Errorf("%w: preview output", errBodyValue)
 	}
 	for _, e := range b.Edits {

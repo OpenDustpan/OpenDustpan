@@ -29,7 +29,7 @@ func displayRun(t *testing.T) (*phaseRun, keptOutputs) {
 			ChangesResources: false,
 			TakesValues:      false,
 			Outputs: []protocol.Output{
-				{Kind: "plan-display", Path: "", Args: []string{"cat"}, Needed: false},
+				{Kind: "plan-display", Path: "", Args: []string{"cat"}, Needed: false, StandardOutput: false},
 			},
 			CountResources: false,
 		},
