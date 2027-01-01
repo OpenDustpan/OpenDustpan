@@ -342,14 +342,20 @@ func (tc reviewCancel) run(t *testing.T, conflicts int) {
 	}
 
 	if !errors.Is(err, tc.err) || len(r.store.applies) != 1 || tc.reader.calls != wantReads {
-		t.Fatalf("Cancel = %v with %d changes and %d reads; want %v and one change", err, len(r.store.applies),
-			tc.reader.calls, tc.err)
+		t.Fatalf(
+			"Cancel = %v with %d changes and %d reads; want %v, one change and %d reads",
+			err,
+			len(r.store.applies),
+			tc.reader.calls,
+			tc.err,
+			wantReads,
+		)
 	}
 
 	tc.check(t, r)
 }
 
-func (tc *reviewCancel) check(t *testing.T, r *rig) {
+func (tc reviewCancel) check(t *testing.T, r *rig) {
 	t.Helper()
 
 	got := r.store.applies[0]
