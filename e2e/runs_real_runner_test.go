@@ -695,10 +695,11 @@ resources:
       pluginDownloadURL: ` + url + `
 `
 		},
-		held:    pluginArchive,
-		waiting: "Previewing update",
-		step:    "preview",
-		planned: "+ 2 to create",
+		held:        pluginArchive,
+		waiting:     "Previewing update",
+		step:        "preview",
+		planned:     "+ 2 to create",
+		interrupted: "^C received",
 	}
 }
 

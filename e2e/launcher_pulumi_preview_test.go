@@ -20,8 +20,10 @@ import (
 // gives Pulumi the certificate of the test server and no credential. The step init
 // exports the state of the stack, and the step plan runs a preview. The shim keeps the
 // output in a file of the test, because a test with the server in its own process cannot
-// read a stored log.
+// read a stored log. The job starts as a workspace plan, so writePlan supplies the
+// outputs of that plan while the real CLI exercises the stack credential.
 const realPulumiShim = `#!/bin/sh
+` + writePlan + `
 [ -e Pulumi.yaml ] || cp "%[1]s/Pulumi.yaml" Pulumi.yaml || exit 1
 export SSL_CERT_FILE="%[2]s" PULUMI_SKIP_UPDATE_CHECK=true PATH="%[3]s:$PATH"
 if [ "$1" = init ]; then
