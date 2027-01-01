@@ -34,6 +34,10 @@ func (mode) SetStateIf(context.Context, maintenance.State, maintenance.State) er
 	return maintenance.ErrUnavailable
 }
 
+func (mode) EnterMaintenance(context.Context) (int64, error) { return 0, maintenance.ErrUnavailable }
+
+func (mode) MoveBack(context.Context, int64) error { return maintenance.ErrUnavailable }
+
 func (mode) LeaveMaintenance(context.Context) error { return maintenance.ErrUnavailable }
 
 // TestSourceFetchSettings proves that a fetch has the address rules, the TLS policy and the

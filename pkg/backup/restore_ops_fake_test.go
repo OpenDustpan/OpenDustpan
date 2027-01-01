@@ -129,6 +129,10 @@ func (l *restoreServiceLive) SetRestoreMaintenance(
 		return err
 	}
 
+	if expected == next {
+		return nil
+	}
+
 	l.mu.Lock()
 	l.entered[id] = next == maintenance.StateMaintenance
 	l.mu.Unlock()
@@ -300,6 +304,13 @@ func (l *restoreServiceLive) RestoreMaintenanceEntered(ctx context.Context, id b
 	defer l.mu.Unlock()
 
 	return l.entered[id], nil
+}
+
+// HoldsRestoreMaintenance implements backup.RestoreOperations.
+func (l *restoreServiceLive) HoldsRestoreMaintenance(ctx context.Context, id backup.RestoreID) (bool, error) {
+	entered, err := l.RestoreMaintenanceEntered(ctx, id)
+
+	return entered && l.maint.current() == maintenance.StateMaintenance, err
 }
 
 // MarkRestoreApplying implements backup.RestoreOperations.

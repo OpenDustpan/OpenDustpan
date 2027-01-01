@@ -14,7 +14,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
-	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -464,9 +463,7 @@ func runSignInPathRestore(t *testing.T, newStore RestoreFactory, path setting.Gu
 	dst := signInPathPortsOf(t, r.dst)
 	area := r.stage(t, r.held.Claim.Token)
 
-	if err := r.dst.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
-	}
+	r.enterForSwap(t, r.held.Claim)
 
 	d := backup.PlainSwap(false)
 	d.Guard = path

@@ -34,6 +34,7 @@ func TestWriteErrorCodes(t *testing.T) {
 		Work:     []string{"pulumi/acme/web/prod", "opentofu/acme/net"},
 		HasJobs:  false,
 		Canceled: nil,
+		StaysOn:  false,
 	}
 
 	tests := []writeErrorRow{
@@ -218,6 +219,7 @@ func TestEnterErrorCodes(t *testing.T) {
 		Work:     []string{"pulumi/acme/web/prod"},
 		HasJobs:  false,
 		Canceled: []string{"opentofu/acme/net", "opentofu/acme/dns"},
+		StaysOn:  false,
 	}
 
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/dustpan/v1/maintenance", http.NoBody)

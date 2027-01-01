@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -35,6 +36,56 @@ type StagedArea struct {
 func StageRestoreArea(t *testing.T, s StagedAreaStore) StagedArea {
 	t.Helper()
 
+	staged := stageInNormal(t, s)
+	enterForSwap(t, s, staged.Swap, staged.ID)
+
+	return staged
+}
+
+// swapStateStore is the part of a store that a test needs to enter
+// maintenance mode before a swap.
+type swapStateStore interface {
+	SetState(ctx context.Context, state maintenance.State) error
+	confirmStore
+}
+
+// confirmStore records the stay in maintenance mode of a restore.
+type confirmStore interface {
+	ConfirmRestoreMaintenance(
+		ctx context.Context, f durable.StepFence, id backup.RestoreID, want maintenance.State, canceled []string,
+	) (bool, error)
+}
+
+// enterForSwap enters maintenance mode as an operator does, and records that
+// the restore id found it on, as the enter step of the claim of swap does.
+func enterForSwap(t *testing.T, s swapStateStore, swap durable.StepFence, id backup.RestoreID) {
+	t.Helper()
+
+	if err := s.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter maintenance mode: %v", err)
+	}
+
+	confirmFoundStay(t, s, swap, id)
+}
+
+// confirmFoundStay records that the restore id found maintenance mode on. The
+// swap refuses a restore that recorded no stay.
+func confirmFoundStay(t *testing.T, s confirmStore, swap durable.StepFence, id backup.RestoreID) {
+	t.Helper()
+
+	enter := swap
+	enter.Step = backup.RestoreStepEnterMaintenance
+
+	if _, err := s.ConfirmRestoreMaintenance(t.Context(), enter, id, maintenance.StateMaintenance, nil); err != nil {
+		t.Fatalf("confirm maintenance mode for restore %s: %v", id, err)
+	}
+}
+
+// stageInNormal runs StageRestoreArea in normal operation, up to the enter
+// of maintenance mode.
+func stageInNormal(t *testing.T, s StagedAreaStore) StagedArea {
+	t.Helper()
+
 	ctx := t.Context()
 	sink := &portableSink{files: make(map[string]*bytes.Buffer)}
 
@@ -58,10 +109,6 @@ func StageRestoreArea(t *testing.T, s StagedAreaStore) StagedArea {
 
 	if _, _, err := s.StageRestore(ctx, area, in); err != nil {
 		t.Fatalf("stage restore area %s: %v", area, err)
-	}
-
-	if err := s.SetState(ctx, maintenance.StateMaintenance); err != nil {
-		t.Fatalf("enter maintenance mode: %v", err)
 	}
 
 	return StagedArea{ID: id, Area: area, Swap: held.Claim.Step(backup.RestoreStepSwap)}
