@@ -108,9 +108,9 @@ type Answer struct {
 	Unchecked map[PolicyID][]Group
 }
 
-// PolicyChecker is the part of the Engine port that type-checks policies and
+// policyChecker is the part of the Engine port that type-checks policies and
 // answers what they need.
-type PolicyChecker interface {
+type policyChecker interface {
 	// Version names the engine and its version, for example
 	// "cedar-go/1.2.3". A gate stores the version that it passed at save
 	// (CheckedWith), so the Service checks it again after an upgrade.
@@ -143,9 +143,9 @@ type PolicyChecker interface {
 	NeededGroups(ctx context.Context, schema Schema, p Policy) ([]Group, error)
 }
 
-// LimitNamer is the part of the Engine port that reads the names in the
+// limitNamer is the part of the Engine port that reads the names in the
 // text of an access limit.
-type LimitNamer interface {
+type limitNamer interface {
 	// LimitPrincipals returns the stable IDs of the principals that the text of
 	// an access limit names, in its scope and in its clauses. The list is
 	// sorted and holds each ID once. The save uses it to ask whether the limit
@@ -163,8 +163,8 @@ type LimitNamer interface {
 	LimitNamesServer(ctx context.Context, text string) (bool, error)
 }
 
-// Evaluator is the part of the Engine port that evaluates a policy set.
-type Evaluator interface {
+// evaluator is the part of the Engine port that evaluates a policy set.
+type evaluator interface {
 	// Evaluate evaluates set for each request, and returns one answer for
 	// each request in request order. An error of one policy, also a policy
 	// that does not compile, is a diagnostic of each answer, never an error
@@ -184,9 +184,9 @@ type Evaluator interface {
 // use the linked adapter, so an outage of the service never refuses every
 // call.
 type Engine interface {
-	PolicyChecker
-	LimitNamer
-	Evaluator
+	policyChecker
+	limitNamer
+	evaluator
 }
 
 // CheckError is the error that the Service gives for a save whose policies
