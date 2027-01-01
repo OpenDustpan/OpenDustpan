@@ -4,6 +4,7 @@ import (
 	"net"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -47,3 +48,6 @@ func SetPeerCheck(cfg *Config, check func(*net.UnixConn) (uint32, error)) { cfg.
 
 // PlanWord returns the index of the word plan in the arguments of tofu plan.
 func PlanWord(args []string) int { return argOfPlan(args) }
+
+// ReadFileSetVersion exercises the launcher before the server can dispatch these assignments.
+func ReadFileSetVersion(cfg *Config) { cfg.maxAssignment = runner.FileSetAssignmentVersion }
