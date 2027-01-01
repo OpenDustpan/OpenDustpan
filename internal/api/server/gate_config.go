@@ -825,7 +825,7 @@ func classifyGateNotFound(err error) failure {
 	case errors.Is(err, gate.ErrUnitNotFound):
 		return failCoded(http.StatusNotFound, gateUnitNotFoundMsg, errcode.UnitNotFound)
 	case errors.Is(err, gate.ErrCollectionNotFound):
-		return failCoded(http.StatusNotFound, "the collection was deleted during the request: read it again",
+		return failCoded(http.StatusNotFound, "the collection changed during the request: read it again",
 			errcode.CollectionNotFound)
 	default:
 		return failCoded(http.StatusNotFound, gateConfigNotFoundMsg, errcode.GateNotFound)

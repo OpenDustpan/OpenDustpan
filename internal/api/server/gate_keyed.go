@@ -72,13 +72,10 @@ func withExpectedID(r *http.Request, scope gate.Scope) (gate.Scope, error) {
 		return scope, nil
 	}
 
-	// An empty ID here records an absent target. Only a replay may succeed.
-	if id == "" {
-		if scope.Level() == gate.LevelUnit {
-			return gate.Scope{}, gate.ErrUnitNotFound
-		}
-
-		return gate.Scope{}, gate.ErrCollectionNotFound
+	// A unit must exist. Rules can precede a collection, but the name must
+	// still be free when the store writes the rule.
+	if id == "" && scope.Level() == gate.LevelUnit {
+		return gate.Scope{}, gate.ErrUnitNotFound
 	}
 
 	return scope.Expect(id)
