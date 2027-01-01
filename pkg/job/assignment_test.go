@@ -61,6 +61,13 @@ func TestAssignmentInputGuards(t *testing.T) {
 		t.Fatal("accepted location and files")
 	}
 	spec.Location = emptyLocation()
+	filesOnly, err := spec.WithRunInputs(testFiles(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := filesOnly.AssignmentVersion(job.PhaseApply); !errors.Is(err, job.ErrInvalid) {
+		t.Fatal("accepted a file set without variables for an apply phase")
+	}
 	names := []string{"region"}
 	inputs, err := spec.WithRunInputs(testFiles(), names)
 	if err != nil {

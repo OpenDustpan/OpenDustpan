@@ -340,6 +340,10 @@ func (r *locationRig) refused(t *testing.T, code int, body string, before unitse
 func TestLocationOfCoveredUnit(t *testing.T) {
 	t.Parallel()
 
+	// A generated workspace ID can contain "app". Its random suffix
+	// cannot contain the dash in this profile name.
+	const hiddenProfile = "private-app"
+
 	namespaceObject := func(r *locationRig) identity.Object { return identity.NamespaceObject(r.env.ns.Name) }
 
 	for name, row := range map[string]struct {
@@ -347,7 +351,7 @@ func TestLocationOfCoveredUnit(t *testing.T) {
 		attack func(t *testing.T, r *locationRig) (int, string)
 	}{
 		"another repository": {
-			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, "app", r.unit) },
+			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, hiddenProfile, r.unit) },
 			func(t *testing.T, r *locationRig) (int, string) {
 				t.Helper()
 
@@ -355,7 +359,7 @@ func TestLocationOfCoveredUnit(t *testing.T) {
 			},
 		},
 		"another connection": {
-			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, "app", r.unit) },
+			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, hiddenProfile, r.unit) },
 			func(t *testing.T, r *locationRig) (int, string) {
 				t.Helper()
 
@@ -363,7 +367,7 @@ func TestLocationOfCoveredUnit(t *testing.T) {
 			},
 		},
 		"through the collection": {
-			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, "app", r.team) },
+			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, hiddenProfile, r.team) },
 			func(t *testing.T, r *locationRig) (int, string) {
 				t.Helper()
 
@@ -371,7 +375,7 @@ func TestLocationOfCoveredUnit(t *testing.T) {
 			},
 		},
 		"a maker of units in the collection changes a set location": {
-			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, "app", r.team) },
+			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, hiddenProfile, r.team) },
 			func(t *testing.T, r *locationRig) (int, string) {
 				t.Helper()
 
@@ -379,7 +383,7 @@ func TestLocationOfCoveredUnit(t *testing.T) {
 			},
 		},
 		"through the namespace": {
-			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, "app", namespaceObject(r)) },
+			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, hiddenProfile, namespaceObject(r)) },
 			func(t *testing.T, r *locationRig) (int, string) {
 				t.Helper()
 
@@ -387,7 +391,7 @@ func TestLocationOfCoveredUnit(t *testing.T) {
 			},
 		},
 		"no repository": {
-			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, "app", r.unit) },
+			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, hiddenProfile, r.unit) },
 			func(t *testing.T, r *locationRig) (int, string) {
 				t.Helper()
 
@@ -395,7 +399,7 @@ func TestLocationOfCoveredUnit(t *testing.T) {
 			},
 		},
 		"a reset": {
-			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, "app", r.unit) },
+			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, hiddenProfile, r.unit) },
 			func(t *testing.T, r *locationRig) (int, string) {
 				t.Helper()
 
@@ -404,7 +408,7 @@ func TestLocationOfCoveredUnit(t *testing.T) {
 			},
 		},
 		"a bulk call": {
-			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, "app", r.unit) },
+			func(t *testing.T, r *locationRig) { t.Helper(); r.attach(t, hiddenProfile, r.unit) },
 			func(t *testing.T, r *locationRig) (int, string) {
 				t.Helper()
 
@@ -427,7 +431,7 @@ func TestLocationOfCoveredUnit(t *testing.T) {
 			code, body := row.attack(t, r)
 			r.refused(t, code, body, before, denials)
 
-			if strings.Contains(body, "app") {
+			if strings.Contains(body, hiddenProfile) {
 				t.Errorf("answer = %s, want no name of a profile that the caller cannot read", body)
 			}
 		})

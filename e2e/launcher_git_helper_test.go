@@ -87,7 +87,7 @@ func gitHelperSteps(t *testing.T, store e2e.Store, bin string) {
 
 	ctx := t.Context()
 	fake := e2e.NewGitHostFakeWithWorker(t)
-	env := e2e.NewEnvWithGitHost(ctx, t, store, fake)
+	env := newGitWorkerEnv(t, e2e.NoCLI(), store, fake)
 
 	checkReady(ctx, t, env)
 

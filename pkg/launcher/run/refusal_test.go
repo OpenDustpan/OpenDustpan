@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -602,7 +603,12 @@ func TestUnsupportedAssignments(t *testing.T) {
 
 			f := newFake(step("ok", "true"))
 			tc.change(f)
-			wantExit(t, config(t, f), tc.code)
+			cfg := config(t, f)
+			if f.assignment.FileSet != nil || f.assignment.Variables {
+				f.version = runner.FileSetAssignmentVersion
+				run.ReadFileSetVersion(cfg.Config)
+			}
+			wantExit(t, cfg, tc.code)
 
 			if len(f.begun) != 0 || f.finish == nil || f.finish.Succeeded ||
 				!strings.Contains(f.finish.Message, tc.message) {

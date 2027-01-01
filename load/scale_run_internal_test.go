@@ -429,7 +429,7 @@ func TestKillOne(t *testing.T) {
 
 	url, first := proc.url(), proc.pid()
 
-	got := restartRun(proc).killOne(t.Context(), discardLogger())
+	got := restartRun(proc).killOne(t.Context(), discardLogger(), func() {})
 	if got.KillError != "" || got.StartError != "" || got.StartMs <= 0 {
 		t.Fatalf("kill did not end with a new process: %+v", got)
 	}
@@ -734,4 +734,19 @@ func monitorWithPIDs(proc *serverProc, pgRoot, storePID int) *monitor {
 	mon.pgRoot = pgRoot
 
 	return mon
+}
+
+func TestKillStatsWaitsForLateFailure(t *testing.T) {
+	t.Parallel()
+
+	run := restartRun(nil)
+	got := run.killStats(0, time.Second, 2*time.Second, 3*time.Second, func() {
+		// The request started during downtime and failed after the tail.
+		run.rec.samples = append(run.rec.samples, sample{
+			at: time.Second / 2, took: 3 * time.Second, route: "GET", status: http.StatusBadGateway, failed: true,
+		})
+	})
+	if got.Down.Errors != 1 || got.After.Requests != 0 || got.TakeoverMs != 500 {
+		t.Fatalf("the late failure was lost or assigned to the wrong window: %+v", got)
+	}
 }
