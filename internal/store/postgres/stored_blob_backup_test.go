@@ -83,6 +83,7 @@ func newStoredBlobRig(base string) storetest.StoredBlobBackupFactory {
 		return &storetest.StoredBlobBackupRig{
 			Recorder: jobtest.NewRecorderHarness(t, jobtest.RecorderParts{
 				Harness: jobtest.Harness{
+					Classes: nil, Classify: nil, Tokens: nil,
 					Claims:     nil,
 					Jobs:       jobs,
 					Durable:    ops,

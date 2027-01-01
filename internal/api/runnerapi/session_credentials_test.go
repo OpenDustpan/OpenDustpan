@@ -143,6 +143,7 @@ func newTokenEnvWith(t *testing.T, o tokenEnvOptions, changes ...func(cfg *runne
 			s.operations,
 			s.namespaces,
 			jobtest.NoGates{},
+			readsStarters(s),
 			job.WithRevisionCheck(testRevisions{}),
 		)
 		o.jobs = s.jobs

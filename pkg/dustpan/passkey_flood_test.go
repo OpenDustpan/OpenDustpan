@@ -312,7 +312,13 @@ func seedFloodGlass(
 
 	entry.Action, entry.Subject = "caller:manage-sign-in", id
 	actor := mfasvc.Actor{
-		Entry: entry, PrincipalID: id, SessionID: "ses-glass", Caller: nil, SignedInAt: time.Time{}, Fresh: true,
+		Entry:       entry,
+		PrincipalID: id,
+		SessionID:   "ses-glass",
+		Caller:      nil,
+		SignedInAt:  time.Time{},
+		Fresh:       true,
+		Generation:  1,
 	}
 	person := mfa.Person{ID: id, Name: id, DisplayName: id}
 
@@ -331,7 +337,13 @@ func seedFloodGlass(
 		t.Fatalf("register: %v", err)
 	}
 
-	if _, err = svc.FinishRegistration(t.Context(), actor, person, "key", response); err != nil {
+	_, _, err = svc.FinishRegistration(
+		t.Context(),
+		actor,
+		person,
+		mfasvc.NewPasskey{Name: "key", EnrollmentCode: "", Response: response},
+	)
+	if err != nil {
 		t.Fatalf("finish the registration: %v", err)
 	}
 

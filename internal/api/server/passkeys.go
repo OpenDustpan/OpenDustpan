@@ -43,6 +43,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Paths of the passkey routes.
@@ -78,14 +79,18 @@ type PasskeyService interface {
 	// creation options.
 	BeginRegistration(ctx context.Context, a mfasvc.Actor, p mfa.Person) ([]byte, error)
 	// FinishRegistration ends the register ceremony of the response and stores
-	// the passkey under the name.
+	// the passkey under the name. It returns the new session generation.
 	FinishRegistration(
-		ctx context.Context, a mfasvc.Actor, p mfa.Person, name string, response []byte,
-	) (mfa.Passkey, error)
+		ctx context.Context, a mfasvc.Actor, p mfa.Person, in mfasvc.NewPasskey,
+	) (mfa.Passkey, uint64, error)
+	// MayAddFirst reports whether the person has no second factor and may add
+	// the first one with an enrollment code.
+	MayAddFirst(ctx context.Context, personID string) (bool, error)
 	// Passkeys returns the passkeys of the caller.
 	Passkeys(ctx context.Context, a mfasvc.Actor) ([]mfa.Passkey, error)
-	// RemovePasskey removes the passkey id of the caller.
-	RemovePasskey(ctx context.Context, a mfasvc.Actor, id string) error
+	// RemovePasskey removes the passkey id of the caller. It returns the new
+	// session generation.
+	RemovePasskey(ctx context.Context, a mfasvc.Actor, id string) (uint64, error)
 	// AddBreakGlassPerson stores a new break-glass person and its first
 	// passkey in one transaction, and returns both.
 	AddBreakGlassPerson(
@@ -97,9 +102,11 @@ type PasskeyService interface {
 }
 
 // finishPasskeyRequest is the body of the end of a register ceremony.
+// EnrollmentCode is the proof of a person with no second factor.
 type finishPasskeyRequest struct {
-	Name     string      `json:"name"`
-	Response passkeyJSON `json:"response"`
+	Name           string      `json:"name"`
+	EnrollmentCode string      `json:"enrollmentCode,omitempty"`
+	Response       passkeyJSON `json:"response"`
 }
 
 // passkeyCreationOptions is the answer of the begin of a register ceremony:
@@ -205,12 +212,12 @@ func (h *Handler) passkeyRoutes() []Route {
 		Route{
 			Method: http.MethodPost, Path: passkeyBeginPath, Scope: ScopeAuthorized, Actions: manage,
 			Resolve: resolveCaller, ActionsFor: nil, OpaqueDenial: false,
-			Serve: h.freshAlways(identity.ActionCallerManageSignIn, h.beginPasskey),
+			Serve: h.freshOrFirst(identity.ActionCallerManageSignIn, h.beginPasskey),
 		},
 		Route{
 			Method: http.MethodPost, Path: passkeyFinishPath, Scope: ScopeAuthorized, Actions: manage,
 			Resolve: resolveCaller, ActionsFor: nil, OpaqueDenial: false,
-			Serve: h.freshAlways(identity.ActionCallerManageSignIn, h.finishPasskey),
+			Serve: h.freshOrFirst(identity.ActionCallerManageSignIn, h.finishPasskey),
 		},
 		Route{
 			Method: http.MethodGet, Path: ownKeysPath, Scope: ScopeAuthorized, Actions: read,
@@ -222,6 +229,42 @@ func (h *Handler) passkeyRoutes() []Route {
 			Serve: h.freshAlways(identity.ActionCallerManageSignIn, h.removePasskey),
 		},
 	)
+}
+
+// freshOrFirst wraps a step of a register ceremony. It is freshAlways for a
+// person who has a second factor. A person with no factor passes with no fresh
+// step, and proves the add with an enrollment code, which the service checks.
+//
+// Defense in depth: the service makes the same check. This check does not rely
+// on it, so that a request with no proof never reaches the service.
+func (h *Handler) freshOrFirst(action identity.Action, serve RouteHandler) RouteHandler {
+	always := h.freshAlways(action, serve)
+
+	return func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+		caller, ok := sessionFromRequest(r)
+		if !ok || caller.Match.Owner.Kind != principal.KindPerson {
+			always(w, r, p, obj)
+
+			return
+		}
+
+		first, err := h.passkeys.MayAddFirst(r.Context(), caller.Match.Owner.ID)
+		if err != nil {
+			h.refusePasskey(w, r, p, passkeyRefusal{
+				action: mfasvc.ActionAddRefused, object: principal.Ref(caller.Match.Owner.ID),
+			}, passkeyError(err))
+
+			return
+		}
+
+		if !first {
+			always(w, r, p, obj)
+
+			return
+		}
+
+		serve(w, r.WithContext(h.withFreshness(r.Context())), p, obj)
+	}
 }
 
 // passkeyRefusal names the action and the object of the audit entry of a
@@ -273,6 +316,7 @@ func (h *Handler) passkeyActor(
 	return mfasvc.Actor{
 		Entry: callerEntry(r, p, action), PrincipalID: caller.Match.Owner.ID, SessionID: caller.Match.Session.ID,
 		Caller: nil, SignedInAt: time.Time{}, Fresh: h.requireAlwaysFresh(r) == nil,
+		Generation: caller.Match.Session.Generation,
 	}
 }
 
@@ -327,7 +371,9 @@ func (h *Handler) beginPasskey(w http.ResponseWriter, r *http.Request, p identit
 	h.writeJSON(ctx, w, http.StatusOK, json.RawMessage(options))
 }
 
-// finishPasskey ends a register ceremony and answers 201 with the passkey.
+// finishPasskey ends a register ceremony and answers 201 with the passkey. The
+// add ends every session of the person, and the browser of the add gets new
+// cookies.
 func (h *Handler) finishPasskey(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
@@ -358,13 +404,16 @@ func (h *Handler) finishPasskey(w http.ResponseWriter, r *http.Request, p identi
 
 	actor := h.passkeyActor(r, p, &caller, identity.ActionCallerManageSignIn)
 
-	key, err := h.passkeys.FinishRegistration(ctx, actor, person, req.Name, req.Response)
+	key, g, err := h.passkeys.FinishRegistration(ctx, actor, person, mfasvc.NewPasskey{
+		Name: req.Name, EnrollmentCode: req.EnrollmentCode, Response: req.Response,
+	})
 	if err != nil {
 		h.writeError(ctx, w, ceremonyError(err))
 
 		return
 	}
 
+	h.renewSession(ctx, w, r, &caller, g)
 	h.writeJSON(ctx, w, http.StatusCreated, passkeyBodyOf(key))
 }
 
@@ -395,7 +444,8 @@ func (h *Handler) listPasskeys(w http.ResponseWriter, r *http.Request, p identit
 }
 
 // removePasskey removes one passkey of the caller and answers 204. A passkey
-// of another person answers like a passkey that does not exist.
+// of another person answers like a passkey that does not exist. The remove ends
+// every session of the person, and the browser of the remove gets new cookies.
 func (h *Handler) removePasskey(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
@@ -421,11 +471,14 @@ func (h *Handler) removePasskey(w http.ResponseWriter, r *http.Request, p identi
 
 	actor := h.passkeyActor(r, p, &caller, identity.ActionCallerManageSignIn)
 
-	if err := h.passkeys.RemovePasskey(ctx, actor, id); err != nil {
+	g, err := h.passkeys.RemovePasskey(ctx, actor, id)
+	if err != nil {
 		h.writeError(ctx, w, passkeyError(err))
 
 		return
 	}
+
+	h.renewSession(ctx, w, r, &caller, g)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -482,6 +535,13 @@ func passkeyErrors() []passkeyMapping {
 			status: http.StatusForbidden, code: errcode.MFAFreshStepRequired, args: nil,
 			message: sessionauth.FreshStepRequiredMessage,
 		}},
+		// Another change ended the sign-in of the caller during the request.
+		{session.ErrGenerationChanged, &codedError{
+			status: http.StatusForbidden, code: errcode.MFAFreshStepRequired, args: nil,
+			message: sessionauth.FreshStepRequiredMessage,
+		}},
+		{mfasvc.ErrSecondFactorFailed, errFactorCodeRefused},
+		{mfasvc.ErrBreakGlassFactor, errFactorBreakGlass},
 		{mfa.ErrWrongPerson, &codedError{
 			status: http.StatusForbidden, code: errcode.MFACeremonyWrongPerson, args: nil,
 			message: "the passkey ceremony belongs to another person or session: start it again",

@@ -21,6 +21,9 @@ const (
 	ActionSignIn = "session:sign-in"
 	// ActionSignOut is the action of a sign-out.
 	ActionSignOut = "session:sign-out"
+	// ActionRenew is the action of a renewal of a session after its person
+	// changed a credential.
+	ActionRenew = "session:renew"
 	// ActionGenerationBumped is the action of a bump of the session
 	// generation of a person. Its changes name the cause and the new
 	// generation.
@@ -226,6 +229,34 @@ func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session,
 	}
 
 	return stored, secret, nil
+}
+
+// Renew gives the session old a new secret and the generation that a change of
+// a credential of its person wrote, and returns both. The session keeps its
+// ID, its start and its sign-in time, so its deadlines do not move. e is the
+// entry of the caller; Renew sets its time, scope, kind, outcome and object.
+// It returns the errors of Store.RenewSession: a session that ended in the
+// meantime stays ended.
+func (s *Sessions) Renew(ctx context.Context, e audit.Entry, old Session, generation uint64) (Session, Secret, error) {
+	secret, err := NewSecret()
+	if err != nil {
+		return Session{}, Secret{}, err
+	}
+
+	// Defense in depth: the store validates the renewal too. This check stays
+	// so that no store takes a renewal with no generation.
+	if err := old.ValidateRenewal(generation); err != nil {
+		return Session{}, Secret{}, err
+	}
+
+	change := entry(e, s.Now(), FullRef(old.PrincipalID, old.ID))
+	if err := s.store.RenewSession(ctx, old, generation, DigestOf(secret), change); err != nil {
+		return Session{}, Secret{}, fmt.Errorf("renew session: %w", err)
+	}
+
+	old.Generation = generation
+
+	return old, secret, nil
 }
 
 // Authenticate returns the session with the secret and its owner when the

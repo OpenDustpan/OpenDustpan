@@ -82,37 +82,67 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		reach = &reachCfg
 	}
 
-	passkeys, err := newPasskeyService(
-		cfg.namespaceStore, cfg.publicURL, cfg.now, cfg.logger,
-		passkeyAccess{
-			entries: serverAudit, authz: cfg.authorizer, reach: reach,
-			window: func(ctx context.Context) time.Duration {
-				return freshnessWindowOf(ctx, deps.policies, cfg.logger)
-			},
+	checks := passkeyAccess{
+		entries: serverAudit, authz: cfg.authorizer, reach: reach,
+		window: func(ctx context.Context) time.Duration {
+			return freshnessWindowOf(ctx, deps.policies, cfg.logger)
 		},
-	)
+	}
+
+	passkeys, err := newPasskeyService(cfg.namespaceStore, cfg.publicURL, cfg.now, cfg.logger, checks)
 	if err != nil {
 		return none, err
 	}
 
-	if deps.signIn != nil {
-		gate, gateErr := newSecondFactorGate(cfg, deps, mfaPolicy, serverAudit, passkeys.service)
-		if gateErr != nil {
-			return none, gateErr
-		}
-
-		wireErr := wireSignIn(cfg, deps, signInWiring{
-			principals: principals, settings: settingsSvc, audit: serverAudit, gate: gate, localUsers: localUsers,
-		})
-		if wireErr != nil {
-			return none, wireErr
-		}
+	wireErr := wireSecondFactor(cfg, deps, secondFactorParts{
+		principals: principals, settingsSvc: settingsSvc, serverAudit: serverAudit,
+		localUsers: localUsers, passkeys: passkeys.service, mfaPolicy: mfaPolicy, checks: checks,
+	})
+	if wireErr != nil {
+		return none, wireErr
 	}
 
 	return serverExtras{
 		audit: serverAudit, settings: settingsSvc, localUsers: localUsers.service,
 		passkeys: passkeys.service,
 	}, nil
+}
+
+// secondFactorParts holds the parts that wire the second factors of the sign-in.
+type secondFactorParts struct {
+	principals  *principal.Service
+	settingsSvc *setting.Service
+	serverAudit audit.ServerStore
+	localUsers  localUserWiring
+	passkeys    *mfasvc.Service
+	mfaPolicy   mfa.PolicySource
+	checks      passkeyAccess
+}
+
+// wireSecondFactor wires the factor gate, the enrollment codes, the TOTP
+// enrollment and the sign-in. It does nothing without the sign-in.
+func wireSecondFactor(cfg *settings, deps installationDeps, in secondFactorParts) error {
+	if deps.signIn == nil {
+		return nil
+	}
+
+	gate, gateErr := newSecondFactorGate(cfg, deps, in.mfaPolicy, in.serverAudit, in.passkeys)
+	if gateErr != nil {
+		return gateErr
+	}
+
+	if codesErr := wireEnrollmentCodes(cfg, deps.signIn, in.settingsSvc, in.checks); codesErr != nil {
+		return codesErr
+	}
+
+	if totpErr := wireTOTPEnrollment(cfg, deps.signIn, gate, in.serverAudit, in.passkeys); totpErr != nil {
+		return totpErr
+	}
+
+	return wireSignIn(cfg, deps, signInWiring{
+		principals: in.principals, settings: in.settingsSvc, audit: in.serverAudit, gate: gate,
+		localUsers: in.localUsers,
+	})
 }
 
 // wireBreakGlassLimit gives the sessions of the sign-in the reader of the

@@ -131,6 +131,9 @@ var (
 	// gate read matches ErrGateEnforced, and a failed read of the unit matches
 	// ErrInvalid and ErrUnitOutsideFence.
 	ErrCheckUnavailable = errors.New("a start check is unavailable")
+	// ErrStarterClassified reports a claim of a phase whose starter has a
+	// classification as a service principal.
+	ErrStarterClassified = errors.New("the starter of the job has a classification as a service principal")
 	// ErrFinished reports a cancel or an approval of a job that already
 	// ended.
 	ErrFinished = errors.New("job already ended")

@@ -25,6 +25,29 @@ func TestMFAConformance(t *testing.T) {
 	})
 }
 
+// TestEnrollmentCodeConformance runs the suite of the enrollment codes.
+func TestEnrollmentCodeConformance(t *testing.T) {
+	t.Parallel()
+
+	mfatest.RunEnrollment(t, func(t *testing.T) mfatest.EnrollmentStore {
+		t.Helper()
+
+		return open(t)
+	})
+}
+
+// TestTOTPEnrollmentConformance runs the cases that join the TOTP factors with
+// the enrollment codes and the session generations.
+func TestTOTPEnrollmentConformance(t *testing.T) {
+	t.Parallel()
+
+	stepuptest.RunTOTPEnrollment(t, func(t *testing.T) stepuptest.EnrollmentStore {
+		t.Helper()
+
+		return open(t)
+	})
+}
+
 // failAppendStore adds the audit fault that the TOTP suite asks for.
 type failAppendStore struct {
 	*sqlite.Store

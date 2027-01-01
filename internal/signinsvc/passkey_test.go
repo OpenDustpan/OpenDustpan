@@ -68,6 +68,7 @@ func passkeyService(t *testing.T, w *world, st *stateWorld) *signinsvc.Service {
 	svc, err := signinsvc.New(signinsvc.Config{
 		Bindings:       w,
 		Principals:     w,
+		Accounts:       w,
 		Disabler:       w,
 		Generations:    w,
 		Sessions:       w,
@@ -258,9 +259,22 @@ func TestCompletePasskeyFailsClosedWithoutStates(t *testing.T) {
 	w := newWorld()
 
 	svc, err := signinsvc.New(signinsvc.Config{
-		Bindings:   w,
-		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil, Removals: nil,
-		States: nil, SecondFactor: nil, NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
+		Bindings:       w,
+		Principals:     w,
+		Accounts:       w,
+		Disabler:       w,
+		Generations:    w,
+		Sessions:       w,
+		Audit:          w,
+		TempAdmins:     w,
+		Groups:         nil,
+		Removals:       nil,
+		States:         nil,
+		SecondFactor:   nil,
+		NextToSSO:      nil,
+		Locks:          nil,
+		NameKeys:       nil,
+		Logger:         slog.New(w.logs),
 		OnAuditFailure: nil,
 	})
 	if err != nil {

@@ -73,6 +73,20 @@ document of the trigger then has `needsNewSave: true`. A person who holds the
 actions must save the trigger again, and so becomes its last saver. This holds
 for a fire by hand too: a trigger that nobody maintains starts nothing.
 
+A service classification rule can make the last saver a service principal. The
+server then refuses the start in the same way, with 403 and
+`trigger.saver-denied`. An account that a rule classified cannot save a trigger
+either. Another person who holds the actions must save the trigger. A trigger that
+runs as a service principal does not use the access of its last saver, so a
+classification of the last saver does not stop it. If the server cannot read the
+classification, it refuses the save or the start with `server.internal`. Each of
+these refusals has a denied audit entry.
+
+A job that waits is refused too. If a rule classified the person who started the
+job, the job fails before its next phase, with the reason `the claim is refused:
+the principal that started the job has a classification as a service principal`.
+A phase that runs already goes on to its end.
+
 The trigger keeps the ID of the principal record of its last saver, as well as
 the subject. If a person leaves and a new person gets the same subject, the
 new person is not the last saver. The server refuses the start with the same
@@ -268,7 +282,7 @@ minute start two jobs.
 | Status | Code | Meaning |
 | --- | --- | --- |
 | 409 | `trigger.disabled` | The trigger is off. |
-| 403 | `trigger.saver-denied` | The last saver lost access. Save the trigger again. |
+| 403 | `trigger.saver-denied` | The last saver lost access, or a rule made the last saver a service principal. A person who holds the actions must save the trigger again. |
 | 409 | `trigger.fire-conflict` | See above. |
 | 409 | `job.frozen` | A change freeze of the namespace is active. |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. |

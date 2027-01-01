@@ -21,7 +21,14 @@ const ldapUUID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
 func newLDAPMethod(t *testing.T, dir *ldaptest.Server) *ldapauth.Method {
 	t.Helper()
 
-	m, err := ldapauth.NewMethod(ldapauth.Config{
+	return newLDAPMethodWith(t, dir, func(*ldapauth.Config) {})
+}
+
+// newLDAPMethodWith is newLDAPMethod with a changed configuration.
+func newLDAPMethodWith(t *testing.T, dir *ldaptest.Server, change func(c *ldapauth.Config)) *ldapauth.Method {
+	t.Helper()
+
+	cfg := ldapauth.Config{
 		TLS:        tlspolicy.Policy{},
 		Enabled:    func(context.Context) (bool, error) { return true, nil },
 		AllowPlain: func(context.Context) (bool, error) { return false, nil },
@@ -37,7 +44,10 @@ func newLDAPMethod(t *testing.T, dir *ldaptest.Server) *ldapauth.Method {
 		},
 		Egress:         egress.Rules{Allow: nil, LoopbackForTests: true},
 		ConnectTimeout: 0, OperationTimeout: 0, GroupTimeout: 0, StartTLS: false,
-	})
+	}
+	change(&cfg)
+
+	m, err := ldapauth.NewMethod(cfg)
 	if err != nil {
 		t.Fatalf("NewMethod() = %v", err)
 	}

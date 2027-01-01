@@ -241,7 +241,7 @@ func newPasswordHarness(t *testing.T, keys signinsvc.NameKeys) passwordHarness {
 
 	svc, err := signinsvc.New(signinsvc.Config{
 		Bindings:   w,
-		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil,
+		Principals: w, Accounts: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil,
 		Removals: nil, States: w, SecondFactor: w.gate(), NextToSSO: w.nextToSSO, Locks: locks, NameKeys: keys,
 		Logger:         slog.New(w.logs),
 		OnAuditFailure: func() { w.auditFailed++ },
@@ -676,9 +676,23 @@ func checkNoLockoutStore(t *testing.T) {
 	w := newWorld()
 
 	svc, err := signinsvc.New(signinsvc.Config{
-		Bindings: w, Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil,
-		Removals: nil, States: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs), OnAuditFailure: nil,
-		SecondFactor: nil, NextToSSO: nil,
+		Bindings:       w,
+		Principals:     w,
+		Accounts:       w,
+		Disabler:       w,
+		Generations:    w,
+		Sessions:       w,
+		Audit:          w,
+		TempAdmins:     w,
+		Groups:         nil,
+		Removals:       nil,
+		States:         nil,
+		Locks:          nil,
+		NameKeys:       nil,
+		Logger:         slog.New(w.logs),
+		OnAuditFailure: nil,
+		SecondFactor:   nil,
+		NextToSSO:      nil,
 	})
 	if err != nil {
 		t.Fatalf("New() = %v", err)

@@ -20,6 +20,8 @@ func personCases() []suiteCase {
 		{name: "a removal that the store refuses", run: personRefused},
 		{name: "the check of a removal reads its transaction", run: personCheck},
 		{name: "a removal of values that are not valid", run: personBadRow},
+		{name: "a removal revokes the planted tokens", run: personPlantedTokens},
+		{name: "a removal of the values of a person keeps the tokens", run: personKeepsTokens},
 		{name: "a write with no valid entry changes no principal", run: personNoEntry},
 	}
 }
@@ -125,7 +127,7 @@ func personAgain(t *testing.T, h Harness) {
 
 	wantChanges(
 		t, e, change{key: keyKind, old: changeService, value: changePerson},
-		change{key: keyRule, old: string(rule.ID()), value: ""},
+		change{key: "tokensRevoked", old: "", value: "0"}, change{key: keyRule, old: string(rule.ID()), value: ""},
 		change{key: keyOwner, old: adminID, value: ""}, change{key: "signInFactors", old: "", value: "2"},
 	)
 	wantCount(t, h, "live sessions", liveSessions+`'prn-person'`, 0)
@@ -259,6 +261,67 @@ func personBadRow(t *testing.T, h Harness) {
 	_, err = h.Store.RemoveClassification(t.Context(), serviceID, reason(t), entry(), allow)
 	wantError(t, "a service principal with no rule", err, serviceclass.ErrNotClassified)
 	wantKind(t, h, serviceID, principal.KindService)
+}
+
+// personPlantedTokens removes a classification beside live tokens that no write
+// of the store made. No token of the service principal works for the person.
+func personPlantedTokens(t *testing.T, h Harness) {
+	t.Helper()
+	addClassified(t, h)
+	addAccount(t, h, adminID, "corp:admin", "admin")
+	plantToken(t, h, "tok-a", personID, "personal")
+	plantToken(t, h, "tok-b", personID, "service")
+	plantToken(t, h, "tok-c", adminID, "personal")
+
+	if _, err := h.Store.RemoveClassification(t.Context(), personID, reason(t), entry(), allow); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	wantCount(t, h, "live tokens of the person", liveAccess+`'prn-person'`, 0)
+	wantCount(t, h, "live tokens of another person", liveAccess+`'prn-admin'`, 1)
+	wantTokensRevoked(t, lastEntry(t, h, principal.Ref(personID)), "2")
+}
+
+// personKeepsTokens removes values that are not valid from a principal that is a
+// person. The person keeps the personal tokens.
+func personKeepsTokens(t *testing.T, h Harness) {
+	t.Helper()
+	addAccount(t, h, personID, personSubject, alice)
+	plantToken(t, h, "tok-a", personID, "personal")
+	h.ExecForTest(t, `UPDATE external_principals SET owner_id = 'someone' WHERE principal_id = 'prn-person'`)
+
+	if _, err := h.Store.RemoveClassification(t.Context(), personID, reason(t), entry(), allow); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	wantCount(t, h, "live tokens of the person", liveAccess+`'prn-person'`, 1)
+	wantTokensRevoked(t, lastEntry(t, h, principal.Ref(personID)), "")
+}
+
+// plantToken stores the live token id with one statement, as a changed restore
+// could.
+func plantToken(t *testing.T, h Harness, id, owner, kind string) {
+	t.Helper()
+	h.ExecForTest(t, `INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms)
+		VALUES ('`+id+`', '`+owner+`', '`+id+`', '`+kind+`', 'd-`+id+`', 1, 9000000000000)`)
+}
+
+// wantTokensRevoked checks the number of the revoked tokens in e. An empty want
+// means that e has no number.
+func wantTokensRevoked(t *testing.T, e audit.Entry, want string) {
+	t.Helper()
+
+	got := ""
+
+	for _, c := range e.Changes {
+		if c.Key == "tokensRevoked" {
+			got = c.New
+		}
+	}
+
+	if got != want {
+		t.Errorf("tokensRevoked = %q, want %q", got, want)
+	}
 }
 
 func personNoEntry(t *testing.T, h Harness) {

@@ -130,7 +130,7 @@ func TestCompleteStartsTheSession(t *testing.T) {
 			}
 
 			if res.Method != tc.kind || len(w.signInInputs) != 1 || w.signInInputs[0].Source != tc.source ||
-				w.signInInputs[0].Subject != "corp:sub-1" || !w.signInInputs[0].Create {
+				w.signInInputs[0].Subject != "corp:sub-1" || w.signInInputs[0].Create {
 				t.Fatalf("result %+v, sign-in inputs %+v, want the kind %s with the source %s",
 					res, w.signInInputs, tc.kind, tc.source)
 			}
@@ -328,7 +328,11 @@ func TestCompleteRefusesAPrincipal(t *testing.T) {
 			w := newWorld()
 			w.principalErr = fmt.Errorf("find: %w", tc.err)
 
-			_, err := w.service(t).Complete(t.Context(), requestOf(oidcProvider(), oidcAssertion(), nil))
+			// A provider that makes accounts makes one for an unknown subject.
+			p := oidcProvider()
+			p.AutoCreate = false
+
+			_, err := w.service(t).Complete(t.Context(), requestOf(p, oidcAssertion(), nil))
 			r := refusalOf(t, err)
 
 			if r.Reason != tc.reason || r.Answer != signinsvc.AnswerRefused {
@@ -1079,6 +1083,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 	}{
 		{"provider bindings", func(cfg *signinsvc.Config) { cfg.Bindings = nil }},
 		{"principals", func(cfg *signinsvc.Config) { cfg.Principals = nil }},
+		{"accounts", func(cfg *signinsvc.Config) { cfg.Accounts = nil }},
 		{"disabler", func(cfg *signinsvc.Config) { cfg.Disabler = nil }},
 		{"generations", func(cfg *signinsvc.Config) { cfg.Generations = nil }},
 		{"sessions", func(cfg *signinsvc.Config) { cfg.Sessions = nil }},
@@ -1095,6 +1100,7 @@ func TestNewRefusesAMissingPort(t *testing.T) {
 			cfg := signinsvc.Config{
 				Bindings:       w,
 				Principals:     w,
+				Accounts:       w,
 				Disabler:       w,
 				Generations:    w,
 				Sessions:       w,

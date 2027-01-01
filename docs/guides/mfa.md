@@ -17,8 +17,9 @@ a passkey alone does not change either, because a passkey has two factors.
 - The action `server:manage-settings`. The `site-administrator` role holds it.
 - The bootstrap admin token or another token of an administrator, in `$TOKEN`.
 
-A passkey is the only factor that a person can add now. The sign-in also takes
-a TOTP code and a recovery code, but no route adds them yet.
+A person can add a [passkey](passkeys.md) or an authenticator app. See the
+[TOTP factor API](../reference/totp-factor-api.md). The sign-in also takes a
+recovery code, but no route makes the recovery codes yet.
 
 ## When the server asks
 
@@ -27,6 +28,7 @@ a TOTP code and a recovery code, but no route adds them yet.
 | `mfa.enabled` | `false` | Turns built-in MFA on or off. |
 | `mfa.requireForAll` | `false` | Each password sign-in needs a second factor. This version refuses `true`. |
 | `mfa.enrollmentGraceDays` | `0` | No effect in this version. It is for the days in which a person can add a first factor. |
+| `mfa.enrollmentCodeLife` | `1h0m0s` | The life of a new enrollment code. See [Enrollment codes API](../reference/enrollment-codes-api.md). |
 
 While `mfa.enabled` is `true`, a password sign-in needs a second factor in each
 of these cases:
@@ -85,6 +87,10 @@ installation has no identity provider, and off when it has one. So with
 `mfa.enabled` on, local users sign in with a password until you add an identity
 provider. Ask each local user to add a passkey before you add it: the passkey
 sign-in stays on.
+
+A person adds an authenticator app only while `mfa.enabled` is `true`. So turn
+built-in MFA on first, let each person add a factor, and then add the identity
+provider.
 
 The setting `mfa.requireForAll` gives the same condition to each person with a
 password. This version refuses the value `true`, in the settings API and at the

@@ -8,9 +8,11 @@ import (
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
 // bareNamespaceStore is a namespace store with no optional port: no check of
@@ -97,6 +99,24 @@ func TestStartRefusesAStoreWithoutAPort(t *testing.T) {
 				cfg.inventoryReader = bareInventoryReader{Reader: nil}
 
 				return registerBlobPurgeMetrics(metrics.NewRegistry(), cfg)
+			},
+		},
+		{
+			name: "triggers without a reader of the classifications",
+			run: func(*testing.T) error {
+				cfg := defaultSettings()
+				cfg.namespaceStore = unclassedStore{Store: nil, RecordStore: nil, noAudit: noAudit{Store: nil}}
+				cfg.triggerStore = noTriggers{Store: nil}
+				cfg.triggerLimits = struct{ trigger.LimitReader }{nil}
+				cfg.inventoryReader = bareInventoryReader{Reader: nil}
+				cfg.authorizer = identity.AdminOnly{}
+
+				var svc services
+				svc.namespaces = new(namespace.Service)
+
+				_, _, err := triggerPortsOf(svc, cfg)
+
+				return err
 			},
 		},
 	}

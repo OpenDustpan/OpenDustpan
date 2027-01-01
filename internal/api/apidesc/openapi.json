@@ -2150,6 +2150,17 @@
         ],
         "type": "object"
       },
+      "ConfirmTOTPFactorRequest": {
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
       "ConsoleSignInBody": {
         "properties": {
           "condition": {
@@ -3905,6 +3916,68 @@
         ],
         "type": "object"
       },
+      "EnrollTOTPFactorRequest": {
+        "properties": {
+          "enrollmentCode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EnrolledTOTPFactor": {
+        "properties": {
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expiresAt",
+          "id",
+          "secret",
+          "uri"
+        ],
+        "type": "object"
+      },
+      "EnrollmentCode": {
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "principal": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "createdAt",
+          "createdBy",
+          "expiresAt",
+          "id",
+          "principal",
+          "reason"
+        ],
+        "type": "object"
+      },
       "EnterMaintenanceRequest": {
         "properties": {
           "force": {
@@ -4336,7 +4409,12 @@
           "mfa.ceremony-failed",
           "mfa.ceremony-not-open",
           "mfa.ceremony-wrong-person",
+          "mfa.enrollment-code-invalid",
+          "mfa.enrollment-code-not-found",
+          "mfa.factor-invalid",
+          "mfa.factor-not-found",
           "mfa.fresh-step-required",
+          "mfa.off",
           "mfa.passkey-exists",
           "mfa.passkey-invalid",
           "mfa.passkey-limit",
@@ -4401,6 +4479,7 @@
           "principal.break-glass-notice-unavailable",
           "principal.break-glass-password",
           "principal.disabled",
+          "principal.external-token",
           "principal.housekeeping",
           "principal.invalid",
           "principal.managed-by-directory",
@@ -4783,6 +4862,29 @@
         ],
         "type": "object"
       },
+      "FactorBody": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "suspended": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "suspended"
+        ],
+        "type": "object"
+      },
       "FileRelease": {
         "properties": {
           "name": {
@@ -4835,6 +4937,9 @@
       },
       "FinishPasskeyRegistrationRequest": {
         "properties": {
+          "enrollmentCode": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -5566,6 +5671,52 @@
           }
         },
         "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "IssueEnrollmentCodeRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "IssuedEnrollmentCode": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "principal": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "createdAt",
+          "createdBy",
+          "expiresAt",
+          "id",
+          "principal",
           "reason"
         ],
         "type": "object"
@@ -9186,6 +9337,20 @@
         "required": [
           "kind",
           "object"
+        ],
+        "type": "object"
+      },
+      "OwnFactors": {
+        "properties": {
+          "factors": {
+            "items": {
+              "$ref": "#/components/schemas/FactorBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "factors"
         ],
         "type": "object"
       },
@@ -19055,6 +19220,176 @@
         "x-dustpan-actions": [
           {
             "action": "caller:read",
+            "object": "caller"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/me/factors": {
+      "get": {
+        "operationId": "listOwnFactors",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnFactors"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "factors"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "caller:read",
+            "object": "caller"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/me/factors/totp/enroll": {
+      "post": {
+        "operationId": "enrollTOTPFactor",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollTOTPFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolledTOTPFactor"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "factors"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "caller:manage-sign-in",
+            "object": "caller"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/me/factors/totp/{id}": {
+      "delete": {
+        "operationId": "removeTOTPFactor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "factors"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "caller:manage-sign-in",
+            "object": "caller"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/me/factors/totp/{id}/confirm": {
+      "post": {
+        "operationId": "confirmTOTPFactor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmTOTPFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "factors"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "caller:manage-sign-in",
             "object": "caller"
           }
         ]
@@ -38667,6 +39002,153 @@
         ]
       }
     },
+    "/api/dustpan/v1/principals/{principal}/enrollment-codes": {
+      "get": {
+        "operationId": "showEnrollmentCode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "principal",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentCode"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "enrollment-codes"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "principal:issue-enrollment-code",
+            "object": "server"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "issueEnrollmentCode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "principal",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueEnrollmentCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedEnrollmentCode"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "enrollment-codes"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "principal:issue-enrollment-code",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/principals/{principal}/enrollment-codes/{code}": {
+      "delete": {
+        "operationId": "revokeEnrollmentCode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "principal",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "enrollment-codes"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "principal:issue-enrollment-code",
+            "object": "server"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/principals/{principal}/linked-accounts/{kind}/{host}/{account}": {
       "delete": {
         "operationId": "deletePrincipalGitHostLink",
@@ -40088,6 +40570,12 @@
     },
     {
       "name": "drift"
+    },
+    {
+      "name": "enrollment-codes"
+    },
+    {
+      "name": "factors"
     },
     {
       "name": "freezes"
