@@ -102,7 +102,8 @@ func (s *Spec) AssignmentVersion(kind PhaseKind) (int, error) {
 	}
 	execution := s.Execution()
 	if s.Executor == ExecutorWriteBack || execution.Timeout(kind) != 0 {
-		return 2, nil
+		const timedAssignmentVersion = 2
+		return timedAssignmentVersion, nil
 	}
 	return 1, nil
 }
@@ -111,5 +112,6 @@ func (s *Spec) AssignmentVersion(kind PhaseKind) (int, error) {
 // phase. Older servers queued every phase at version 2 or 3. Keep those
 // restrictions, but never claim inputs below their minimum version.
 func AssignmentMatches(stored, required int) bool {
-	return required >= 1 && stored >= required && (stored <= PhaseVersion || stored == required && required == FileSetAssignmentVersion)
+	return required >= 1 && stored >= required &&
+		(stored <= PhaseVersion || stored == required && required == FileSetAssignmentVersion)
 }
