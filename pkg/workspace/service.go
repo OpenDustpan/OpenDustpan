@@ -234,8 +234,9 @@ type StateStore interface {
 	// the workspace row, that the claim c.ClaimID is live: the claim is on the
 	// workspace of sv, its job is the origin job of the stored version and is
 	// not empty, it is accepted, and it has no lease or a lease that ends
-	// after c.Now. Else it returns ErrClaimEnded. A claim that ends before
-	// this transaction thus stops the commit. Under StrictWholeWorkspace
+	// after the time of the check. A database reads its own clock in the
+	// transaction. A store with no clock uses c.Now. If the claim is not
+	// live the store returns ErrClaimEnded. Under StrictWholeWorkspace
 	// the final serial comes from the document, also for a streamed write.
 	// A claim with NoState accepts its first valid serial. A forced write
 	// under this claim returns ErrJobWrite. For merged writes, unless the stored
@@ -336,6 +337,13 @@ type StateStore interface {
 		before time.Time,
 		fence namespace.Fence,
 	) ([]StateVersion, error)
+	// RecordClientEncrypted stores the client-encryption bit of the finalized version
+	// sv when its row has none. It matches the ID, the workspace and the content key of
+	// sv, so the bit always belongs to the content that the caller read. A row that has
+	// a bit stays, with no error: a known bit never changes. It returns ErrInvalidState
+	// for a sv with an unknown bit, namespace.ErrNotFound when the namespace does not
+	// exist, or namespace.ErrFenced when fence is stale.
+	RecordClientEncrypted(ctx context.Context, sv StateVersion, fence namespace.Fence) error
 	// DiscardStateVersion deletes the pending version id, with its row only. The
 	// caller deletes the blob of the attempt first. A version that is not pending
 	// matches no row and stays: a finalized version is never discarded. It returns
@@ -569,12 +577,18 @@ func NewService(cfg Config) (*Service, error) {
 // store that persists apply claims. A claim store turns claim-aware reads and
 // the merge of a claimed upload on. The service records the touches of a
 // merge through a ClaimRegistry on the same claim store and on the stores of
-// cfg. A nil claims is ErrMissingDependency from NewClaimRegistry: a caller
+// cfg. When claims implements blob.DatabaseClock, its clock decides lease
+// expiry. A nil claims is ErrMissingDependency from NewClaimRegistry: a caller
 // without claims uses NewService.
 func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
 	s, err := NewService(cfg)
 	if err != nil {
 		return nil, err
+	}
+
+	var clock blob.DatabaseClock
+	if db, ok := claims.(blob.DatabaseClock); ok {
+		clock = db
 	}
 
 	registry, err := NewClaimRegistry(ClaimRegistryConfig{
@@ -585,6 +599,7 @@ func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
 		Plans:         nil,
 		CheckApplyJob: nil,
 		Store:         claims,
+		Clock:         clock,
 		Now:           s.now,
 		Lease:         0,
 	})
@@ -1808,12 +1823,16 @@ func (s *Service) Open(ctx context.Context, sv StateVersion) (io.ReadCloser, err
 		return nil, fmt.Errorf("open state %s: %w", sv.ID, err)
 	}
 
-	opened, err := s.sealer.OpenState(ctx, w.Ref.Namespace, w.ID.String(), string(sv.ID), r)
+	source := &sealedStateReader{r: r, failed: false}
+
+	opened, err := s.sealer.OpenState(ctx, w.Ref.Namespace, w.ID.String(), string(sv.ID), source)
 	if err != nil {
-		return nil, errors.Join(sanitizeOpenError(sv.ID, err), r.Close())
+		return nil, errors.Join(source.explain(sanitizeOpenError(sv.ID, err)), r.Close())
 	}
 
-	return &closeReader{reader: newVerifiedReader(opened, sv), opened: opened, closer: r, id: sv.ID}, nil
+	content := &closeReader{reader: newVerifiedReader(opened, sv), opened: opened, closer: r, id: sv.ID}
+
+	return &explainedStateReader{ReadCloser: content, source: source}, nil
 }
 
 // History returns the finalized state versions of the workspace, newest

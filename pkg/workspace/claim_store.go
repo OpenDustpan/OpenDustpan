@@ -140,7 +140,7 @@ type ClaimRenewal struct {
 	ClaimID string
 	// Principal is the subject that registered the claim.
 	Principal string
-	// Now is the time of the renewal on the clock of the caller.
+	// Now is the time of the renewal on the clock that the leases use.
 	Now time.Time
 	// Lease is how long the claim lives from Now.
 	Lease time.Duration
@@ -155,7 +155,8 @@ type ClaimFinalize struct {
 	Expect StateVersionID
 	// ClaimID is the ID of the claim of the merge.
 	ClaimID string
-	// Now is the time of the check on the clock of the caller.
+	// Now is the time of the merge on the clock that the leases use. A
+	// database checks the lease again on its own clock in the transaction.
 	Now time.Time
 	// Addresses are the resource instances that the merge changed. The store
 	// records them as a touch of the version in the transaction of the commit, so
@@ -223,8 +224,10 @@ type ClaimTx interface {
 	ManualLocks(ctx context.Context) ([]manuallock.Lock, error)
 	// CurrentVersion returns the ID of the current state version of the
 	// workspace, or empty for a workspace with none, as the transaction reads it
-	// under the claim lock. It returns ErrNotFound for a workspace that is gone.
-	CurrentVersion(ctx context.Context) (StateVersionID, error)
+	// under the claim lock, with the client-encryption bit of that version. No
+	// state has the bit ClientEncryptedNo. It returns ErrNotFound for a workspace
+	// that is gone.
+	CurrentVersion(ctx context.Context) (StateVersionID, ClientEncrypted, error)
 	// Touches returns every recorded touch of the workspace, oldest first.
 	Touches(ctx context.Context) ([]ClaimTouch, error)
 	// Insert stores the accepted claim c and appends the audit entry in the
@@ -702,13 +705,14 @@ func (t *memoryClaimTx) Claims(context.Context) ([]Claim, error) {
 	return t.view(), nil
 }
 
-// CurrentVersion implements ClaimTx.
-func (t *memoryClaimTx) CurrentVersion(ctx context.Context) (StateVersionID, error) {
+// CurrentVersion implements ClaimTx. The memory store keeps no state version, so it
+// knows of no encrypted one.
+func (t *memoryClaimTx) CurrentVersion(ctx context.Context) (StateVersionID, ClientEncrypted, error) {
 	if t.store.current == nil {
-		return "", nil
+		return "", ClientEncryptedNo, nil
 	}
 
-	return t.store.current(ctx, t.ws), nil
+	return t.store.current(ctx, t.ws), ClientEncryptedNo, nil
 }
 
 // Touches implements ClaimTx.

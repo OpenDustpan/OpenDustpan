@@ -122,7 +122,11 @@ func (s *Service) declareClaim(ctx context.Context, w Workspace, req declareRequ
 		return none, false, err
 	}
 
-	if !found || claimEnded(&claim, s.clock()) {
+	now, err := s.leaseTime(ctx, claim)
+	if err != nil {
+		return none, false, err
+	}
+	if !found || claimEnded(&claim, now) {
 		return none, false, nil
 	}
 

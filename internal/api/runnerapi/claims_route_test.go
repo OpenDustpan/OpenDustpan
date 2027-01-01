@@ -420,6 +420,7 @@ func newClaimWorldStore(
 		Plans:         plans,
 		CheckApplyJob: applies.CheckApplyJob,
 		Store:         decorate(store),
+		Clock:         nil,
 		Now:           func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
 		Lease:         0,
 	})

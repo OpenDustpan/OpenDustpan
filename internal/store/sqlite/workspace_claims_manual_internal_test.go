@@ -154,7 +154,8 @@ func buildManualWorld(t *testing.T, phase fixedPhase, reader lockReader) *manual
 		Workspaces: s, Versions: s, Deleted: s, Manual: service,
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
-		Now:           nil, Lease: 0,
+		Clock:         nil,
+		Now:           time.Now, Lease: 0,
 		Store: &lockAfterPreCheck{ClaimStore: s, put: put, armed: armed},
 	})
 	if err != nil {

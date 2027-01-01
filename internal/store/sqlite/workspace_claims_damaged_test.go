@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -72,7 +73,7 @@ func wantDamagedTouchRefused(t *testing.T, addresses string, all int) {
 		Workspaces: s, Versions: s, Deleted: s, Manual: nil,
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
-		Store:         s, Now: nil, Lease: 0,
+		Store:         s, Clock: nil, Now: time.Now, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
