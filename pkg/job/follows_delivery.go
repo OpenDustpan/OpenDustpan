@@ -42,7 +42,12 @@ func (s *service) checkDelivery(ctx context.Context, f *followsAdmission) error 
 	if f.Fence.Namespace != f.Expected.Unit.Namespace() || f.CheckDelivery == nil {
 		return s.refuseProof(ctx, f)
 	}
-	err := f.CheckDelivery(ctx, f.Fence, f.Expected)
+	return s.deliveryResult(ctx, f, f.CheckDelivery(ctx, f.Fence, f.Expected))
+}
+
+// A failed read can also wrap a refusal. Keep the outage first so
+// that the service does not record an unproved denial.
+func (s *service) deliveryResult(ctx context.Context, f *followsAdmission, err error) error {
 	switch {
 	case err == nil:
 		return nil

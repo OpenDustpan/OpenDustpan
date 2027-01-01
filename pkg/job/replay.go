@@ -53,8 +53,8 @@ func (s *service) replay(
 	// Defense in depth: the claim can end while the service reads
 	// the grants. Check it before looking up the key and before using
 	// the answer, including a miss that leads to the planner.
-	if err := s.checkDelivery(ctx, origin.follows); err != nil {
-		return none, false, err
+	if deliveryErr := s.checkDelivery(ctx, origin.follows); deliveryErr != nil {
+		return none, false, deliveryErr
 	}
 
 	first, found, err := s.store.JobOfKey(ctx, unit.Namespace(), scopedKey(a.Principal.Subject, req.IdempotencyKey))
@@ -63,8 +63,8 @@ func (s *service) replay(
 			fmt.Errorf("find the job of the idempotency key: %w", err))
 	}
 
-	if err := s.checkDelivery(ctx, origin.follows); err != nil {
-		return none, false, err
+	if deliveryErr := s.checkDelivery(ctx, origin.follows); deliveryErr != nil {
+		return none, false, deliveryErr
 	}
 
 	if !found {

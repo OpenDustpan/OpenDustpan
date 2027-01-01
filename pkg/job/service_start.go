@@ -616,8 +616,8 @@ func (s *service) create(
 
 	// Defense in depth: a restore during planning must not give an old
 	// delivery a new fence or expose the job of its key.
-	if err := s.checkDeliveryFence(ctx, origin.follows, fence); err != nil {
-		return Job{}, false, err
+	if deliveryErr := s.checkDeliveryFence(ctx, origin.follows, fence); deliveryErr != nil {
+		return Job{}, false, deliveryErr
 	}
 
 	bg, err := s.breakGlass(ctx, a, req, &spec, fence)
