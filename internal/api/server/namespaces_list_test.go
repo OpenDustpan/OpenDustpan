@@ -600,8 +600,7 @@ func checkFailedPageWithoutCursor(
 
 // namespaceCursorToken is the wire form of a namespace list cursor in a test.
 type namespaceCursorToken struct {
-	After       string `json:"a"`
-	Fingerprint string `json:"f"`
+	After string `json:"a"`
 }
 
 // decodeNamespaceCursorToken decodes a token that a list answered.
@@ -673,7 +672,7 @@ func TestNamespaceListCursorOfAnotherFilterIsRefused(t *testing.T) {
 }
 
 // TestNamespaceListCursorWithoutSealIsRefused proves the server refuses a
-// wire token with a valid fingerprint that it did not seal.
+// wire token that it did not seal.
 func TestNamespaceListCursorWithoutSealIsRefused(t *testing.T) {
 	t.Parallel()
 
@@ -686,8 +685,7 @@ func TestNamespaceListCursorWithoutSealIsRefused(t *testing.T) {
 	}
 
 	wire := namespaceCursorToken{
-		After:       base64.RawURLEncoding.EncodeToString([]byte("bravo")),
-		Fingerprint: decodeNamespaceCursorToken(t, first.NextCursor).Fingerprint,
+		After: base64.RawURLEncoding.EncodeToString([]byte("bravo")),
 	}
 	path := "/api/server/namespaces?cursor=" + url.QueryEscape(encodeNamespaceCursorToken(t, wire))
 
@@ -715,7 +713,7 @@ func TestNamespaceListBadQuery(t *testing.T) {
 		changed[len(changed)-1] = 'A'
 	}
 
-	unknownField := `{"a":"` + valid.After + `","f":"` + valid.Fingerprint + `","x":1}`
+	unknownField := `{"a":"` + valid.After + `","x":1}`
 
 	for _, path := range []string{
 		"/api/server/namespaces?limit=0",
@@ -730,15 +728,13 @@ func TestNamespaceListBadQuery(t *testing.T) {
 		"!!!",
 		base64.RawURLEncoding.EncodeToString([]byte("not json")),
 		base64.RawURLEncoding.EncodeToString([]byte(unknownField)),
-		encodeNamespaceCursorToken(t, namespaceCursorToken{After: "", Fingerprint: valid.Fingerprint}),
+		encodeNamespaceCursorToken(t, namespaceCursorToken{After: ""}),
 		encodeNamespaceCursorToken(t, namespaceCursorToken{
-			After:       base64.RawURLEncoding.EncodeToString([]byte("bad/name")),
-			Fingerprint: valid.Fingerprint,
+			After: base64.RawURLEncoding.EncodeToString([]byte("bad/name")),
 		}),
-		// Keep the seal and fingerprint intact but change the inner base64url text.
+		// Keep the seal intact but change the inner base64url text.
 		encodeNamespaceCursorToken(t, namespaceCursorToken{
-			After:       valid.After[:1] + "\r\n" + valid.After[1:],
-			Fingerprint: valid.Fingerprint,
+			After: valid.After[:1] + "\r\n" + valid.After[1:],
 		}),
 		string(changed),
 		strings.Repeat("A", pagetoken.MaxLen+1),
@@ -990,5 +986,36 @@ func TestNamespaceListCursorFollowsLeftOut(t *testing.T) {
 	code, body = serveListAs(t, leftOut, "admin", "/api/server/namespaces?limit=1&cursor="+next)
 	if code != http.StatusBadRequest {
 		t.Fatalf("cursor of another filter answers %d (%s), want 400", code, body)
+	}
+}
+
+// TestNamespaceListCursorHoldsOnlyTheSeal proves that the token has no readable member
+// next to the sealed one: a digest of the filter lets a caller test a guess of the name
+// of a hidden namespace.
+func TestNamespaceListCursorHoldsOnlyTheSeal(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	createListNamespaces(t, f, []string{"bravo", "charlie", "delta"})
+
+	first := listAs(t, f, "admin", "/api/server/namespaces?limit=2")
+
+	raw, err := base64.RawURLEncoding.DecodeString(first.NextCursor)
+	if err != nil {
+		t.Fatalf("decode the cursor: %v", err)
+	}
+
+	var members map[string]string
+	if err = json.Unmarshal(raw, &members); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+
+	if len(members) != 1 || members["a"] == "" {
+		t.Errorf("members of the cursor = %v, want only the sealed one", members)
+	}
+
+	sealed, err := base64.RawURLEncoding.DecodeString(members["a"])
+	if err != nil || strings.Contains(string(sealed), "charlie") {
+		t.Errorf("the seal shows the name of the page: %v", err)
 	}
 }

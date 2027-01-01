@@ -622,10 +622,18 @@ func refuseMissing(
 		readable[i] = readsObject(ctx, holder, missing[i].Object)
 	}
 
-	return &reachExceededError{
+	refusal := &reachExceededError{
 		principalID: principalID, missing: missing, readable: readable,
 		disabled: target.DisabledText(ctx, holder, missing),
 	}
+
+	// The hint names a grant, so it follows the rule of the text above: it
+	// names no object that the caller cannot read.
+	if slices.Contains(readable, false) {
+		return refusal
+	}
+
+	return access.WithBreakGlassHint(ctx, refusal, holder, target, missing)
 }
 
 // readsObject reports whether the reach of holder holds the read action of

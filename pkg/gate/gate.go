@@ -102,6 +102,14 @@ var (
 	// of a unit keys on the stable ID of the unit, so a write needs the unit.
 	// It matches ErrNotFound too.
 	ErrUnitNotFound = fmt.Errorf("%w: no live unit has the name of the scope", ErrNotFound)
+	// ErrPassIssued reports a refused write that already has a break-glass
+	// pass. One refusal gives one pass.
+	ErrPassIssued = errors.New("this refused write already has a break-glass pass: " +
+		"try the write again, and use the decision record of the new refusal")
+	// ErrRecordTooOld reports a refused write that is not of the last
+	// BreakGlassRecordWindow, so it gives no break-glass pass.
+	ErrRecordTooOld = errors.New("this refused write is not of the last 24 hours, so it gives no break-glass pass: " +
+		"try the write again, and use the decision record of the new refusal")
 	// ErrConflict reports a write whose expected version is not the stored
 	// version.
 	ErrConflict = errors.New("the stored version changed")

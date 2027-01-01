@@ -77,6 +77,7 @@ func newClaimGuardWithSubjects(t *testing.T, subjects gate.SubjectSource) *gateS
 		Store: store, Engine: newGateEngine(), Producers: nil,
 		Units: newInventoryFacts(cfg), Subjects: subjects,
 		Fences:     namespaceFences{namespaces: nss},
+		Namespaces: namespaceFences{namespaces: nss}.NamespaceNames,
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: slog.Default(),
 		BreakGlass: nil,
 		Authorizer: nil,

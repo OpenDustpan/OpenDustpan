@@ -3859,7 +3859,7 @@ func newInventoryHandler(svc services, cfg *settings, onFailure func()) (*invent
 		Deleted:       deleted,
 		History:       history,
 		Lifecycles:    lifecycles,
-		ReadScope:     newDeletedReadScope(cfg.authorizer, svc.collections),
+		ReadScope:     newDeletedReadScope(cfg.authorizer, svc.collections, deleted),
 		Collections:   svc.collections,
 		Placements:    svc.placements,
 		Locks:         svc.manualLocks,

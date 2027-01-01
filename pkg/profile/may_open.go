@@ -12,7 +12,7 @@ import (
 // caller uses the answer to choose what to show, and refuses nothing. Any
 // other error of the authorizer is an error, so the caller fails closed.
 func (s *Service) MayOpen(ctx context.Context, a *Actor, t Target) (bool, error) {
-	_, err := s.findAuthorized(ctx, a, t, identity.ActionProfileOpen)
+	_, err := s.findBy(ctx, quiet{Authorizer: s.authz}, a, t, identity.ActionProfileOpen)
 	if err == nil {
 		return true, nil
 	}

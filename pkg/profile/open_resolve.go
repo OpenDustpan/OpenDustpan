@@ -189,7 +189,7 @@ func (r *openResolver) authorize(ctx context.Context, obj identity.Object, root 
 // grant that ends during a long open stops the open at the next read: it
 // fails closed with identity.ErrDenied, and Open writes the denied entry.
 func (r *openResolver) recheck(ctx context.Context, id ID) error {
-	return r.svc.requireProfile(ctx, r.actor, r.ns, id, identity.ActionProfileOpen)
+	return r.svc.requireOpen(ctx, r.actor, r.ns, id)
 }
 
 // recordDenied writes the denied entry of a refused open of root. A nil root is a

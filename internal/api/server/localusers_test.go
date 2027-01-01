@@ -329,6 +329,43 @@ func TestResetNeedsTheReachOfThePerson(t *testing.T) {
 	}
 }
 
+// TestResetNamesTheBreakGlassGrant proves that a site administrator who cannot
+// reset a holder of the break-glass of a gate in error reads which grant to
+// revoke first. The hint disappears if that revoke alone would not allow the reset.
+func TestResetNamesTheBreakGlassGrant(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	carol := createRouteLocalUser(t, f)
+	f.seed(t, "sam", access.RoleSiteAdministrator, identity.ServerObject())
+	grantInstallation(t, f, carol, access.RoleInstallationGateBreaker, "grt-carol")
+
+	reset := func() string {
+		rec := f.sessionPost(t, "sam", "/api/dustpan/v1/local-users/reset",
+			`{"principal":"`+carol+`","reason":"lost the password"}`)
+
+		got := errorCodeOf(t, rec.Body.String())
+		if rec.Code != http.StatusForbidden || got != "local-user.outside-reach" {
+			t.Fatalf("reset of a holder = %d %s, want 403 local-user.outside-reach", rec.Code, got)
+		}
+
+		return rec.Body.String()
+	}
+
+	const hint = `revoke the grant \"grt-carol\", which gives installation:break-gate-error on the installation first`
+
+	if body := reset(); !strings.Contains(body, hint) {
+		t.Errorf("the answer = %s, want the text %q", body, hint)
+	}
+
+	// The person now also holds an action that the revoke does not end.
+	grantInstallation(t, f, carol, access.RoleHousekeepingBlobSweep, "grt-carol-sweep")
+
+	if body := reset(); strings.Contains(body, "revoke the grant") {
+		t.Errorf("the answer = %s, want no hint: the revoke alone does not help", body)
+	}
+}
+
 // TestUnlockNeedsTheReachOfThePerson proves that an administrator who holds
 // the action of an unlock and of the read of the counts, but not every
 // action of the person, gets 403 with the code local-user.outside-reach on

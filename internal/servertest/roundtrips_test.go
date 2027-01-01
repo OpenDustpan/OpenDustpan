@@ -537,6 +537,8 @@ type rtHarness struct {
 	// sweepSeq numbers the sweep targets of the flow: each run makes a new
 	// target.
 	sweepSeq int
+	// person holds the session and token used by the break-glass flows.
+	person *rtPerson
 }
 
 // newRoundTripHarness starts a cluster whose store has the tracer, and a client
@@ -576,6 +578,7 @@ func newRoundTripHarness(t *testing.T, mode traceMode, opts ...dustpan.Option) *
 		sweepTarget: "",
 		sweepRunner: poolRunner{key: nil, id: ""},
 		sweepSeq:    0,
+		person:      nil,
 	}
 
 	h.call(http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`, http.StatusCreated)
@@ -1400,8 +1403,13 @@ type requestFlow struct {
 // stack in the transaction of the start, so that a lock that commits after the
 // check of the service is still seen. So "pulumi update cycle", "pulumi stack
 // import" and "pulumi stack restore" each hold 1 round trip for that read.
+//
+// The gates read what an import or a restore changes in the state. So both read
+// the current checkpoint before the update starts and check in the transaction
+// of the save that it is still the current one. A restore also reads the
+// checkpoint that it copies.
 func requestFlows() []requestFlow {
-	return []requestFlow{
+	return append(breakGlassFlows(), []requestFlow{
 		{
 			"opentofu upload",
 			47 + strictClaimReadTrips + 2*authorizedRequestTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
@@ -1589,7 +1597,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"pulumi stack import",
-			72 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
+			74 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				body := `{"version":3,"deployment":` + deployment(3) + `}`
@@ -1601,7 +1609,7 @@ func requestFlows() []requestFlow {
 		// of the chain and one insert.
 		{
 			"pulumi stack restore",
-			77 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
+			81 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				run := h.startUpdate()
@@ -1638,7 +1646,7 @@ func requestFlows() []requestFlow {
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })
 		}},
-	}
+	}...)
 }
 
 // serviceFlows covers profiles, sweeps and schedules.

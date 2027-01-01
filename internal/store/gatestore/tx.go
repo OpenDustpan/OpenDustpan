@@ -183,10 +183,11 @@ type Tx interface {
 	FindRefusal(ctx context.Context, ns namespace.Name, key string, since time.Time) (RecordRow, bool, error)
 	// UpdateRefusal sets the count, the last refusal and the body of a record.
 	UpdateRefusal(ctx context.Context, r RecordRow) error
-	// InsertPass stores a new break-glass pass of the namespace ns. It
-	// returns gate.ErrConflict for a used ID and namespace.ErrNotFound for a
-	// namespace that does not exist.
-	InsertPass(ctx context.Context, ns namespace.Name, p PassRow) error
+	// InsertPass stores a new break-glass pass of the namespace ns with one
+	// statement. It returns false, and stores nothing, when a pass of ns names
+	// the same decision record. It returns gate.ErrConflict for a used ID and
+	// namespace.ErrNotFound for a namespace that does not exist.
+	InsertPass(ctx context.Context, ns namespace.Name, p PassRow) (bool, error)
 	// UsePass marks the pass u.ID of the namespace ns used, with one
 	// conditional statement, and returns its row. It returns false, and
 	// changes nothing, when no unused pass of ns has the ID and the whole

@@ -76,6 +76,7 @@ func newAuthenticateHarness(t *testing.T) authenticateHarness {
 	}
 
 	f := newUpdateFixtureWithAuthenticator(t, allowAll(), svc, fixtureOptions{
+		gate:      nil,
 		manual:    nil,
 		jobs:      nil,
 		checker:   svc,

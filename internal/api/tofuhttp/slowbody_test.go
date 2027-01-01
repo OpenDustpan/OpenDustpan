@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/pkg/gate"
 )
@@ -43,7 +43,7 @@ func TestSlowStateForTheGates(t *testing.T) {
 	}{
 		{name: "a body that stops", pause: 0, end: 0, status: http.StatusServiceUnavailable},
 		{
-			name: "a body for too long", pause: 2 * time.Second, end: tofuhttp.StateReadTimeout,
+			name: "a body for too long", pause: 2 * time.Second, end: stategate.StateReadTimeout,
 			status: http.StatusForbidden,
 		},
 	} {

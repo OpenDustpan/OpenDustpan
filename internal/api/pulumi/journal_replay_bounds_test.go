@@ -23,6 +23,7 @@ func replayBoundFixture(t *testing.T) updateFixture {
 		allowAll(),
 		tokenAuthenticator{},
 		fixtureOptions{
+			gate:   nil,
 			manual: nil, jobs: nil,
 			checker:  nil,
 			limit:    0,

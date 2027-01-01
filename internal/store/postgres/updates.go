@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -701,8 +702,9 @@ func checkCheckpointKey(ctx context.Context, q *db.Queries, stackID string, cp s
 }
 
 // writeCheckpoint writes the checkpoint row of a save. It checks the key, the
-// lease, the kind and the job of the update, compares the sequence of cp with the row
-// of its update when the input carries one, marks the blob of the row that the
+// lease, the kind and the job of the update, then checks the state that the
+// caller expects to replace. It compares the sequence of cp with the row of
+// its update when the input carries one, marks the blob of the row that the
 // write replaces, and upserts the row. It returns whether the write is a
 // replay of the stored checkpoint.
 //
@@ -723,6 +725,10 @@ func (s *Store) writeCheckpoint(
 
 	if jobErr := checkUpdateJob(ctx, tx.q, stackID, by); jobErr != nil {
 		return false, jobErr
+	}
+
+	if err := checkReplacedState(ctx, tx.q, cp, stackID); err != nil {
+		return false, err
 	}
 
 	// A save without a sequence number replaces the row of its update without
@@ -793,6 +799,39 @@ func checkCheckpointWrite(
 	}
 
 	return by, checkMutates(ctx, tx.q, stackID, cp.Update)
+}
+
+// checkReplacedState returns stack.ErrStateChanged when cp expects a current
+// state and the last saved checkpoint of another update of the stack is not
+// that one. The transaction already checked that the update of cp runs, so no
+// other update of the stack can save a checkpoint before the commit.
+func checkReplacedState(ctx context.Context, q *db.Queries, cp stack.Checkpoint, stackID string) error {
+	if cp.Expect == nil {
+		return nil
+	}
+
+	var current stack.StateDigest
+
+	raw, err := q.GetLatestOtherCheckpointDigest(ctx, db.GetLatestOtherCheckpointDigestParams{
+		StackID: stackID, UpdateID: cp.Update.String(),
+	})
+
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// The stack has no state, so current stays empty.
+	case err != nil:
+		return fmt.Errorf("read the checkpoint that the write replaces: %w", err)
+	case len(raw) != sha256.Size:
+		return fmt.Errorf("%w: digest of the checkpoint that the write replaces", codec.ErrCorruptRow)
+	default:
+		current = stack.StateDigestOf([sha256.Size]byte(raw))
+	}
+
+	if current != *cp.Expect {
+		return stack.ErrStateChanged
+	}
+
+	return nil
 }
 
 // sequenceWrite compares the sequence of cp with the row of its update and

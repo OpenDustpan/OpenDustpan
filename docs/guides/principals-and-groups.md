@@ -397,6 +397,7 @@ These actions are sensitive:
 | Action | Why it is sensitive |
 | --- | --- |
 | `installation:break-gate-error` | Gets a break-glass pass for a final gate of the installation in error. |
+| `installation:grant-gate-breaker` | Gives and takes away the break-glass actions of a gate in error, without holding them. |
 | `installation:manage-gates` | Saves and deletes the gates, the access limits and the approval rules that act on every namespace. |
 | `installation:read-gates` | Reads the gates, the access limits, the approval rules and the decision records of every namespace. |
 | `installation:store-check` | Runs the deep check of the blob store, and writes throwaway objects in it. |
@@ -519,6 +520,10 @@ not trusted adds no membership. The server
 writes an audit entry with the action `group-claim:refuse-member` for it. To
 let the identity provider add members to one protected group, or to every
 group, see [Trust the identity provider for a group](group-trust-identity-provider.md).
+
+The role `gate-breaker` does not protect a group. The identity provider can add
+members to a group that holds it, and then the provider decides who holds the
+break-glass pass. Grant that role to a person directly.
 
 When the group claims of a person no longer name a protected group, the
 server suspends the membership in that group. It does not end it. The person

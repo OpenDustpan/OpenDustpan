@@ -131,7 +131,9 @@ type Issued struct {
 // session, identity.ErrDenied for a missing action, ErrStaleSignIn for an old
 // sign-in, gate.ErrNotFound for a record that does not exist or that is not
 // the record of a state write of the caller, ErrNotInError for a write that no
-// pass can let through, and the errors of the ports. Each error issues no
+// pass can let through, gate.ErrRecordTooOld for a refusal of more than 24 hours
+// ago, gate.ErrPassIssued for a refusal that already gave a pass, and the errors
+// of the ports. Each error issues no
 // pass.
 func (s *Service) Issue(ctx context.Context, req *Request) (Issued, error) {
 	var none Issued
@@ -236,6 +238,13 @@ func (s *Service) newPass(
 	// The store keeps milliseconds. A cut to them here makes the pass of the
 	// answer the pass of the store.
 	pass, err := gate.NewBreakGlassPass(req.Reason, key, rec.ID, s.now().UTC().Truncate(time.Millisecond))
+	if err != nil {
+		return none, err
+	}
+
+	// Defense in depth: the store checks the age in the transaction of the issue
+	// too. This check does not rely on the store.
+	err = gate.CheckBreakGlassRecordAge(*rec, pass.IssuedAt())
 	if err != nil {
 		return none, err
 	}

@@ -84,6 +84,12 @@ type reachEntry struct {
 	object  identity.Object
 	actions map[identity.Action]bool
 	causes  map[identity.Action]reachCause
+	// own holds the first grant of each action that the root of the walk holds
+	// itself or through a group, with no act-as path.
+	own map[identity.Action]string
+	// asPrincipal holds the first grant of each action that the root of the walk
+	// reaches through an act-as path. An action can be in both maps.
+	asPrincipal map[identity.Action]string
 }
 
 // reachCause is the grant that gives an action of a reach, and the act-as
@@ -516,7 +522,10 @@ func reachAdd(r *Reach, obj identity.Object, action identity.Action, cause reach
 	e, ok := r.entries[key]
 
 	if !ok || e == nil {
-		e = &reachEntry{object: obj, actions: map[identity.Action]bool{}, causes: map[identity.Action]reachCause{}}
+		e = &reachEntry{
+			object: obj, actions: map[identity.Action]bool{}, causes: map[identity.Action]reachCause{},
+			own: map[identity.Action]string{}, asPrincipal: map[identity.Action]string{},
+		}
 		r.entries[key] = e
 	}
 
@@ -533,6 +542,55 @@ func reachAdd(r *Reach, obj identity.Object, action identity.Action, cause reach
 	if _, kept := e.causes[action]; !kept {
 		e.causes[action] = cause
 	}
+
+	if e.own == nil {
+		e.own = map[identity.Action]string{}
+	}
+
+	if e.asPrincipal == nil {
+		e.asPrincipal = map[identity.Action]string{}
+	}
+
+	from := e.asPrincipal
+	if len(cause.actAs) == 0 {
+		from = e.own
+	}
+
+	if _, kept := from[action]; !kept {
+		from[action] = cause.grantID
+	}
+}
+
+// throughPrincipals returns the actions of held that r reaches on their object
+// through an act-as path, also when r holds them itself too.
+func (r Reach) throughPrincipals(held []HeldAction) []HeldAction {
+	var out []HeldAction
+
+	for i := range held {
+		e := r.entries[reachTarget(held[i].Object)]
+		if e != nil && e.asPrincipal[held[i].Action] != "" {
+			out = append(out, held[i])
+		}
+	}
+
+	return out
+}
+
+// ownHas reports whether r holds action on obj with no act-as path, along the
+// same chain as Has. It returns an error only when a resolver fails.
+func (r Reach) ownHas(ctx context.Context, action identity.Action, obj identity.Object) (bool, error) {
+	chain, err := r.chain(ctx, obj)
+	if err != nil {
+		return false, err
+	}
+
+	for i := range chain {
+		if e := r.entries[reachTarget(chain[i])]; e != nil && e.own[action] != "" {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // ReachOf returns the reach of the principal with the ID id: the actions

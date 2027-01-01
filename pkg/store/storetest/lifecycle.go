@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -404,7 +405,7 @@ func testQueryDeletedUnits(t *testing.T, s Store) {
 		t.Fatalf("deleted units = %d, %v, want %d", len(all), err, len(names))
 	}
 
-	queries := make([]inventory.DeletedQuery, 0, 9)
+	queries := make([]inventory.DeletedQuery, 0, 10)
 	queries = append(queries,
 		deletedQuery(ns.Name, "", "", time.Time{}, 0),
 		deletedQuery(ns.Name, "pulumi", "", time.Time{}, 2),
@@ -417,8 +418,19 @@ func testQueryDeletedUnits(t *testing.T, s Store) {
 	// Restricted queries: the page, the cursor and the total cover only the
 	// listed unit IDs, an unknown ID matches nothing, and an empty list
 	// matches nothing.
+	//
+	// The long list is above the number of bound values that a database allows
+	// in one statement.
+	long := make([]string, 0, 70_000)
+	for i := range 70_000 - 1 {
+		long = append(long, "stk-unknown-"+strconv.Itoa(i))
+	}
+
+	long = append(long, all[2].UnitID)
+
 	for _, ids := range [][]string{
 		{all[1].UnitID, all[3].UnitID, all[4].UnitID},
+		long,
 		{all[0].UnitID, "stk-unknown"},
 		{},
 	} {

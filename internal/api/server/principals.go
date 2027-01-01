@@ -243,7 +243,7 @@ func (h *Handler) readableProtection(
 	}
 
 	for i := range checks {
-		err := h.authz.Authorize(ctx, caller, checks[i].action, checks[i].object)
+		err := identity.Probe(ctx, h.authz, caller, checks[i].action, checks[i].object)
 		if errors.Is(err, identity.ErrDenied) {
 			return hidden, nil
 		}
