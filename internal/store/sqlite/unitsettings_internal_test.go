@@ -71,7 +71,10 @@ func (r settingsRig) settings() unitsettings.Settings {
 		Unit:      r.unit, Executor: "", Pool: "", Steps: nil, Version: 0, UpdatedAt: time.Time{},
 		CodeLocation:   unitsettings.CodeLocation{Connection: "", Repository: "acme/infra", Ref: "main", Directory: ""},
 		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, ApplyTiming: "",
+		ReviewRequests: unitsettings.ReviewRequests{Enabled: false},
+		Approved:       unitsettings.ApprovedLocation{Connection: "", Repository: ""},
+		Approval:       nil,
+		ApplyTiming:    "",
 	}
 }
 
@@ -305,6 +308,11 @@ func TestCheckStagedUnitSettings(t *testing.T) {
 	})
 
 	for name, update := range map[string]string{
+		"a bad approved repository": `UPDATE unit_settings SET approved_repository = '../x'`,
+		"a bad approved connection": `UPDATE unit_settings SET approved_connection = 'x y',
+			approved_repository = 'acme/infra'`,
+		"an approved connection alone": `UPDATE unit_settings SET approved_repository = '',
+			approved_connection = 'gitconn-00000000000000000000000000000001'`,
 		"a body with an unknown executor":     `UPDATE unit_settings SET body = '{"executor":"shell"}'`,
 		"a body that is not JSON":             `UPDATE unit_settings SET body = 'nope'`,
 		"a directory that leaves":             `UPDATE unit_settings SET body = '{"codeLocation":{"directory":"/etc"}}'`,
@@ -362,5 +370,23 @@ func checkCorruptBody(t *testing.T, body string) {
 
 	if _, err := r.store.Get(t.Context(), r.unit); err != nil {
 		t.Fatalf("Get after the repair: %v", err)
+	}
+}
+
+// TestDamagedApprovedLocation proves that a read refuses an approved location that
+// a write would refuse.
+func TestDamagedApprovedLocation(t *testing.T) {
+	t.Parallel()
+
+	r := newSettingsRig(t)
+	r.seedSettings(t)
+
+	_, err := r.s.conn.ExecContext(t.Context(), "UPDATE unit_settings SET approved_repository = '../x'")
+	if err != nil {
+		t.Fatalf("change the row: %v", err)
+	}
+
+	if _, err := r.store.Get(t.Context(), r.unit); !errors.Is(err, unitsettings.ErrInvalid) {
+		t.Fatalf("Get = %v, want ErrInvalid", err)
 	}
 }

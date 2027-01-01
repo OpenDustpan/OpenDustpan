@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/profile"
 )
 
 // TestMemConformance runs the suite against the reference adapter in
@@ -135,6 +136,8 @@ type memDB struct {
 	// principals maps the subject of a principal to its kind. The check of a
 	// destroy approval reads the kind of the approver here.
 	principals map[string]identity.Kind
+	// profiles holds the live profiles of each namespace.
+	profiles map[[2]string]bool
 }
 
 func newMemDB() *memDB {
@@ -153,6 +156,7 @@ func newMemDB() *memDB {
 		keys:       map[string]job.ID{},
 		damaged:    map[job.ID]string{},
 		freezes:    map[string]*job.Freeze{},
+		profiles:   map[[2]string]bool{},
 		audit:      map[namespace.Name][]audit.Entry{},
 		locks:      map[string]manuallock.Lock{},
 		units:      map[string]collection.UnitRef{},
@@ -446,11 +450,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 		return copyJob(first), false, nil
 	}
 
-	if err := job.CheckUnitOpen(j.Spec.Unit.UnitID(), m.open(ns, j.Spec.Unit.UnitID())); err != nil {
-		return job.Job{}, false, err
-	}
-
-	if err := job.CheckNamespaceOpen(ns, m.open(ns, "")); err != nil {
+	if err := m.checkNew(&j); err != nil {
 		return job.Job{}, false, err
 	}
 
@@ -484,6 +484,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 // have other steps and other evidence.
 func sameStart(a, b *job.Job) bool {
 	x, y := a.Spec, b.Spec
+	x.Profiles = y.Profiles
 
 	if a.RequestHash != "" {
 		x, y = x.WithExecution(job.Execution{}), y.WithExecution(job.Execution{})
@@ -496,6 +497,67 @@ func sameStart(a, b *job.Job) bool {
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the
 // SQL adapters store a body that is not JSON.
 const damagedBodyReason = "the body is not JSON"
+
+// CreateProfile implements jobtest.Domain.
+func (m *memDB) CreateProfile(_ context.Context, ns namespace.Name, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.profiles[[2]string{ns.String(), id}] = true
+
+	return nil
+}
+
+// DeleteProfile implements jobtest.Domain.
+func (m *memDB) DeleteProfile(_ context.Context, fence namespace.Fence, id string, _ audit.Entry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	inUse := &profile.InUseError{
+		Profile: profile.Name(id), Referrers: nil, Attached: nil, AttachedCount: 0, Jobs: map[job.ID]identity.Object{},
+		JobsCount: 0, JobsUnchecked: false,
+	}
+
+	for _, jobID := range m.order {
+		j := m.jobs[jobID]
+		if j == nil || j.State.Terminal() || j.Spec.Unit.Namespace() != fence.Namespace ||
+			!slices.Contains(profileIDs(j), id) {
+			continue
+		}
+
+		inUse.JobsCount++
+
+		if inUse.JobsCount > profile.MaxNamedJobs {
+			continue
+		}
+
+		inUse.Jobs[j.ID] = j.Spec.Unit
+		if m.damaged[jobID] != "" {
+			inUse.Jobs[j.ID] = identity.Object{}
+		}
+	}
+
+	if inUse.JobsCount > 0 {
+		return inUse
+	}
+
+	delete(m.profiles, [2]string{fence.Namespace.String(), id})
+
+	return nil
+}
+
+// profileIDs returns the ID of each profile that j reads.
+func profileIDs(j *job.Job) []string {
+	var out []string
+
+	for i := range j.Spec.Profiles {
+		for _, r := range j.Spec.Profiles[i].Revisions() {
+			out = append(out, r.ID)
+		}
+	}
+
+	return out
+}
 
 // DamageJobBody implements jobtest.Domain. It marks the job id as a row whose
 // stored body does not decode, as a restore or another version of the server
@@ -512,6 +574,13 @@ func (m *memDB) DamageJobBody(_ context.Context, id job.ID) error {
 
 	return nil
 }
+
+// CutJobBody implements jobtest.Domain. It marks the job as DamageJobBody does.
+func (m *memDB) CutJobBody(ctx context.Context, id job.ID) error { return m.DamageJobBody(ctx, id) }
+
+// ReplaceInJobBody implements jobtest.Domain. The store in memory holds no text, and
+// the new body has the same meaning.
+func (*memDB) ReplaceInJobBody(context.Context, job.ID, string, string) error { return nil }
 
 // SetJobUnitID implements jobtest.Domain. It replaces the unit ID of the
 // stored job with no check. The store in memory has no inventory, so no case
@@ -1224,6 +1293,23 @@ func (m *memDB) editQueued(
 	return nil
 }
 
+// checkNew checks the profiles of a new job and the limits of open jobs.
+func (m *memDB) checkNew(j *job.Job) error {
+	ns := j.Spec.Unit.Namespace()
+
+	for _, id := range profileIDs(j) {
+		if !m.profiles[[2]string{ns.String(), id}] {
+			return fmt.Errorf("%w: %s", profile.ErrNotFound, id)
+		}
+	}
+
+	if err := job.CheckUnitOpen(j.Spec.Unit.UnitID(), m.open(ns, j.Spec.Unit.UnitID())); err != nil {
+		return err
+	}
+
+	return job.CheckNamespaceOpen(ns, m.open(ns, ""))
+}
+
 // operationEnd is what Orphans reads of the durable operation of the current
 // phase of a job: whether it has ended, and whether the durable store does not
 // hold it.
@@ -1290,6 +1376,10 @@ func (m *memDB) lookup(id job.ID) (*job.Job, bool) {
 // fence, and a first state other than queued, or awaiting-approval with no
 // dispatch.
 func (m *memDB) admit(j *job.Job, d *durable.StartRequest, fence namespace.Fence, e []audit.Entry) error {
+	if err := job.CheckProfilePins(j.Spec.Unit, j.Spec.Profiles); err != nil {
+		return fmt.Errorf("create job %s: %w", j.ID, err)
+	}
+
 	if err := m.checkFence(fence); err != nil {
 		return err
 	}

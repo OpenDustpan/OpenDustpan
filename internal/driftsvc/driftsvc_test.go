@@ -60,7 +60,7 @@ func emptySpec() job.Spec {
 		LocationSource: "",
 		Steps:          nil,
 		Pool:           "",
-		Profile:        "",
+		Profiles:       nil,
 		Edits:          nil,
 		Delivery:       "",
 		Defaulted:      nil,

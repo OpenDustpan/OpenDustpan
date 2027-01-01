@@ -107,10 +107,9 @@ func (c *opsClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Assig
 	j.ID = job.ID(op.Key)
 
 	return job.Assignment{
-		Claim:   job.PhaseClaim{Job: j.ID, Phase: 0, Claim: op.Claim, Fence: fence},
-		Job:     j,
-		Plan:    nil,
-		Profile: "",
+		Claim: job.PhaseClaim{Job: j.ID, Phase: 0, Claim: op.Claim, Fence: fence},
+		Job:   j,
+		Plan:  nil,
 	}, nil
 }
 
@@ -554,6 +553,7 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerapi.Config, *op
 		Jobs:                       opts.jobs,
 		JobTokens:                  nil,
 		JobBlocker:                 nil,
+		Profiles:                   nil,
 		Starters:                   nil,
 		Forges:                     nil,
 		Authenticator:              adminAuthenticator{},

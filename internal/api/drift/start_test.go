@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -257,6 +258,10 @@ func TestStartCheckErrors(t *testing.T) {
 			"job.unsupported",
 		},
 		{"no pool", runner.ErrPoolRequired, http.StatusConflict, "runner.pool-required"},
+		{"withheld", job.ErrSecretsWithheld, http.StatusConflict, "job.secrets-withheld"},
+		{"secret variable", profile.ErrSecretVariable, http.StatusUnprocessableEntity, "profile.secret-variable"},
+		{"profile not found", profile.ErrNotFound, http.StatusNotFound, "profile.not-found"},
+		{"attachment authority", profile.ErrAttachmentAuthority, http.StatusForbidden, "profile.attachment-authority"},
 		{"frozen", job.ErrFrozen, http.StatusConflict, "job.frozen"},
 		{"same minute, other request", job.ErrKeyConflict, http.StatusConflict, "drift.start-conflict"},
 		{"fenced", namespace.ErrFenced, http.StatusConflict, "namespace.fenced"},

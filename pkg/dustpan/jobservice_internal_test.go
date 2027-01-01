@@ -398,7 +398,7 @@ func checkPlanSpec(t *testing.T, spec *job.Spec, req *job.StartRequest, wantPool
 
 	if spec.Pool != wantPool || spec.Unit.String() != req.Unit.String() || spec.Unit.UnitID() != "ws-1" ||
 		spec.Operation != job.OperationPlan || spec.Executor != job.ExecutorRunner ||
-		spec.Location != req.Location || len(spec.Steps) != 2 || spec.Profile != "" ||
+		spec.Location != req.Location || len(spec.Steps) != 2 || len(spec.Profiles) != 0 ||
 		len(spec.Edits) != 0 || spec.Delivery != "" {
 		t.Fatalf("spec = %+v, want a plan of web on pool %q at %+v", *spec, wantPool, req.Location)
 	}
@@ -1640,6 +1640,7 @@ func unitRecord(pool string, loc job.Location) *unitsettings.Settings {
 		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
 		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, ApplyTiming: "",
 		Steps: nil, Version: 1, UpdatedAt: time.Time{},
+		Approved: unitsettings.ApprovedLocation{Connection: "", Repository: ""}, Approval: nil,
 	}
 }
 

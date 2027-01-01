@@ -235,7 +235,5 @@ func (s *Service) refuseUnits(ctx context.Context, a *Actor, job unitsJob, u *Un
 		e.Outcome = audit.OutcomeDenied
 	}
 
-	s.recordRefusal(ctx, e)
-
-	return err
+	return s.refused(ctx, e, err)
 }

@@ -244,9 +244,7 @@ func (s *Service) refuseDocument(
 		reason: reason,
 	})
 	e.Outcome = audit.OutcomeDenied
-	s.recordRefusal(ctx, e)
-
-	return err
+	return s.refused(ctx, e, err)
 }
 
 // profileRef is the ID and the name of a profile. The ID is empty when a create
@@ -272,9 +270,7 @@ func (s *Service) refuse(
 			audit.Change{Key: "also needs", Old: nil, New: string(action), Layer: "", TakesEffect: ""})
 	}
 
-	s.recordRefusal(ctx, e)
-
-	return err
+	return s.refused(ctx, e, err)
 }
 
 // writeTag stores the move of the tag in.Name of p from the revision from,

@@ -273,6 +273,8 @@ type leakyEvaluator struct{}
 
 func (leakyEvaluator) Reads(string) ([][]string, error) { return nil, nil }
 
+func (leakyEvaluator) Check(context.Context, string) error { return nil }
+
 var errLeaky = errors.New("invalid operation: int(" + openSecret + ")")
 
 func (leakyEvaluator) Eval(_ context.Context, _ string, _ map[string]any) (profile.Evaluation, error) {
@@ -447,8 +449,8 @@ func TestRefusalEntryFailureIsLoggedWithoutDetail(t *testing.T) {
 		fx.m.failAppend = true
 
 		_, err := svc.ReadSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID, nil)
-		if !errors.Is(err, identity.ErrDenied) {
-			t.Fatalf("read error = %v, want a denial", err)
+		if !errors.Is(err, errAppend) || errors.Is(err, identity.ErrDenied) {
+			t.Fatalf("read error = %v, want only the fault of the entry", err)
 		}
 
 		checkWarning(t, logs.String())
@@ -475,8 +477,8 @@ func TestRefusalEntryFailureIsLoggedWithoutDetail(t *testing.T) {
 			Consumer:  profile.OpenConsumerAPI,
 			Duration:  0,
 		})
-		if !errors.Is(err, identity.ErrDenied) {
-			t.Fatalf("open error = %v, want a denial", err)
+		if !errors.Is(err, errAppend) || errors.Is(err, identity.ErrDenied) {
+			t.Fatalf("open error = %v, want only the fault of the entry", err)
 		}
 
 		checkWarning(t, logs.String())

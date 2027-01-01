@@ -106,7 +106,7 @@ The server cannot evaluate a gate at `profile.open` yet. Until it can, the serve
 - **THEN** the job starts
 
 ### Requirement: A claim that ends during an open gets no value
-The server SHALL take the job from the live claim of the job session, and from no other source. It SHALL check the claim and the job again after the open and before it answers. When one of them is not live, the answer MUST hold no value and no job token.
+The server SHALL take the job of the runner credentials route from the live claim of the job session. It SHALL check the claim and the job again after the open and before it answers. When one of them is not live, the answer MUST hold no value and no job token. This change adds no proxy session route: the job proxy route stays disabled (ADR 484).
 
 #### Scenario: Claim that ends during the open
 - **WHEN** the claim of a runner ends after the server opened the profile and before the answer
@@ -127,6 +127,15 @@ The server SHALL check at the job start and at each tool step that the authority
 - **WHEN** the server cannot write the audit entry of a job open
 - **THEN** the request fails and answers no token and no value
 
+#### Scenario: Expression that does not finish
+- **WHEN** an expression of the profile reaches its time limit three times during the open
+- **THEN** the credentials request fails with 503 and no value, and the launcher asks again
+- **AND** the audit entry has the outcome failure and the reason `unfinished`
+
+#### Scenario: Profiles that need more than 15 seconds
+- **WHEN** the profiles of a job take more than 15 s to compute
+- **THEN** the server refuses the start or the open with `profile.limit`, and the launcher does not ask again, because the profiles can be too large
+
 ### Requirement: The tool step gets the exports of its profiles
 The server SHALL answer `exports.files`, `exports.variables` and, for OpenTofu, `exports.opentofu` only to a step of the role `tool` of the live phase. A secret in `exports.variables` and a value marked never store in `exports.opentofu` MUST be refused.
 
@@ -146,6 +155,34 @@ The server SHALL answer `exports.files`, `exports.variables` and, for OpenTofu, 
 - **WHEN** a step of the role `hook` asks for its credentials
 - **THEN** the server refuses the request and the step gets no value of a profile
 
+### Requirement: No tool runs without its profile
+The launcher MUST fail a tool step before its program starts when the server does not name each profile revision of the assignment as opened.
+
+#### Scenario: Answer with no profile
+- **WHEN** the assignment names a profile, and the answer to the credentials request names none
+- **THEN** the step fails before its program starts
+
+### Requirement: The phase of a job decides which secrets it gets
+A plan phase SHALL get the static secrets with the access `read`, and an apply phase those with the access `write`. Both SHALL get a secret with no access. The server SHALL NOT decrypt another secret for the job. It SHALL leave out each file that needs one, and the audit entry of the open and the log of the step SHALL name each of them.
+
+The server MUST refuse the start and the open of a job when a variable in `exports.opentofu` needs a secret with an access. An apply takes its variables from the saved plan. So a secret with the access `read` would reach the apply, where no log could hide it, and a secret with the access `write` would never reach it.
+
+#### Scenario: Write secret in a plan
+- **WHEN** a plan opens a profile whose `exports.files.token` reads a secret with `$access: write`
+- **THEN** the plan gets no file `token`, the audit entry has `exports.files.token` in `withheld`, and the log of the step names it
+
+#### Scenario: Variable of OpenTofu that reads a secret with an access
+- **WHEN** a job starts for a workspace whose profile has an `exports.opentofu.token` that reads a secret with `$access: read` or `$access: write`
+- **THEN** the start fails, and the error names the export, the secret and its access
+
+#### Scenario: Value that an expression makes from a write secret
+- **WHEN** an export of the profile joins a read secret and a write secret
+- **THEN** no job gets this export
+
+#### Scenario: Write secret that replaces a value
+- **WHEN** the narrower of two attachments replaces an export with a write secret
+- **THEN** the plan gets no value for the export, and not the value of the wider attachment
+
 ### Requirement: No log holds a secret of a profile
 The launcher SHALL mask each secret that feeds a file or a value of the profile before it writes a file or starts the tool. The server MUST refuse an open whose secrets the masker cannot hold or hide.
 
@@ -157,6 +194,26 @@ The launcher SHALL mask each secret that feeds a file or a value of the profile 
 - **WHEN** a file of the profile holds a secret between other text, and the tool prints one line of the file
 - **THEN** the job log shows `[masked]` in place of the secret
 
+#### Scenario: Hook step prints a file of the tool
+- **WHEN** a tool step leaves a secret of the profile in a file, and a later hook step of the phase prints the file
+- **THEN** the log of the hook step shows `[masked]` in place of the secret
+
+#### Scenario: Restart between the tool step and the hook step
+- **WHEN** the launcher restarts after a tool step with a profile, and a hook step is next
+- **THEN** the hook step fails before its program starts, and its reason names the restart
+
+#### Scenario: Text that an expression makes from a secret
+- **WHEN** the whole result of an expression, or a text in the list or the map that it gives, is the upper case of a secret, and the tool prints it
+- **THEN** the job log shows `[masked]` in its place, also when the template puts other text around the expression
+
+#### Scenario: Expression that joins a secret with other text
+- **WHEN** an expression joins the upper case of a secret with other text, and the tool prints the whole result
+- **THEN** the job log shows `[masked]` in place of the whole result, and the server does not promise to hide a part of it
+
+#### Scenario: Short text that an expression makes from a secret
+- **WHEN** an export holds a text of 1 to 3 bytes that an expression makes from a secret
+- **THEN** the server refuses the open and names the path of the secret
+
 #### Scenario: Secret below a computed map
 - **WHEN** `values.db` is the result of an expression that reads a map with a secret, and `exports.variables` reads `values.db.password`
 - **THEN** the start fails with `profile.secret-variable` and names the variable
@@ -164,3 +221,30 @@ The launcher SHALL mask each secret that feeds a file or a value of the profile 
 #### Scenario: Secret of three characters
 - **WHEN** a secret of 1 to 3 bytes feeds an export
 - **THEN** the open fails and names the path
+
+### Requirement: The plan summary hides the secrets of a profile
+Before the launcher uploads the readable plan of a job with a profile, it SHALL set the sensitive mark of OpenTofu on each value that contains a text that the job log hides. It MUST NOT change the plan file. The server then masks these values for a person who cannot reveal secret values.
+
+#### Scenario: Variable with no sensitive mark
+- **WHEN** a resource uses a secret of the profile through a variable that is not marked as sensitive
+- **THEN** the plan summary shows the value as masked, and still shows that it changes
+
+#### Scenario: Secret inside a longer value, a map or a list
+- **WHEN** a value contains the secret, for example a URL with a password, or a map or a list holds it
+- **THEN** the plan summary masks the whole value
+
+#### Scenario: Secret in a key of a map
+- **WHEN** a key of a map in a value contains the secret
+- **THEN** the plan summary masks the whole map
+
+#### Scenario: Secret in the address of a resource
+- **WHEN** the address of a resource contains the secret
+- **THEN** the plan summary shows `[masked]` in its place
+
+#### Scenario: Reveal of a marked value
+- **WHEN** a person who can reveal secret values reveals the plan
+- **THEN** the answer shows the value
+
+#### Scenario: Plan that the launcher cannot read
+- **WHEN** the launcher cannot read the readable plan completely, or lost the texts in a restart
+- **THEN** it uploads no plan, and the phase fails

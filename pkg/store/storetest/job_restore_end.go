@@ -691,7 +691,7 @@ func lockSeeded(t *testing.T, b JobBackup, id string, fence namespace.Fence) {
 func (c *restoredJobCase) job(t *testing.T, unit identity.Object) job.Job {
 	t.Helper()
 
-	j := restoreJob(unit)
+	j := restoreJob(unit, nil)
 	j.Spec.Operation, j.Spec.Purpose, j.Spec.Executor = c.operation, c.purpose, c.executor
 
 	kinds, err := job.DefaultPhases(c.executor, c.operation)

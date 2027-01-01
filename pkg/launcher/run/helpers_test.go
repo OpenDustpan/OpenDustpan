@@ -249,7 +249,7 @@ func newFake(steps ...protocol.Step) *fakeServer {
 			Plan:           nil,
 			GitCredentials: "none",
 			GitHelper:      "",
-			Profile:        "",
+			Profile:        "", Profiles: nil,
 		},
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
 		begun: nil, credentials: nil, variables: nil, credentialCalls: nil,
@@ -382,7 +382,9 @@ func (f *fakeServer) credentialsAnswer(req *session.Request) *session.Response {
 	}
 
 	return answer(200, &protocol.CredentialsResponse{
-		Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil, Git: nil,
+		Withheld: nil,
+		Token:    stubBearer(), ExpiresAt: credentialExpiry(), Files: nil, Git: nil,
+		Variables: nil, Values: nil, Secrets: nil, Profiles: nil,
 	})
 }
 
@@ -638,7 +640,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
 		Sleep: nil, StepState: store, Audit: audit, StepUser: nil, SecretsDir: shortSecretsDir(t),
-		Capabilities: noCapabilities, Clock: nil,
+		Capabilities: noCapabilities, Clock: nil, MarkPlan: nil,
 	}
 
 	// The tests run steps in parallel in one process: a sweep of one run
@@ -652,7 +654,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 func step(name string, args ...string) protocol.Step {
 	return protocol.Step{
 		Name: name, Role: "hook", Args: args, Env: nil, Dir: "", Timeout: 0, AllowFailure: false,
-		ChangesResources: false, CountResources: false, Outputs: nil,
+		ChangesResources: false, CountResources: false, Outputs: nil, TakesValues: false,
 	}
 }
 

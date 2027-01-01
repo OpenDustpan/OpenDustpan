@@ -24,6 +24,7 @@ job.plan-too-large
 job.plan-unreadable
 job.records-read-stopped
 job.ref-not-found
+job.secrets-withheld
 job.self-approval
 job.source-filter-unavailable
 job.source-limit

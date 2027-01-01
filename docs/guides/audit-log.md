@@ -451,6 +451,7 @@ The `reason` says which refusal it was.
 A manual lock that is already held answers 409. A manual lock that does not exist answers 404. Neither writes an entry, because they report the state of the object.
 
 If the server cannot write the entry, the request still gets its refusal. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
+A refusal that needs the content of a profile is different: the request gets a fault and not the refusal. See [Profiles API](../reference/profiles-api.md#a-refusal-with-no-audit-entry).
 The server writes the entry also when the client closes the connection. A write that takes longer than 5 seconds counts as a failure.
 
 ### Refused writes of a profile

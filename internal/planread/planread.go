@@ -64,7 +64,7 @@ func Open(r io.Reader, limit int64) (map[string]json.RawMessage, error) {
 			plansummary.ErrPlanTooLarge, maxNesting, maxDocElements, maxFields)
 	}
 
-	var doc map[string]json.RawMessage
+	doc := map[string]json.RawMessage{}
 
 	// The error of textbody names the rule and holds no part of the body.
 	if err := textbody.Unmarshal(body, &doc, textbody.Object(), textbody.AllowUnknownFields()); err != nil {

@@ -186,7 +186,7 @@ func opened(t *testing.T, rest answerFunc) answerFunc {
 				Plan:           nil,
 				GitCredentials: "none",
 				GitHelper:      "",
-				Profile:        "",
+				Profile:        "", Profiles: nil,
 			},
 		}), nil
 	}
@@ -334,7 +334,7 @@ func TestClaimKey(t *testing.T) {
 					Plan:           nil,
 					GitCredentials: "",
 					GitHelper:      "",
-					Profile:        "",
+					Profile:        "", Profiles: nil,
 				},
 			}
 

@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -35,6 +36,7 @@ func newLifecycleFixture(t *testing.T, retention time.Duration, wrap func(*mem) 
 			"manager":  {read, manage},
 			"blind":    {manage, identity.ActionUnitRead},
 			"operator": {read, manage, identity.ActionUnitRead},
+			"auditor":  {read, manage, identity.ActionJobRead},
 		},
 		Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: lifecycleNow, Logger: nil,
 		Retention: retention,
@@ -274,6 +276,7 @@ type attachedStore struct {
 	*mem
 
 	objects []identity.Object
+	jobs    map[job.ID]identity.Object
 }
 
 func (s attachedStore) Delete(
@@ -281,6 +284,7 @@ func (s attachedStore) Delete(
 ) error {
 	return &profile.InUseError{
 		Profile: "aws-prod", Referrers: nil, Attached: s.objects, AttachedCount: len(s.objects),
+		Jobs: s.jobs, JobsCount: len(s.jobs), JobsUnchecked: false,
 	}
 }
 
@@ -320,7 +324,7 @@ func TestDeleteNamesReadableObjectsOnly(t *testing.T) {
 			f := newLifecycleFixture(
 				t,
 				0,
-				func(m *mem) profile.Store { return attachedStore{mem: m, objects: objects} },
+				func(m *mem) profile.Store { return attachedStore{mem: m, objects: objects, jobs: nil} },
 			)
 			p := f.create(t)
 			before := len(f.m.entries[f.ns])
@@ -332,25 +336,103 @@ func TestDeleteNamesReadableObjectsOnly(t *testing.T) {
 			}
 
 			checkAttachmentRefusal(t, f, before, p.ID, caller)
-			checkVisibleAttachments(t, err, caller, unit)
+			checkReadableAttachments(t, caller, unit, err)
 		})
 	}
 }
 
-func checkVisibleAttachments(t *testing.T, err error, caller string, unit identity.Object) {
+func checkReadableAttachments(t *testing.T, caller string, unit identity.Object, err error) {
 	t.Helper()
 
 	inUse, ok := errors.AsType[*profile.InUseError](err)
-	if ok != (caller != "blind") {
-		t.Fatal("unexpected visibility of typed refusal")
+	switch caller {
+	case "blind":
+		if ok {
+			t.Error("a caller without profile:read got the typed refusal")
+		}
+	case "manager":
+		if !ok || len(inUse.Attached) != 0 {
+			t.Error("the typed refusal must hide all attachments from the manager")
+		}
+	case "operator":
+		if !ok || len(inUse.Attached) != 1 || inUse.Attached[0] != unit {
+			t.Error("the typed refusal must name only the readable unit")
+		}
+	default:
+		t.Fatalf("unexpected caller %q", caller)
+	}
+}
+
+// TestDeleteNamesReadableJobsOnly proves that a refused delete names no job of a
+// unit whose jobs the caller may not read, and no job that the server cannot
+// read. It still counts each job.
+func TestDeleteNamesReadableJobsOnly(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unit = unit.WithUnitID("unit-network")
+
+	jobs := map[job.ID]identity.Object{"job-1": unit, "job-damaged": {}}
+
+	const start, end = "profile aws-prod is in use: jobs that did not end read it: 2",
+		" (you cannot read a job that is not named here, or the job is damaged): wait for each one or cancel it, then delete the profile"
+
+	for caller, want := range map[string]string{
+		"operator": start + end, "auditor": start + ", for example job-1" + end,
+	} {
+		t.Run(caller, func(t *testing.T) {
+			t.Parallel()
+
+			f := newLifecycleFixture(
+				t,
+				0,
+				func(m *mem) profile.Store { return attachedStore{mem: m, objects: nil, jobs: jobs} },
+			)
+			p := f.create(t)
+			before := len(f.m.entries[f.ns])
+
+			err := f.svc.Delete(t.Context(), actor(caller), f.target(profile.RefByID(p.ID)),
+				profile.Removal{IfLatest: 0, Reason: "retire"})
+			if !errors.Is(err, profile.ErrInUse) || err.Error() != want {
+				t.Errorf("Delete error = %v, want %q", err, want)
+			}
+
+			checkAttachmentRefusal(t, f, before, p.ID, caller)
+			checkVisibleJobs(t, err, caller)
+		})
+	}
+}
+
+// checkVisibleJobs checks that only a caller with job:read sees the named job of
+// a unit, and that the damaged job is never named.
+func checkVisibleJobs(t *testing.T, err error, caller string) {
+	t.Helper()
+
+	inUse, ok := errors.AsType[*profile.InUseError](err)
+	if !ok {
+		t.Fatal("no typed refusal of the jobs in use")
+	}
+
+	if len(inUse.Attached) != 0 {
+		t.Fatal("the typed refusal of the jobs exposed an attachment")
 	}
 
 	if caller == "operator" {
-		if len(inUse.Attached) != 1 || inUse.Attached[0].UnitID() != unit.UnitID() {
-			t.Fatal("expected only the readable unit with its stable ID")
+		if len(inUse.Jobs) != 0 {
+			t.Errorf("jobs = %v, want none for a caller without job:read", inUse.Jobs)
 		}
-	} else if ok && len(inUse.Attached) != 0 {
-		t.Fatal("typed refusal exposed an unreadable object")
+
+		return
+	}
+
+	if len(inUse.Jobs) != 1 {
+		t.Errorf("jobs = %v, want only job-1", inUse.Jobs)
+	} else if _, found := inUse.Jobs["job-1"]; !found {
+		t.Errorf("jobs = %v, want job-1", inUse.Jobs)
 	}
 }
 
