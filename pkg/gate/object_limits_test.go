@@ -526,12 +526,19 @@ func TestLimitMemoServesOneRequest(t *testing.T) {
 		t.Fatalf("one request asked %d times, want 1", got)
 	}
 
+	body := access.WithRequestCache(t.Context())
+	if err := check(body); err != nil {
+		t.Fatalf("check before the body = %v", err)
+	}
+
 	e.putScopeLimit(t, gate.NamespaceScope("acme"), forbidServiceCalls)
+	access.ForgetRequestCache(body)
 
 	for name, ctx := range map[string]context.Context{
-		"next request": access.WithRequestCache(t.Context()),
-		"fresh check":  access.WithoutRequestCache(request),
-		"no request":   t.Context(),
+		"end of the body": body,
+		"next request":    access.WithRequestCache(t.Context()),
+		"fresh check":     access.WithoutRequestCache(request),
+		"no request":      t.Context(),
 	} {
 		if err := check(ctx); !errors.Is(err, gate.ErrLimited) {
 			t.Errorf("CheckAccess(%s) after a new limit = %v, want ErrLimited", name, err)

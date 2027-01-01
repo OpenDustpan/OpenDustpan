@@ -335,7 +335,7 @@ func (b *body) Read(p []byte) (int, error) {
 		return n, nil
 	}
 
-	if !errors.Is(err, io.EOF) {
+	if err != io.EOF {
 		return n, fmt.Errorf("read the request body: %w", err)
 	}
 

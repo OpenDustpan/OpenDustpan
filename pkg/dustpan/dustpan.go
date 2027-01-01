@@ -4773,8 +4773,7 @@ func (c requestCaller) sameCaller(ctx context.Context, raw string, first identit
 		return fmt.Errorf("look up the token again: %w", err)
 	}
 
-	if now.Subject != first.Subject || now.Admin != first.Admin ||
-		now.TemporaryAdministrator != first.TemporaryAdministrator {
+	if !sameRights(first, now) {
 		return errRightsChanged
 	}
 

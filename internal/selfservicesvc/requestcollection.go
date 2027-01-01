@@ -89,8 +89,10 @@ func (s *Requests) collectionToFill(
 	ctx context.Context, who identity.Principal, ns namespace.Name, id string,
 ) (collection.Name, error) {
 	if id == "" {
-		return "", collectionFailure("The blueprint names no collection, so the server cannot make the unit." +
-			" Ask its author to publish a version with the field collectionID.")
+		return "", collectionFailure(
+			"The blueprint names no collection, so the server cannot create the stack or workspace." +
+				" Ask its author to publish a version with the field collectionID.",
+		)
 	}
 
 	name, err := s.collectionName(ctx, ns, id)

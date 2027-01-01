@@ -42,6 +42,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -80,16 +81,56 @@ func cacheDir(t *testing.T) string {
 	return dir
 }
 
-// fetchers holds one Fetcher for each cache directory. A Fetcher checks each
-// cached CLI one time. With a Fetcher for each test, each test checks the
-// cache again under the lock of the entry, and the parallel tests wait for
-// each other until their install limit ends.
+// A shard can run 16 scenarios at once. Starting that many stores and
+// workers together can starve the first namespace and placement requests on
+// a four-core runner. Reserve capacity for scenarios that are already running.
+const maxWorkerStarts = 2
+
+// Each shard shares startup slots and one Fetcher per cache directory.
+// A Fetcher checks each cached CLI once. A separate Fetcher per test would
+// repeat that check under the cache lock until the install limit expires.
 //
 //nolint:gochecknoglobals // One Fetcher for each cache directory, so that each process checks each cached CLI one time.
-var (
-	fetchersMu sync.Mutex
-	fetchers   = map[string]*e2e.Fetcher{}
-)
+var shardResources = struct {
+	fetchersMu   sync.Mutex
+	fetchers     map[string]*e2e.Fetcher
+	workerStarts chan struct{}
+}{
+	fetchersMu:   sync.Mutex{},
+	fetchers:     make(map[string]*e2e.Fetcher),
+	workerStarts: make(chan struct{}, maxWorkerStarts),
+}
+
+// startWorkerEnv holds a slot only until the server has created the first
+// namespace and its placement rules. The scenario runs outside the slot.
+func startWorkerEnv(t *testing.T, start func() *e2e.Env) *e2e.Env {
+	t.Helper()
+
+	select {
+	case shardResources.workerStarts <- struct{}{}:
+		defer func() { <-shardResources.workerStarts }()
+	case <-t.Context().Done():
+		t.Fatalf("wait to start the worker: %v", t.Context().Err())
+	}
+
+	return start()
+}
+
+func newSinkEnv(t *testing.T, store e2e.Store, sender notify.Sender) *e2e.Env {
+	t.Helper()
+
+	return startWorkerEnv(t, func() *e2e.Env {
+		return e2e.NewEnvWithSinkSenders(t.Context(), t, e2e.NoCLI(), store, sender)
+	})
+}
+
+func newGitWorkerEnv(t *testing.T, cli e2e.Install, store e2e.Store, fake *e2e.GitHostFake) *e2e.Env {
+	t.Helper()
+
+	return startWorkerEnv(t, func() *e2e.Env {
+		return e2e.NewEnvWithGitHostAndCLI(t.Context(), t, cli, store, fake)
+	})
+}
 
 // sharedFetcher returns the Fetcher of the cache directory of the tests.
 func sharedFetcher(t *testing.T) *e2e.Fetcher {
@@ -97,13 +138,13 @@ func sharedFetcher(t *testing.T) *e2e.Fetcher {
 
 	dir := cacheDir(t)
 
-	fetchersMu.Lock()
-	defer fetchersMu.Unlock()
+	shardResources.fetchersMu.Lock()
+	defer shardResources.fetchersMu.Unlock()
 
-	fetcher, ok := fetchers[dir]
+	fetcher, ok := shardResources.fetchers[dir]
 	if !ok {
 		fetcher = &e2e.Fetcher{Client: http.DefaultClient, CacheDir: dir}
-		fetchers[dir] = fetcher
+		shardResources.fetchers[dir] = fetcher
 	}
 
 	return fetcher

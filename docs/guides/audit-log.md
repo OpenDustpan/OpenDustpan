@@ -608,6 +608,7 @@ A permission that ended in that time gets the entry of a denied action. Each oth
 | The token has other rights, for example its person is not a site administrator any more | `token:authenticate` | `denied` | `the rights of the token changed before the end of the request body` |
 | The IP allowlist of the token does not hold the address any more | `token:authenticate` | `denied` | `the client address is outside the IP allowlist of the token after the request body` |
 | The IP allowlist of the installation does not hold the address any more | `installation:deny-ip-allowlist` | `denied` | `the client address is outside an IP allowlist` |
+| The installation turned IP allowlists on or off during the request. Send the request again with the current settings | `installation:deny-ip-allowlist` | `denied` | `the IP allowlist switch changed before the end of the request body` |
 | The fresh sign-in became too old | The action of the change | `denied` | `the fresh sign-in ended before the end of the request body` |
 | The authenticator refuses the caller for another cause | `token:authenticate` | `denied` | `the caller lost its access before the end of the request body` |
 | A check failed, for example because the database did not answer | The action of the check | `failure` | `a check failed after the request body` |
