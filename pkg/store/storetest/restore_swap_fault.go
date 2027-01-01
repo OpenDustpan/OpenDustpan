@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -104,7 +105,7 @@ func checkClaimTouchOfRestore(t *testing.T, s SwapFaultStore, seeded twoStateVer
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: s, Versions: s, Deleted: nil, Manual: nil, Plans: nil, CheckApplyJob: nil,
-		Store: s, Now: nil, Lease: 0,
+		Store: s, Clock: nil, Now: time.Now, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

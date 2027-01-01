@@ -196,7 +196,7 @@ func checkStrictBase(ctx context.Context, tx ClaimTx, strict StrictCase, base St
 		return nil
 	}
 
-	current, err := tx.CurrentVersion(ctx)
+	current, _, err := tx.CurrentVersion(ctx)
 	if err != nil {
 		return fmt.Errorf("read the current state version: %w", err)
 	}

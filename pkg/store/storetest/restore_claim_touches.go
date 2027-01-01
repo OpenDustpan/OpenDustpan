@@ -74,7 +74,8 @@ func restoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory, kind
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         claims,
-		Now:           nil,
+		Clock:         nil,
+		Now:           time.Now,
 		Lease:         0,
 	})
 	if err != nil {

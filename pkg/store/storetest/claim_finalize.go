@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -699,9 +700,9 @@ func testRestoreDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 }
 
 // testClaimFinalizeLease proves the lease clause of the claim lookup against a
-// hostile row: a claim of a job that has a lease end. A lease that ended before
-// ClaimFinalize.Now, and a lease that ends at Now, are not live: each is
-// ErrClaimEnded and writes nothing. A lease that ends after Now commits.
+// hostile row: a claim of a job that has a lease end. A slow caller cannot
+// commit under an expired lease. A fast caller cannot expire a live lease.
+// Only the time of the database in the transaction decides.
 func testClaimFinalizeLease(t *testing.T, s ClaimFinalizeStore) {
 	t.Helper()
 
@@ -712,7 +713,14 @@ func testClaimFinalizeLease(t *testing.T, s ClaimFinalizeStore) {
 
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
-	at := w.claimAt(w.claimID).Now
+	clock, ok := s.(blob.DatabaseClock)
+	if !ok {
+		t.Fatal("the store with a lease must implement the database clock")
+	}
+	at, clockErr := clock.DatabaseNow(t.Context())
+	if clockErr != nil {
+		t.Fatalf("read the database clock: %v", clockErr)
+	}
 
 	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{
 		id: "clm-lease-past", job: "job-a", base: w.base.ID, lease: time.Time{}, strict: workspace.StrictNone,
@@ -735,7 +743,9 @@ func testClaimFinalizeLease(t *testing.T, s ClaimFinalizeStore) {
 	}
 
 	for _, id := range []string{"clm-lease-past", "clm-lease-now"} {
-		err := finalizeForClaim(t, s, fence, w.version, w.claimAt(id))
+		check := w.claimAt(id)
+		check.Now = at.Add(-time.Hour)
+		err := finalizeForClaim(t, s, fence, w.version, check)
 		if !errors.Is(err, workspace.ErrClaimEnded) {
 			t.Fatalf("finalize under claim %q: err = %v, want ErrClaimEnded", id, err)
 		}
@@ -743,7 +753,9 @@ func testClaimFinalizeLease(t *testing.T, s ClaimFinalizeStore) {
 		w.assertNothingWritten(t, s, w.version.ID)
 	}
 
-	if err := finalizeForClaim(t, s, fence, w.version, w.claimAt("clm-lease-later")); err != nil {
+	check := w.claimAt("clm-lease-later")
+	check.Now = at.Add(time.Hour)
+	if err := finalizeForClaim(t, s, fence, w.version, check); err != nil {
 		t.Fatalf("finalize under a claim whose lease ends later: %v", err)
 	}
 }
@@ -757,13 +769,23 @@ func testClaimFinalizeWrapperClaim(t *testing.T, s ClaimFinalizeStore) {
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
 
+	// Keep the lease live so that only the empty job can refuse this claim.
+	at := w.claimAt("").Now
+	if clock, ok := s.(blob.DatabaseClock); ok {
+		dbNow, err := clock.DatabaseNow(t.Context())
+		if err != nil {
+			t.Fatalf("read the database clock: %v", err)
+		}
+		at = dbNow
+	}
+
 	insertJobClaim(
 		t,
 		s,
 		fence,
 		w.ws.ID,
 		jobClaim{
-			id: "clm-wrapper", job: "", base: w.base.ID, lease: w.claimAt("").Now.Add(time.Hour),
+			id: "clm-wrapper", job: "", base: w.base.ID, lease: at.Add(time.Hour),
 			strict: workspace.StrictNone,
 		},
 	)

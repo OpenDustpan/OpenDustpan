@@ -2243,6 +2243,11 @@ func (s *fakeBackupStore) SaveSensitiveMarks(
 	return nil
 }
 
+// RecordClientEncrypted implements workspace.StateStore; no backup path asks for it.
+func (s *fakeBackupStore) RecordClientEncrypted(context.Context, workspace.StateVersion, namespace.Fence) error {
+	return nil
+}
+
 // DiscardStateVersion implements workspace.StateStore; the backup fake keeps no
 // pending rows to discard.
 func (s *fakeBackupStore) DiscardStateVersion(

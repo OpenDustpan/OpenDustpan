@@ -146,6 +146,7 @@ func TestClaimRegistryGuardsRefuseBeforeTheStore(t *testing.T) {
 				Plans:         claimplantest.Managed,
 				CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 				Store:         counting,
+				Clock:         nil,
 				Now:           time.Now,
 				Lease:         0,
 			})
@@ -255,7 +256,8 @@ func TestReleaseByJobRefusesAnUnknownCauseBeforeTheStore(t *testing.T) {
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         store,
-		Now:           nil,
+		Clock:         nil,
+		Now:           time.Now,
 		Lease:         0,
 	})
 	if err != nil {
@@ -372,6 +374,7 @@ func checkApplyJobLayer(t *testing.T, tc applyJobCase, plans claimplantest.Plans
 		Plans:         plans,
 		CheckApplyJob: tc.check,
 		Store:         counting,
+		Clock:         nil,
 		Now:           time.Now,
 		Lease:         0,
 	})

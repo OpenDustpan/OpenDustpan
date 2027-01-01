@@ -115,6 +115,12 @@ var (
 	// fails closed. The reconcile ends such a job with ReasonUnitGone.
 	// UnitResolver.UnitByID returns it with ErrNotFound for a deleted unit.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
+	// ErrStateEncryptionUnknown reports a claim of a phase that changes resources
+	// for a unit whose current state has no record of whether the client encrypted
+	// it. A restore of a portable backup removes that record.
+	ErrStateEncryptionUnknown = errors.New(
+		"the server does not know whether the client encrypted the state of the unit",
+	)
 	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
 	// the namespace of the fence, or whose unit the store could not read.
 	// Store.Create wraps it together with ErrInvalid, so that the service

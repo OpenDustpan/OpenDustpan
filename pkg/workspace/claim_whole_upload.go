@@ -189,7 +189,11 @@ func (s *Service) wholeWriteDenial(ctx context.Context, sv *StateVersion, claimI
 	if err != nil {
 		return err
 	}
-	if !found || claim.ID != claimID || claimEnded(&claim, s.clock()) {
+	now, err := s.leaseTime(ctx, claim)
+	if err != nil {
+		return err
+	}
+	if !found || claim.ID != claimID || claimEnded(&claim, now) {
 		return fmt.Errorf("%w: claim %s", ErrClaimEnded, claimID)
 	}
 	return denied
