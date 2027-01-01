@@ -256,6 +256,7 @@ func newMem() registrytest.Harness {
 		ExpireHolds:    func(*testing.T) { m.Expire() },
 		ExpireClaims:   func(*testing.T) { clock = clock.Add(time.Hour) },
 		DamageReleases: nil,
+		DamageCursor:   func(*testing.T) { m.Damage("no key") },
 		Maintenance:    nil,
 		HoldRows: func(_ *testing.T, name namespace.Name) []memholds.Row {
 			return m.Rows(name)

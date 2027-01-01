@@ -7818,6 +7818,15 @@ SELECT EXISTS (
       AND strpos(r.sums_sha256 || ' ' || r.signature_sha256 || ' ' || r.archives_json || ' ' || r.stored_files_json, CAST(sqlc.arg(sha256) AS TEXT)) > 0
 ) AS named;
 
+-- name: GetRegistrySweepCursor :one
+-- The place of the walk of the registry sweep. One row exists at most.
+SELECT after_key FROM registry_sweep_cursor WHERE id = 1;
+
+-- name: SetRegistrySweepCursor :exec
+INSERT INTO registry_sweep_cursor (id, after_key, updated_at_ms)
+VALUES (1, sqlc.arg(after_key), sqlc.arg(updated_at_ms))
+ON CONFLICT (id) DO UPDATE SET after_key = excluded.after_key, updated_at_ms = excluded.updated_at_ms;
+
 -- name: InsertRegistryRelease :execrows
 -- The caller checks the fence in the same transaction. A release of the same
 -- address and version is not written.

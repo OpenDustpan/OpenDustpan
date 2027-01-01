@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -17,6 +19,7 @@ const MaxAddressPage = 1000
 type Store interface {
 	Releases
 	BlobHolds
+	SweepCursors
 }
 
 // Releases keeps the releases of the private registry. A SQL adapter serves it
@@ -149,6 +152,21 @@ type BlobHolds interface {
 	// is a filter for the sweep: only TakeBlobDelete allows a delete. It returns
 	// ErrInvalid for a hash that is not a SHA-256.
 	UnnamedBlobs(ctx context.Context, id namespace.ID, hashes []string) ([]string, error)
+}
+
+// SweepCursors keeps the place of the walk of the registry sweep between two
+// runs.
+type SweepCursors interface {
+	// SweepCursor returns the key of the last blob that the walk read, or an
+	// empty key when the next walk starts at the first namespace. It returns
+	// ErrInvalid, wrapped, for a stored text that ParseSweepCursor refuses.
+	SweepCursor(ctx context.Context) (blob.Key, error)
+	// SetSweepCursor stores after as the place of the walk. An empty key
+	// removes the place. It returns ErrInvalid, wrapped, for a key that
+	// ParseSweepCursor refuses, and durable.ErrClaimLost when claim is not the
+	// live claim of its operation. In maintenance mode it returns
+	// maintenance.ErrInMaintenance. Each refusal leaves the place unchanged.
+	SetSweepCursor(ctx context.Context, claim durable.Claim, after blob.Key) error
 }
 
 // TrustedKey is a public signing key that a namespace trusts.

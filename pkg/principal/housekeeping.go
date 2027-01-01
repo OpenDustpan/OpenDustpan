@@ -99,6 +99,10 @@ func housekeepingPurposeList() []HousekeepingPurpose {
 			installationRole: "", namespaceRole: "housekeeping-profile-purge",
 		},
 		{
+			name: "registry-sweep", subject: "housekeeping:registry-sweep",
+			installationRole: "housekeeping-registry-sweep", namespaceRole: "",
+		},
+		{
 			name: "saved-view-cleanup", subject: "housekeeping:saved-view-cleanup",
 			installationRole: "", namespaceRole: "housekeeping-saved-view-cleanup",
 		},

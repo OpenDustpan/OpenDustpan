@@ -360,7 +360,7 @@ func TestDevRefusalHostileSubject(t *testing.T) {
 
 // installGrantCount is the number of entries in the installation scope that
 // the install of a new store writes.
-const installGrantCount = 9
+const installGrantCount = 10
 
 // TestDevRefusalFloodBounds proves the flood limits: 1000 refusals of one
 // person in one hour write one entry with the count after the hour, and

@@ -88,6 +88,9 @@ const (
 	// RoleHousekeepingProfilePurge purges the deleted profiles of a
 	// namespace whose recovery window ended.
 	RoleHousekeepingProfilePurge = "housekeeping-profile-purge"
+	// RoleHousekeepingRegistrySweep sweeps the registry files that no release
+	// names.
+	RoleHousekeepingRegistrySweep = "housekeeping-registry-sweep"
 	// RoleHousekeepingSavedViewCleanup deletes expired saved views.
 	RoleHousekeepingSavedViewCleanup = "housekeeping-saved-view-cleanup"
 	// RoleHousekeepingSourceSweep deletes the old code of runner jobs.
@@ -205,6 +208,10 @@ var builtInDescriptions = []struct {
 		"Purges deleted profiles after their recovery window.",
 	},
 	{
+		RoleHousekeepingRegistrySweep,
+		"Sweeps registry files that no release names.",
+	},
+	{
 		RoleHousekeepingSavedViewCleanup,
 		"Deletes expired saved views.",
 	},
@@ -316,6 +323,7 @@ func housekeepingOnlyActions() []identity.Action {
 		identity.ActionServerSweepBlobs,
 		identity.ActionServerSweepCheckpoints,
 		identity.ActionServerSweepSource,
+		identity.ActionServerSweepRegistry,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
 		identity.ActionServerExpireGrants,
@@ -473,6 +481,7 @@ func housekeepingRoleActions() []housekeepingRole {
 		{id: RoleHousekeepingJobReconcile, actions: []identity.Action{identity.ActionJobReconcile}},
 		{id: RoleHousekeepingNameLockPrune, actions: []identity.Action{identity.ActionServerPruneNameLocks}},
 		{id: RoleHousekeepingProfilePurge, actions: []identity.Action{identity.ActionProfilePurge}},
+		{id: RoleHousekeepingRegistrySweep, actions: []identity.Action{identity.ActionServerSweepRegistry}},
 		{id: RoleHousekeepingSavedViewCleanup, actions: []identity.Action{identity.ActionViewDelete}},
 		{id: RoleHousekeepingSourceSweep, actions: []identity.Action{identity.ActionServerSweepSource}},
 		{
