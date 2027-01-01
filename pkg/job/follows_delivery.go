@@ -3,9 +3,7 @@ package job
 import (
 	"context"
 	"errors"
-	"fmt"
 
-	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -36,7 +34,7 @@ func (s *service) checkDelivery(ctx context.Context, f *followsAdmission) error 
 	if f == nil {
 		return nil
 	}
-	if f.Limiter == nil {
+	if f.LimitProofDenial == nil {
 		return &deliveryStopError{cause: followsOutage(ErrCheckUnavailable)}
 	}
 	if f.Fence.Namespace != f.Expected.Unit.Namespace() || f.CheckDelivery == nil {
@@ -69,23 +67,12 @@ func (s *service) deliveryResult(ctx context.Context, f *followsAdmission, err e
 }
 
 func (s *service) refuseProof(ctx context.Context, f *followsAdmission) error {
-	const reason = "trigger.delivery-proof"
 	ns := f.Fence.Namespace
-	key := denylimit.Key{Principal: "system", Action: reason, Kind: "trigger", Scope: ns}
-	d := f.Limiter.Allow(key)
-	// The shared recorder owns counts for other scopes.
-	f.Limiter.Hold(d.Flush)
-	if d.Write {
+	f.LimitProofDenial(ns, func(reason string) error {
 		var a Actor
-		a.Principal.Subject = key.Principal
+		a.Principal.Subject = "system"
 		e := s.refusedEntry(a, new(StartRequest), ActionUnitRunPlan, identity.NamespaceObject(ns))
-		text := reason
-		if d.Suppressed > 0 {
-			text = fmt.Sprintf("%s (%d suppressed)", reason, d.Suppressed)
-		}
-		if err := s.recordRefusal(ctx, f.Fence, e, text); err != nil {
-			f.Limiter.Release(key, d)
-		}
-	}
+		return s.recordRefusal(ctx, f.Fence, e, reason)
+	})
 	return &deliveryStopError{cause: errDeliveryProof}
 }

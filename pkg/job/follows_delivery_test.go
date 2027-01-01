@@ -66,7 +66,7 @@ func TestFollowsDeliveryProof(t *testing.T) {
 		t.Fatal("want one fenced denial after the failed append")
 	}
 	x.checkProofEntry(t, "trigger.delivery-proof (1 suppressed)")
-	pending := x.admission.Limiter.Drain()
+	pending := x.limiter.Drain()
 	if len(pending) != 1 || pending[0].Suppressed != 1 || pending[0].Key.Scope != x.admission.Fence.Namespace {
 		t.Fatal("wrong count")
 	}
@@ -104,7 +104,7 @@ func TestFollowsDeliveryScope(t *testing.T) {
 func TestFollowsDeliveryWithoutLimiter(t *testing.T) {
 	t.Parallel()
 	x := newFollows(t)
-	x.admission.Limiter = nil
+	x.admission.LimitProofDenial = nil
 	x.unavailable(t, 0, 0)
 }
 

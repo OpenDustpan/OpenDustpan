@@ -344,6 +344,27 @@ func New(cfg Config) *Limiter {
 	return l
 }
 
+// RecordDeliveryProofDenial limits denials of a delivery receipt by
+// namespace. The caller writes only the reason and the system identity
+// in the fenced namespace. A failed write gives the window back.
+func (l *Limiter) RecordDeliveryProofDenial(ns namespace.Name, write func(string) error) {
+	const reason = "trigger.delivery-proof"
+	key := Key{Principal: "system", Action: reason, Kind: "trigger", Scope: ns, job: "", room: slotNormal}
+	d := l.Allow(key)
+	// Leave counts from other scopes for the shared recorder.
+	l.Hold(d.Flush)
+	if !d.Write {
+		return
+	}
+	text := reason
+	if d.Suppressed > 0 {
+		text = fmt.Sprintf("%s (%d suppressed)", reason, d.Suppressed)
+	}
+	if err := write(text); err != nil {
+		l.Release(key, d)
+	}
+}
+
 // Allow records one denial of key and says whether it writes an entry. The
 // window of the key is the window of the Limiter.
 func (l *Limiter) Allow(key Key) Decision {

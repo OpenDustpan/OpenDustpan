@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -55,7 +54,9 @@ type followsAdmission struct {
 	// clock under Fence. Never take a check function from a worker request.
 	Fence         namespace.Fence
 	CheckDelivery func(context.Context, namespace.Fence, followsClaim) error
-	Limiter       *denylimit.Limiter
+	// LimitProofDenial is the shared limiter's RecordDeliveryProofDenial.
+	// Keep the limiter and its dependencies out of the launcher.
+	LimitProofDenial func(namespace.Name, func(string) error)
 	// Server composition must supply access.WithoutRequestCache. The job
 	// service also runs outside HTTP, where no handler clears the cache.
 	WithoutRequestCache func(context.Context) context.Context
