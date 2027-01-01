@@ -266,6 +266,48 @@ func TestScopeWithUnitID(t *testing.T) {
 	}
 }
 
+// TestScopeExpect proves that the expected ID changes no key and names no unit by ID, and
+// that Expect refuses an ID that is not valid, another level and a scope of WithUnitID.
+func TestScopeExpect(t *testing.T) {
+	t.Parallel()
+
+	unit := mustUnit(t, "pulumi", "web/prod")
+
+	byID, err := unit.WithUnitID("stk-old")
+	if err != nil {
+		t.Fatalf("WithUnitID: %v", err)
+	}
+
+	for _, scope := range []gate.Scope{unit, gate.CollectionScope("acme", "prod")} {
+		got, expectErr := scope.Expect("obj-1")
+		if expectErr != nil || got.ExpectedID() != "obj-1" || got.UnitID() != "" || got.Key() != scope.Key() {
+			t.Errorf(
+				"Expect(%s) = %s with ID %q and unit ID %q, %v",
+				scope,
+				got,
+				got.ExpectedID(),
+				got.UnitID(),
+				expectErr,
+			)
+		}
+	}
+
+	for name, tt := range map[string]struct {
+		id    string
+		scope gate.Scope
+	}{
+		"empty ID":        {"", unit},
+		"hostile ID":      {"obj\n1/../x", unit},
+		"namespace":       {"obj-1", gate.NamespaceScope("acme")},
+		"installation":    {"obj-1", gate.InstallationScope()},
+		"scope by its ID": {"stk-new", byID},
+	} {
+		if got, refused := tt.scope.Expect(tt.id); !errors.Is(refused, gate.ErrInvalid) {
+			t.Errorf("%s: Expect = %s, %v, want ErrInvalid", name, got, refused)
+		}
+	}
+}
+
 func TestUnitChainCarriesTheUnitID(t *testing.T) {
 	t.Parallel()
 

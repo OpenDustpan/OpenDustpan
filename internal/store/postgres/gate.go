@@ -62,6 +62,11 @@ func (s *Store) UseBreakGlassPass(
 	return s.gate.UseBreakGlassPass(ctx, key, rec, fence, check)
 }
 
+// ObjectID implements gate.Store.
+func (s *Store) ObjectID(ctx context.Context, scope gate.Scope) (string, error) {
+	return s.gate.ObjectID(ctx, scope)
+}
+
 // Snapshot implements gate.Store.
 func (s *Store) Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Config, error) {
 	return s.gate.Snapshot(ctx, scopes)
@@ -181,6 +186,30 @@ func (t *gateTx) ScopeExists(ctx context.Context, scope gate.Scope) (bool, error
 	_, ok, err := t.rowScopeOf(ctx, scope)
 
 	return ok, err
+}
+
+// ObjectID implements gatestore.Tx.
+func (t *gateTx) ObjectID(ctx context.Context, scope gate.Scope) (string, bool, error) {
+	if scope.Level() == gate.LevelUnit {
+		return t.unitID(ctx, scope)
+	}
+
+	if scope.Level() != gate.LevelCollection {
+		return "", false, fmt.Errorf("%w: %s is not a collection scope or a unit scope", gate.ErrInvalid, scope)
+	}
+
+	row, err := t.q.GetCollection(ctx, db.GetCollectionParams{
+		Namespace: scope.Namespace().String(), NameKey: scope.Collection(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("select the collection of the scope: %w", err)
+	}
+
+	return row.ID, true, nil
 }
 
 func (t *gateTx) Get(ctx context.Context, scope gate.Scope, kind, id string) (gatestore.Row, bool, error) {
