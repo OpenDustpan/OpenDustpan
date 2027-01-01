@@ -6,6 +6,32 @@ ADR 490 keeps ADR 281 decisions 1, 2 and 11. Only the storage or credential laye
 
 The tables below detect collisions. The state `owned` means only that the marker check passed. Every destructive operation, including batch deletion, marker cleanup, rollback, expiry and purge, also needs current external authority. Preserve the existing attempt deadline, grace, live row and backup guards at each retry. A separate backup target has its own boundary.
 
+## Contract
+
+### Control tables
+
+SQLite uses INTEGER for counters and Unix milliseconds. PostgreSQL uses bigint.
+Both use text for all other fields. All fields are required unless marked nullable.
+Each primary key and unique constraint supplies its own index.
+
+| Table | Columns and indexes |
+| --- | --- |
+| `blob_store_owner` | `id` integer primary key constrained to 1, `current_token` text referencing `blob_store_tokens.token`, `marker_put_at_ms` nullable, `changed_at_ms`, `state` text constrained to owned or stopped, `reason` nullable text, `stopped_at_ms` nullable, `epoch` counter |
+| `blob_store_tokens` | `token` text primary key, `sequence` unique counter, `created_at_ms` indexed for expiry |
+| `blob_store_foreign_markers` | `name` text primary key, `first_seen_at_ms`, `removed_at_ms` nullable, index on `(removed_at_ms, name)` |
+
+### Owner API
+
+Both routes use installation scope. Neither uses an ETag or paging. The digest covers the complete current set of foreign markers. A failed or truncated listing cannot supply a digest or permit takeover. Times ending in Ms are Unix milliseconds. Durations ending in Seconds are whole seconds.
+
+- `GET /api/dustpan/v1/blob-store/owner` needs `installation:store-check`. No body. A 200 response has this shape. The digest is opaque and can be null when a listing fails. Only current foreign markers appear in the array, up to 100. Removed markers remain in the audit history.
+  ```json
+  {"state":"stopped","reason":"unknown-marker","stoppedAtMs":1700000000000,"markers":[{"name":"store-owner/example","firstSeenAtMs":1700000000000}],"digest":"opaque","pendingCount":2,"pendingBytes":512,"oldestAgeSeconds":20,"tokenPeriodSeconds":600,"waitSeconds":1800,"checkPeriodSeconds":60,"checkReuseSeconds":30}
+  ```
+  For owned state, reason and stoppedAtMs are null. A database read failure returns 500 `server.internal`.
+- `POST /api/dustpan/v1/blob-store/owner/take` needs `installation:take-blob-store` and the sensitive action check. Request `{"reason":"old deployment fenced","digest":"opaque"}`. The server verifies fencing independently of the caller. A 200 answer `{"earliestDeleteAtMs":1700001800000}` gives a lower bound. All deletion checks still apply. Return 400 `request.invalid-object` for invalid input, 403 `mfa.fresh-step-required` for missing freshness, 409 `blob-store.already-owned` for an owned target, 409 `blob-store.owner-changed` for stale evidence or an unverified binding, and 500 `server.internal` for storage failure.
+- Both routes return 401 `auth.unauthenticated` or 403 `access.denied` before disclosing state. See `identity.ErrUnauthenticated` and `identity.ErrDenied` in pkg/identity/identity.go:28,34. Task 3.2 tests both conflict codes separately.
+
 ## Data
 
 **In the database**, three control tables. A backup leaves them out, and a restore keeps the live rows.
@@ -100,7 +126,7 @@ A marker may detect a second live deployment. When the original is offline or th
 
 ## The takeover
 
-`POST /api/dustpan/v1/blob-store/owner/take` with `reason` and a digest. The state answer lists the store at that moment, and the digest covers only the foreign markers that are in the store then. Markers that are gone show as history and are not part of the digest. It needs the new action `installation:take-blob-store` on the installation. The action is on the list of the sensitive actions, so the server asks for a fresh second factor where the installation asks for one.
+`POST /api/dustpan/v1/blob-store/owner/take` with `reason` and a digest. The state answer lists the store at that moment, and the digest covers only the foreign markers that are in the store then. Removed markers remain in the audit history and are outside the digest. It needs the new action `installation:take-blob-store` on the installation. The action is on the list of the sensitive actions, so the server asks for a fresh second factor where the installation asks for one.
 
 0. Require `installation:take-blob-store`, a reason and proof that the previous deployment lost write authority. Verify the target and show pending work. Audit the actor, target and fencing evidence. Recheck the binding and digest at commit. A change returns 409.
 1. List the markers. When the foreign ones differ from the digest, answer 409 `blob-store.owner-changed`.
