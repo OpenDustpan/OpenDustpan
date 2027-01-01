@@ -472,6 +472,25 @@ func TestCheckNoToken(t *testing.T) {
 	}
 }
 
+func TestPulumiEnvRotatedFile(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
+	t.Setenv("DUSTPAN_DEV_ADMIN_TOKEN", "")
+	t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", writeTokenFile(t, "before-rotation"))
+	t.Setenv("PULUMI_HOME", "/a/before-rotation/b")
+
+	token, err := inventoryToken(t.Context(), pluginInstallName)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", writeTokenFile(t, "after-rotation"))
+
+	vars, err := pulumiEnv(token)
+	if !errors.Is(err, errEnvToken) || vars != nil || strings.Contains(err.Error(), token) {
+		t.Fatal("expected a refusal without the original token")
+	}
+}
+
 // TestPulumiEnv_FixedList proves that the environment holds the variables of
 // the docs page and no other one.
 func TestPulumiEnv_FixedList(t *testing.T) {
@@ -492,7 +511,7 @@ func TestPulumiEnv_FixedList(t *testing.T) {
 		t.Setenv(name, "a value")
 	}
 
-	vars, err := pulumiEnv()
+	vars, err := pulumiEnv("test-token")
 	if err != nil {
 		t.Fatal(err)
 	}

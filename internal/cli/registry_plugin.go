@@ -205,7 +205,7 @@ func (f *pluginInstallFlags) run(
 		return err
 	}
 
-	env, err := pulumiEnv()
+	env, err := pulumiEnv(token)
 	if err != nil {
 		return fmt.Errorf("make the environment of the Pulumi CLI: %w: %s", err, f.again())
 	}
@@ -575,8 +575,9 @@ func (f *pluginInstallFlags) install(ctx context.Context, run pulumiRun, stdout,
 // It returns an error for a variable that holds a token. It does not leave the
 // variable out: with no PULUMI_HOME, the Pulumi CLI installs the plugin in
 // another directory and reports success.
-func pulumiEnv() ([]string, error) {
-	tokens := strings.Split(os.Getenv("DUSTPAN_ADMIN_TOKEN"), ",")
+func pulumiEnv(requestToken string) ([]string, error) {
+	// The file may have rotated since the command selected its credential.
+	tokens := append([]string{requestToken}, strings.Split(os.Getenv("DUSTPAN_ADMIN_TOKEN"), ",")...)
 	tokens = append(tokens, strings.Split(os.Getenv("DUSTPAN_DEV_ADMIN_TOKEN"), ",")...)
 
 	if path := strings.TrimSpace(os.Getenv("DUSTPAN_ADMIN_TOKEN_FILE")); path != "" {
@@ -602,7 +603,11 @@ func pulumiEnv() ([]string, error) {
 		}
 	}
 
-	return vars, checkNoToken(vars, tokens)
+	if err := checkNoToken(vars, tokens); err != nil {
+		return nil, err
+	}
+
+	return vars, nil
 }
 
 // checkNoToken returns an error that names the first variable of vars whose
