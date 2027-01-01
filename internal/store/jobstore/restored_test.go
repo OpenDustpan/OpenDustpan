@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // restoreFake is the swap transaction of EndRestored on the rows of fakeTx.
@@ -129,7 +131,7 @@ func TestEndRestoredWithRowsThatDoNotDecode(t *testing.T) {
 
 	f.operations[job.PhaseKey("job-1", 0)] = "op-live"
 
-	ended, err := jobstore.EndRestored(t.Context(), f, "rst-1")
+	ended, err := jobstore.EndRestored(t.Context(), f, "rst-1", nil)
 	if err != nil {
 		t.Fatalf("EndRestored: %v", err)
 	}
@@ -162,6 +164,182 @@ func TestEndRestoredWithRowsThatDoNotDecode(t *testing.T) {
 	if jobs := endedJobs(f); !slices.Equal(jobs, []string{"job-1", "job-3", "job-4"}) {
 		t.Errorf("audit entries for %v, want job-1, job-3 and job-4", jobs)
 	}
+}
+
+// TestLiveJobsOfHostileRows proves that no row of the replaced data stops the
+// restore: a row that nobody can read gives the entry "not known", and the job
+// of the backup keeps a mark that decodes.
+func TestLiveJobsOfHostileRows(t *testing.T) {
+	t.Parallel()
+
+	valid := restoreRow(t, "job-1", job.StateRunning, "")
+
+	otherUnit := valid
+	otherUnit.UnitID = "ws-other"
+
+	unknownState := valid
+	unknownState.State = "paused"
+
+	for name, row := range map[string]jobstore.Row{
+		"a body that does not decode": restoreRow(t, "job-1", job.StateRunning, "not a job"),
+		"an empty object":             restoreRow(t, "job-1", job.StateRunning, "{}"),
+		"the unit of another row":     otherUnit,
+		"an unknown state":            unknownState,
+		"a branch with a line break":  restoreRow(t, "job-1", job.StateAwaitingState, deliveredBody(t, "fix\nnet")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			checkHostileLiveRow(t, &row)
+		})
+	}
+}
+
+// deliveredBody returns the body of job-1 with a delivery on branch.
+func deliveredBody(t *testing.T, branch string) string {
+	t.Helper()
+
+	j := runningJob("job-1", testUnit(t), time.UnixMilli(testClockMs-1000))
+	j.Delivery = &job.DeliveryResult{
+		Delivery: job.DeliveryDirectPush, Commit: "abc", Branch: branch, ReviewRequest: "",
+		MergedAt: time.Time{}, DeliveredAt: time.UnixMilli(testClockMs - 1000),
+	}
+
+	body, err := jobstore.EncodeJobBody(&j)
+	if err != nil {
+		t.Fatalf("encode body: %v", err)
+	}
+
+	return body
+}
+
+// checkHostileLiveRow checks the entry of row, the live row of job-1 that
+// nobody can read, and the end of the queued job-1 of the backup.
+func checkHostileLiveRow(t *testing.T, row *jobstore.Row) {
+	t.Helper()
+
+	live := jobstore.LiveJobs{}
+	live.Add(row)
+
+	if got, ok := live["job-1"]; !ok || got != (job.LiveJob{State: "", Step: "", Branch: ""}) {
+		t.Fatalf("live = %+v, want one entry with no state", live)
+	}
+
+	f := newRestoreFake(restoreRow(t, "job-1", job.StateQueued, ""))
+
+	ended, err := jobstore.EndRestored(t.Context(), f, "rst-1", live)
+	if want := (jobstore.Ended{Canceled: 0, Failed: 1}); err != nil || ended != want {
+		t.Fatalf("EndRestored = %+v, %v; want %+v", ended, err, want)
+	}
+
+	var got job.Job
+	if err = jobstore.DecodeJobBody(f.rows["job-1"].Body, &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if got.Restored == nil || got.Restored.Live == nil || got.Restored.Live.State != "" ||
+		!strings.Contains(got.Reason, "it is not known if a change ran") {
+		t.Fatalf("mark %+v, reason %q; want a live state that is not known", got.Restored, got.Reason)
+	}
+}
+
+// liveChangeCase is one case of TestLockOfALiveChange.
+type liveChangeCase struct {
+	name string
+	// body is the body of the job in the backup.
+	body   string
+	live   *job.LiveJob
+	want   workspace.RestoreLockCause
+	reason string
+}
+
+// noRestoreLockCause is the cause of a job that does not lock the workspace.
+const noRestoreLockCause = workspace.RestoreLockCause(-1)
+
+// TestLockOfALiveChange proves which live record makes the restore lock the
+// workspace, for a job that decodes in the backup and for one that does not. Each
+// audit entry keeps the fact, and its reason is valid.
+func TestLockOfALiveChange(t *testing.T) {
+	t.Parallel()
+
+	longest := strings.Repeat("a", job.MaxStepName)
+	began := &job.LiveJob{State: job.StateRunning, Step: longest, Branch: ""}
+	commit := &job.LiveJob{State: job.StateRunning, Step: job.WriteBackStepCommit, Branch: strings.Repeat("b", 255)}
+	unknown := &job.LiveJob{State: "", Step: "", Branch: ""}
+
+	for _, tc := range []liveChangeCase{
+		{"a begun step", "", began, workspace.RestoreLockLiveChange, longest},
+		{"a live record that does not decode", "", unknown, workspace.RestoreLockLiveUnknown, "it is not known"},
+		{
+			"a phase with no begun step", "", &job.LiveJob{State: job.StateRunning, Step: "", Branch: ""},
+			noRestoreLockCause, "no begin of a change",
+		},
+		{"no live change", "", nil, noRestoreLockCause, job.ReasonRestored},
+		{"a write-back that nobody can read", writeBackBody(t), unknown, noRestoreLockCause, "it is not known"},
+		{"a write-back with a commit", writeBackBody(t), commit, noRestoreLockCause, "its commit"},
+		{"a damaged job with a begun step", "not a job", began, workspace.RestoreLockLiveChange, longest},
+		{
+			"a damaged job with no live record", "not a job", unknown,
+			workspace.RestoreLockLiveUnknown, "live state could not be read",
+		},
+		{"a damaged job with a commit", "not a job", commit, noRestoreLockCause, `"commit" had begun`},
+		{"a damaged job with no live change", "not a job", nil, noRestoreLockCause, "does not decode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkLockOfALiveChange(t, tc)
+		})
+	}
+}
+
+// checkLockOfALiveChange runs one case of TestLockOfALiveChange.
+func checkLockOfALiveChange(t *testing.T, tc liveChangeCase) {
+	t.Helper()
+
+	f := newRestoreFake(restoreRow(t, "job-1", job.StateQueued, tc.body))
+	live := jobstore.LiveJobs{}
+
+	if tc.live != nil {
+		live["job-1"] = *tc.live
+	}
+
+	if _, err := jobstore.EndRestored(t.Context(), f, "rst-1", live); err != nil {
+		t.Fatalf("EndRestored: %v", err)
+	}
+
+	got := noRestoreLockCause
+	if len(f.locks) == 1 {
+		got = f.locks[0].Cause
+	}
+
+	if got != tc.want || len(f.locks) > 1 {
+		t.Errorf("locks = %+v, want the cause %d (-1 for no lock)", f.locks, tc.want)
+	}
+
+	if len(f.audits) != 1 {
+		t.Fatalf("audit entries = %+v, want one", f.audits)
+	}
+
+	reason := f.audits[0].Reason
+	if err := audit.ValidateReason(reason); err != nil || !strings.Contains(reason, tc.reason) {
+		t.Errorf("reason %q, %v; want a valid one with %q", reason, err, tc.reason)
+	}
+}
+
+// writeBackBody returns the body of the write-back job-1.
+func writeBackBody(t *testing.T) string {
+	t.Helper()
+
+	j := runningJob("job-1", testUnit(t), time.UnixMilli(testClockMs-1000))
+	j.Spec.Executor, j.Spec.Delivery, j.Spec.Steps = job.ExecutorWriteBack, job.DeliveryDirectPush, nil
+
+	body, err := jobstore.EncodeJobBody(&j)
+	if err != nil {
+		t.Fatalf("encode body: %v", err)
+	}
+
+	return body
 }
 
 // endedJobs returns the job of each entry that a restore wrote in f.
@@ -199,7 +377,7 @@ func TestEndRestoredCancelsAnOperation(t *testing.T) {
 			f.operations[job.PhaseKey("job-1", 0)] = "op-1"
 			f.cancelErr = tc.err
 
-			_, err := jobstore.EndRestored(t.Context(), f, "rst-1")
+			_, err := jobstore.EndRestored(t.Context(), f, "rst-1", nil)
 			if tc.ok != (err == nil) || (err != nil && !errors.Is(err, tc.err)) {
 				t.Fatalf("EndRestored = %v, want ok %v", err, tc.ok)
 			}
@@ -221,9 +399,24 @@ func TestBodyKeepsTheMarkOfARestore(t *testing.T) {
 		ok   bool
 	}{
 		{"none", nil, true},
-		{"valid", &job.RestoreMark{Restore: "rst-1", At: at, State: job.StateRunning}, true},
-		{"ended state", &job.RestoreMark{Restore: "rst-1", At: at, State: job.StateFailed}, false},
-		{"line break", &job.RestoreMark{Restore: "a\nb", At: at, State: job.StateRunning}, false},
+		{"valid", &job.RestoreMark{Restore: "rst-1", At: at, State: job.StateRunning, Live: nil}, true},
+		{
+			"live step",
+			&job.RestoreMark{
+				Restore: "rst-1", At: at, State: job.StateQueued,
+				Live: &job.LiveJob{State: job.StateRunning, Step: "apply", Branch: ""},
+			},
+			true,
+		},
+		{
+			"live record that did not decode",
+			&job.RestoreMark{
+				Restore: "rst-1", At: at, State: job.StateQueued, Live: &job.LiveJob{State: "", Step: "", Branch: ""},
+			},
+			true,
+		},
+		{"ended state", &job.RestoreMark{Restore: "rst-1", At: at, State: job.StateFailed, Live: nil}, false},
+		{"line break", &job.RestoreMark{Restore: "a\nb", At: at, State: job.StateRunning, Live: nil}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -283,6 +476,10 @@ func sameMark(a, b *job.RestoreMark) bool {
 		return a == b
 	}
 
+	if a.Live != nil && b.Live != nil && *a.Live != *b.Live || (a.Live == nil) != (b.Live == nil) {
+		return false
+	}
+
 	return a.Restore == b.Restore && a.State == b.State && a.At.Equal(b.At)
 }
 
@@ -292,7 +489,7 @@ func bodyWithMark(t *testing.T, j *job.Job, m job.RestoreMark) string {
 	t.Helper()
 
 	marked := *j
-	marked.Restored = &job.RestoreMark{Restore: "rst-valid", At: m.At, State: job.StateRunning}
+	marked.Restored = &job.RestoreMark{Restore: "rst-valid", At: m.At, State: job.StateRunning, Live: nil}
 
 	body, err := jobstore.EncodeJobBody(&marked)
 	if err != nil {

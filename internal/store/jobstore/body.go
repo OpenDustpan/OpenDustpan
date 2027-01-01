@@ -404,6 +404,16 @@ type restoreMarkBody struct {
 	Restore string    `json:"restore"`
 	At      time.Time `json:"at"`
 	State   string    `json:"state"`
+	// Live is absent for a job with no change in the data before the restore.
+	Live *liveJobBody `json:"live,omitempty"`
+}
+
+// liveJobBody is the stored form of a job.LiveJob. The state is empty for a
+// record that did not decode.
+type liveJobBody struct {
+	State  string `json:"state"`
+	Step   string `json:"step"`
+	Branch string `json:"branch,omitempty"`
 }
 
 func encodeUnit(o identity.Object) unitBody {
@@ -1091,7 +1101,10 @@ func encodeRestoreMark(b *jobBody, j *job.Job) error {
 		return fmt.Errorf("encode job %s: %w", j.ID, err)
 	}
 
-	b.Restored = &restoreMarkBody{Restore: m.Restore, At: m.At, State: string(m.State)}
+	b.Restored = &restoreMarkBody{Restore: m.Restore, At: m.At, State: string(m.State), Live: nil}
+	if m.Live != nil {
+		b.Restored.Live = &liveJobBody{State: string(m.Live.State), Step: m.Live.Step, Branch: m.Live.Branch}
+	}
 
 	return nil
 }
@@ -1436,7 +1449,11 @@ func decodeRestoreMark(m *restoreMarkBody, j *job.Job) error {
 		return nil
 	}
 
-	mark := &job.RestoreMark{Restore: m.Restore, At: m.At, State: job.State(m.State)}
+	mark := &job.RestoreMark{Restore: m.Restore, At: m.At, State: job.State(m.State), Live: nil}
+	if m.Live != nil {
+		mark.Live = &job.LiveJob{State: job.State(m.Live.State), Step: m.Live.Step, Branch: m.Live.Branch}
+	}
+
 	if err := mark.Validate(); err != nil {
 		return fmt.Errorf("decode job %s: %w: %w: mark of a restore", j.ID, errBodyValue, ErrDamaged)
 	}

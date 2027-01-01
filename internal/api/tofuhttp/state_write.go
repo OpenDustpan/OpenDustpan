@@ -598,6 +598,10 @@ func (h *Handler) releaseForced(w http.ResponseWriter, r *http.Request, c call, 
 		record,
 		h.forceUnlockEntry(r, c, obj),
 	)
+	if err != nil {
+		h.rules().RecordJobUnlockRefusal(ctx, r, c.principal, obj, err)
+	}
+
 	if errors.Is(err, workspace.ErrLockedByOther) || errors.Is(err, workspace.ErrNotLocked) ||
 		errors.Is(err, workspace.ErrLockMismatch) {
 		h.writeHeldOrConflict(ctx, w, c, err)
@@ -607,7 +611,6 @@ func (h *Handler) releaseForced(w http.ResponseWriter, r *http.Request, c call, 
 
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
-		h.rules().RecordJobUnlockRefusal(ctx, r, c.principal, obj, err)
 		if detail, held := tofuunit.ForceUnlockRefusal(err); held {
 			http.Error(w, detail, http.StatusConflict)
 			return

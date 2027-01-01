@@ -416,13 +416,13 @@ type swapNames struct {
 // server audit transaction of tx: it keeps the audit chain state of this
 // installation, keeps the durable control tables of the live installation,
 // takes away the access that ended before the swap (see settleRestoredAccess),
-// keeps the locks of earlier restores, drops the schema previous when
-// names.drop says so and the control schema of the staging area, fences the
-// restored schema live (see fenceRestored), and ends the open jobs of the
-// backup (see endRestoredJobs). It records the results of these steps in kept.
-// The installation, backups, restores and revocation journal
-// tables live in the control schema, which the swap never renames, so they stay
-// across the swap with no copy.
+// reads the live jobs, fences the restored namespaces and keeps the holds and
+// locks of earlier restores. It drops the staging control schema and, when
+// names.drop is true, the old live schema. It derives the restored rows and ends
+// the open jobs of the backup. The result includes the expired leases, held
+// units, runners, notifications, retractions and jobs.
+// The installation, backup, restore and revocation journal tables live in the
+// control schema, which the swap never renames. They stay across the swap.
 //
 // The check of the step fence under the lock of the row of the operation
 // comes after all of this, at the end of the swap transaction. So a renewal
@@ -460,6 +460,11 @@ func (s *Store) finishSwap(
 		return versionErr
 	}
 
+	before, readErr := readLiveJobs(ctx, tx, live, previous)
+	if readErr != nil {
+		return readErr
+	}
+
 	if err := fenceRestored(ctx, tx, live, version, kept); err != nil {
 		return err
 	}
@@ -480,7 +485,9 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	ended, err := endRestoredJobs(ctx, tx, srv.open, live, names.restore)
+	ended, err := endRestoredJobs(ctx, names.restore, restoredJobsInputs{
+		tx: tx, open: srv.open, live: live, before: before,
+	})
 	if err != nil {
 		return err
 	}
