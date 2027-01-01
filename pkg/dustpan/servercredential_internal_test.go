@@ -2,10 +2,12 @@ package dustpan
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -80,7 +82,7 @@ func TestLimitReachesTheHousekeepingOnlyByName(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			tokens := limitedTokens(t, `forbid (principal, action, resource) when { `+tc.clause+` };`)
+			tokens, fixture := limitedTokens(t, `forbid (principal, action, resource) when { `+tc.clause+` };`)
 
 			sweeper, err := housekeepingPrincipalOf("token-sweep")
 			if err != nil {
@@ -90,13 +92,17 @@ func TestLimitReachesTheHousekeepingOnlyByName(t *testing.T) {
 			if _, err = tokens.SweepScheduled(t.Context(), sweeper); !errors.Is(err, tc.want) {
 				t.Fatalf("sweep = %v, want %v", err, tc.want)
 			}
+
+			if tc.want != nil {
+				checkSweepDenial(t, fixture, sweeper.Subject)
+			}
 		})
 	}
 }
 
 // limitedTokens returns the token service of a server with policy as an access
 // limit of the installation.
-func limitedTokens(t *testing.T, policy string) *accesstoken.Service {
+func limitedTokens(t *testing.T, policy string) (*accesstoken.Service, managerFixture) {
 	t.Helper()
 
 	f := newManagerFixture(t)
@@ -126,5 +132,34 @@ func limitedTokens(t *testing.T, policy string) *accesstoken.Service {
 		t.Fatalf("put the limit: %v", err)
 	}
 
-	return tokens
+	return tokens, f
+}
+
+func checkSweepDenial(t *testing.T, f managerFixture, subject string) {
+	t.Helper()
+
+	const action = string(identity.ActionServerManageTokenPolicy)
+	log, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(log.Entries, func(e audit.Entry) bool {
+		return e.Action == action && e.Subject == subject && e.Outcome == audit.OutcomeDenied
+	}) {
+		t.Fatal("no denied audit entry for the token sweep")
+	}
+
+	records, err := f.store.Records().
+		ListByChange(t.Context(), audit.ServerScope, gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(records, func(r gate.Record) bool {
+		return r.Action == action && r.Subject == subject && r.Access != nil && len(r.Access.Limits) == 1 &&
+			r.Access.Limits[0].Matched
+	}) {
+		t.Fatal("no decision record of the access limit that refused the token sweep")
+	}
 }

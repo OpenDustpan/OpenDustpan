@@ -130,6 +130,8 @@ func checkPlannedValues(c Change) error {
 		return fmt.Errorf("%w: unknown source kind %q", ErrInvalid, c.Source.Kind)
 	case !slices.Contains([]PrincipalKind{PrincipalPerson, PrincipalService, PrincipalAgent}, c.Subject.Kind):
 		return fmt.Errorf("%w: unknown principal kind %q", ErrInvalid, c.Subject.Kind)
+	case c.Subject.Credential == CredentialServer && c.Subject.Kind != PrincipalService:
+		return fmt.Errorf("%w: only a service can use the server credential", ErrInvalid)
 	case !slices.Contains([]CredentialKind{
 		CredentialSession, CredentialAccessToken, CredentialJobToken, CredentialTrustToken, CredentialServer,
 	}, c.Subject.Credential):

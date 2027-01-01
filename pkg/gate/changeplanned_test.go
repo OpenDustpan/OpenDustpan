@@ -948,6 +948,16 @@ func TestChangePlannedHostileChange(t *testing.T) {
 			want: gate.ErrInvalid,
 			edit: func(_ *testing.T, c *gate.Change) { c.Subject.Kind = "root" },
 		},
+		"person with the server credential": {
+			want: gate.ErrInvalid,
+			edit: func(_ *testing.T, c *gate.Change) { c.Subject.Credential = gate.CredentialServer },
+		},
+		"agent with the server credential": {
+			want: gate.ErrInvalid, edit: func(_ *testing.T, c *gate.Change) {
+				c.Subject.Kind = gate.PrincipalAgent
+				c.Subject.Credential = gate.CredentialServer
+			},
+		},
 		"an unknown credential": {
 			want: gate.ErrInvalid, edit: func(_ *testing.T, c *gate.Change) { c.Subject.Credential = "" },
 		},
