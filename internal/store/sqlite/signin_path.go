@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // signInPathReader is signinpath.Reader over the queries of one
@@ -39,20 +40,54 @@ func (r signInPathReader) PasswordSignInStored(ctx context.Context) (string, boo
 // CountEnabledSignInProviders implements signinpath.Reader. A damaged row, for
 // example of a restored backup, does not count.
 func (r signInPathReader) CountEnabledSignInProviders(ctx context.Context) (int64, error) {
+	p, err := r.providers(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	return p.CountSound(), nil
+}
+
+// providers reads the stored providers in the transaction.
+func (r signInPathReader) providers(ctx context.Context) (signinpath.Providers, error) {
 	rows, err := r.q.ListSignInProviders(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("select sign-in providers: %w", err)
+		return signinpath.Providers{}, fmt.Errorf("select sign-in providers: %w", err)
 	}
 
-	var n int64
+	list := make([]session.ProviderConfig, 0, len(rows))
 
 	for i := range rows {
-		if providerOf(&rows[i]).CanSignIn() {
-			n++
-		}
+		list = append(list, providerOf(&rows[i]))
 	}
 
-	return n, nil
+	return signinpath.ProvidersOf(list), nil
+}
+
+// keepSoundProvider returns the body of a transaction that runs change, which
+// disables or deletes a stored provider. It refuses the change with
+// signinpath.ErrOnlyDamagedLeft when the change takes the last provider that can
+// sign a person in while an enabled one with damage stays. except can let such a
+// change pass; a nil except never does.
+//
+// Defense in depth: the handler refuses such a change before the write. This
+// check stays so that two changes at the same time, or a caller with no handler,
+// cannot leave that state, and it does not rely on the handler.
+func keepSoundProvider(
+	ctx context.Context, facts signinpath.Facts, change, except func(q *db.Queries) error,
+) func(q *db.Queries) error {
+	return func(q *db.Queries) error {
+		return signinpath.KeepSound(ctx, facts, signInPathReader{q: q}.providers,
+			func() error { return change(q) },
+			func() error {
+				if except == nil {
+					return signinpath.ErrOnlyDamagedLeft
+				}
+
+				return except(q)
+			},
+		)
+	}
 }
 
 // PasswordSignInStored implements signinpath.Reader, so the guard of

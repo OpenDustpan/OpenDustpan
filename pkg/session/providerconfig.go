@@ -285,6 +285,11 @@ func (p ProviderConfig) guarded() ProviderConfig {
 		p.HeaderTrustedProxies = nil
 	}
 
+	// A mode with no client has no secret.
+	if len(p.SealedSecret) == 0 {
+		p.SealedSecret = nil
+	}
+
 	return p
 }
 
@@ -770,6 +775,9 @@ type ProviderConfigStore interface {
 	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
 	// It returns access.ErrLastSiteAdministrator, with no change, when no site
 	// administrator could sign in after the update.
+	// It also returns an error that matches localuser.ErrNoSignInPath when the
+	// update takes the last provider that can sign a person in (CanSignIn) while
+	// an enabled one with damage stays and the configuration has no provider.
 	// When p.NeedsReach is true for the stored provider, the same transaction
 	// runs reach before the write, as CreateProviderConfig does.
 	UpdateProviderConfig(
@@ -787,19 +795,25 @@ type ProviderConfigStore interface {
 	// returns ErrProviderNotFound for an unknown ID and ErrProviderChanged for
 	// another stored version. The same transaction applies guard after the
 	// write and returns its refusal, with no change; a nil guard applies the
-	// strictest rule of the store. It returns access.ErrLastSiteAdministrator,
+	// strictest rule of the store. It also returns an error that matches
+	// localuser.ErrNoSignInPath, with no change, when the disable takes the last
+	// provider that can sign a person in while an enabled one with damage stays,
+	// as UpdateProviderConfig does. It returns access.ErrLastSiteAdministrator,
 	// with no change, when no site administrator could sign in after the
-	// disable, unless e.Subject is a temporary administrator that did not end
-	// at e.At and e.TokenID is a live access token of the same person. Then the
-	// disable passes, the entry gets the reason ReasonNoAdministratorLeft, and
-	// the method returns true. In each other case it returns false.
+	// disable. The last two rules let the disable pass when e.Subject is a
+	// temporary administrator that did not end at e.At and e.TokenID is a live
+	// access token of the same person. When no site administrator can sign in
+	// then, the entry gets the reason ReasonNoAdministratorLeft and the method
+	// returns true. In each other case it returns false.
 	DisableProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry, guard setting.Guard) (bool, error)
 	// DeleteProviderConfig deletes the provider id. It returns
 	// ErrProviderNotFound for an unknown ID, and ErrProviderInUse while a
 	// principal, also a deleted one, has a subject that starts with
 	// SubjectPrefix(id). The same transaction applies path after the delete
 	// and returns localuser.ErrNoSignInPath or
-	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
+	// localuser.ErrSignInPathUnavailable, with no change, when path refuses. It
+	// refuses a delete that leaves only damaged providers enabled as
+	// UpdateProviderConfig does.
 	DeleteProviderConfig(ctx context.Context, id string, e audit.Entry, guard setting.Guard) error
 }
 
