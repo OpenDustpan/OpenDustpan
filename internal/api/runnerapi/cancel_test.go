@@ -188,6 +188,28 @@ func TestCanceledJobStartsNoStep(t *testing.T) {
 	}
 }
 
+func TestChangingStepConflict(t *testing.T) {
+	t.Parallel()
+
+	log := newTestAudit()
+	s := newTokenEnv(t, 0, 0, func(cfg *runnerapi.Config) {
+		cfg.Audit = log
+		cfg.Recorder = beginRecorder{CheckedRecorder: nil, err: fmt.Errorf("%w: private", job.ErrConflict)}
+	})
+	s.launch()
+	s.l.expect(t, "a second change", s.l.post(stepPath(protocol.PathSessionStepBegin, "plan"), nil),
+		http.StatusConflict, protocol.ErrorConflict)
+
+	got := deniedOf(log, "runner.step.refused")
+	if len(got) != 1 || got[0].JobID != string(s.job.ID) ||
+		!strings.Contains(
+			got[0].Reason,
+			"reason "+protocol.ErrorConflict,
+		) || strings.Contains(got[0].Reason, "private") {
+		t.Fatal("want one denied step with the job ID and the public conflict reason")
+	}
+}
+
 // TestCanceledJobEndsItsStep proves that a session still ends the step that runs.
 func TestCanceledJobEndsItsStep(t *testing.T) {
 	t.Parallel()

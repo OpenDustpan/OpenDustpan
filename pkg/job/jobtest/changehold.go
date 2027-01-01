@@ -372,6 +372,7 @@ func RunHeldUnit(
 		testExpiryDuringCancelHolds(t, newHarness(t))
 	})
 
+	testInterruptedChange(t, newHarness)
 	testNextStepOnHold(t, newHarness)
 	runOpeningCases(t, newHarness)
 
@@ -487,6 +488,29 @@ func openHoldOf(unitID string) string {
 	return "INSERT INTO change_holds (unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, " +
 		"started_at_ms, opened_at_ms, open_code) VALUES ('" + unitID +
 		"', 'end-not-confirmed', 'job-lost', 0, 'ns-1', 'tool', 'op-lost', 1, 1, 1, 'lease-ended')"
+}
+
+func testInterruptedChange(t *testing.T, newHarness func(*testing.T) heldHarness) {
+	t.Helper()
+
+	t.Run("interrupted change blocks the next changing step", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		f := setUp(t, h.Harness)
+		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
+		a := claim(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
+		runSteps(t, h.RecorderHarness, &a, noEnd)
+		mustBegin(t, h.RecorderHarness, &a, stepApply)
+		before := jobOf(t, h.Harness, j.ID)
+		if err := h.Recorder.BeginStep(t.Context(), a.Claim, stepSettle); !errors.Is(err, job.ErrConflict) {
+			t.Fatalf("second change before the first ended = %v, want conflict", err)
+		}
+		if after := jobOf(t, h.Harness, j.ID); after.Version != before.Version {
+			t.Fatal("the refused step changed the job")
+		}
+		mustEnd(t, h.RecorderHarness, &a, stepApply, 0)
+		mustBegin(t, h.RecorderHarness, &a, stepSettle)
+	})
 }
 
 // testNextStepOnHold proves that a second changing step begins only on the hold

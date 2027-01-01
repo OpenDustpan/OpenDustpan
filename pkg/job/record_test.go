@@ -237,6 +237,39 @@ func logClose(version string, chunks int, hash string) *job.LogClose {
 	return &job.LogClose{Version: version, Chunks: chunks, SHA256: hash, Size: int64(chunks)}
 }
 
+func TestBeginDuringChange(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name        string
+		prior, next bool
+		want        error
+	}{
+		{"two changes", true, true, job.ErrConflict},
+		{"read after change", true, false, nil},
+		{"change after read", false, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			j := recordJob()
+			j.Current = 1
+			first := planStep("first")
+			first.Phase, first.ChangesResources = job.PhaseApply, tc.prior
+			next := first
+			next.Name, next.ChangesResources = "next", tc.next
+			j.Spec.Steps = []job.Step{first, next}
+			open := openRec(token, nil)
+			open.Name = first.Name
+			j.Phases[1].Steps = []job.StepRecord{open}
+			key := job.StepKey{Phase: 1, Token: token, Name: next.Name, LateAt: time.Time{}}
+			changed, err := job.BeginStepRecord(j, key, epoch())
+			if !expect(err, tc.want) || changed != (tc.want == nil) {
+				t.Fatalf("BeginStepRecord = %v, %v, want error %v", changed, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestEndStepRecord(t *testing.T) {
 	t.Parallel()
 
