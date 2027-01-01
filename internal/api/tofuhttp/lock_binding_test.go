@@ -369,3 +369,113 @@ func TestStateWriteOfAJobNeedsItsAttempt(t *testing.T) {
 		})
 	}
 }
+
+// changedLockUnits shows a lock to the handler, and refuses each unlock with err, as
+// for a lock that changed after the read of the handler.
+type changedLockUnits struct {
+	*fakeUnits
+
+	err error
+}
+
+func (u changedLockUnits) UnlockLock(
+	context.Context, workspace.ID, string, string,
+) (workspace.Workspace, error) {
+	return workspace.Workspace{}, u.err
+}
+
+// TestUnlockOfALockThatChanged shows the lock of job-a to the handler, while the
+// service refuses the unlock. A job gets 403 and a denied unit:write-forced entry
+// when another caller holds the lock now. A person keeps 409 and a denied unit:lock
+// entry, and so does a job on a free workspace or under a new lock of its own. Each
+// refusal has one denied entry.
+func TestUnlockOfALockThatChanged(t *testing.T) {
+	t.Parallel()
+
+	lockOf := func(id, holder, job string) workspace.Lock {
+		return workspace.Lock{
+			LockedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), ID: id, Holder: holder,
+			Reason: "", TokenID: "", JobID: job,
+		}
+	}
+	refusedBy := func(lock workspace.Lock, err error) error {
+		return &workspace.LockRefusedError{Lock: lock, Err: err}
+	}
+
+	for _, tc := range []struct {
+		name, caller string
+		err          error
+		forbidden    bool
+	}{
+		{
+			"a new lock of another job", "bind-job-a",
+			refusedBy(lockOf("lock-2", "alice", "job-b"), workspace.ErrLockMismatch), true,
+		},
+		{
+			"a new lock of a person", "bind-job-a",
+			refusedBy(lockOf("lock-2", "bob", ""), workspace.ErrLockMismatch), true,
+		},
+		{
+			"the same ID and another job", "bind-job-a",
+			refusedBy(lockOf(lockOne, "alice", "job-b"), workspace.ErrLockTokenMismatch), true,
+		},
+		{"a refusal with no lock", "bind-job-a", workspace.ErrLockedByOther, true},
+		{
+			"a new lock of the same job", "bind-job-a",
+			refusedBy(lockOf("lock-2", "alice", "job-a"), workspace.ErrLockMismatch), false,
+		},
+		{"a free workspace", "bind-job-a", refusedBy(lockOf("", "", ""), workspace.ErrLockMismatch), false},
+		{
+			"a person", "bind-token-a",
+			refusedBy(lockOf("lock-2", "bob", "job-b"), workspace.ErrLockMismatch), false,
+		},
+		{
+			"a person and the same ID", "bind-token-a",
+			refusedBy(lockOf(lockOne, "bob", ""), workspace.ErrLockedByOther), false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			units := changedLockUnits{fakeUnits: newFakeUnits(true), err: tc.err}
+			units.ws.Lock = lockOf(lockOne, "alice", "job-a")
+			entries := newTestAudit()
+
+			rec := do(newBindingHandler(t, units, newFakeGuard(gate.ResultAllow, nil), entries),
+				"UNLOCK", unitPath, lockBody(lockOne, "alice"), bearer(tc.caller))
+
+			want, action := http.StatusConflict, identity.ActionUnitLock
+			if tc.forbidden {
+				want, action = http.StatusForbidden, identity.ActionUnitWriteForced
+			}
+
+			if rec.Code != want || strings.Contains(rec.Body.String(), identity.JobTokenWriteText) != tc.forbidden {
+				t.Fatalf("answer = %d %s, want %d", rec.Code, rec.Body, want)
+			}
+
+			checkOnlyDenial(t, entries, action)
+		})
+	}
+}
+
+// checkOnlyDenial fails t unless the audit log holds one denied entry, for action.
+func checkOnlyDenial(t *testing.T, entries *testAudit, action identity.Action) {
+	t.Helper()
+
+	listing, err := entries.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	var denied []string
+
+	for i := range listing.Entries {
+		if listing.Entries[i].Outcome == audit.OutcomeDenied {
+			denied = append(denied, listing.Entries[i].Action)
+		}
+	}
+
+	if len(denied) != 1 || denied[0] != string(action) {
+		t.Fatalf("denied actions = %q, want only %q", denied, action)
+	}
+}

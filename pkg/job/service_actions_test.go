@@ -238,6 +238,36 @@ func TestServiceActionsCancelFailsClosedOnAStoreFault(t *testing.T) {
 	}
 }
 
+func TestServiceActionsCancelRetriesConflict(t *testing.T) {
+	t.Parallel()
+
+	r := cancelRig(t)
+	seeded := r.seed(nil)
+	r.store.conflicts = 1
+
+	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkCancelChange(t, r, seeded.Version+1)
+	checkCancelEntry(t, r)
+}
+
+func TestServiceActionsCancelBoundsConflicts(t *testing.T) {
+	t.Parallel()
+
+	r := cancelRig(t)
+	r.seed(nil)
+	r.store.conflicts = 6
+
+	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit")
+	if !errors.Is(err, job.ErrConflict) || r.store.conflicts != 1 || len(r.store.applyEntries) != 0 {
+		t.Fatalf("Cancel = %v, conflicts left = %d, entries = %v, want conflict after five tries and no entry",
+			err, r.store.conflicts, r.store.applyEntries)
+	}
+}
+
 func TestServiceActionsCancelNeedsTheFence(t *testing.T) {
 	t.Parallel()
 
@@ -287,7 +317,7 @@ type reviewCancel struct {
 	unread  bool // the audit entry says that the server could not read the review request
 }
 
-func (tc *reviewCancel) run(t *testing.T) {
+func (tc reviewCancel) run(t *testing.T, conflicts int) {
 	t.Helper()
 
 	r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
@@ -297,6 +327,7 @@ func (tc *reviewCancel) run(t *testing.T) {
 			r.authz.allow[string(action)+" "+r.unit.String()] = true
 		}
 	})
+	r.store.conflicts = conflicts
 	r.seed(func(j *job.Job) {
 		j.State = job.StateDispatched
 		if tc.waits {
@@ -305,15 +336,26 @@ func (tc *reviewCancel) run(t *testing.T) {
 	})
 
 	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit")
-	if !errors.Is(err, tc.err) || len(r.store.applies) != 1 || (tc.reader.calls == 1) != tc.waits {
-		t.Fatalf("Cancel = %v with %d changes and %d reads; want %v and one change", err, len(r.store.applies),
-			tc.reader.calls, tc.err)
+	wantReads := 0
+	if tc.waits {
+		wantReads = conflicts + 1
+	}
+
+	if !errors.Is(err, tc.err) || len(r.store.applies) != 1 || tc.reader.calls != wantReads {
+		t.Fatalf(
+			"Cancel = %v with %d changes and %d reads; want %v, one change and %d reads",
+			err,
+			len(r.store.applies),
+			tc.reader.calls,
+			tc.err,
+			wantReads,
+		)
 	}
 
 	tc.check(t, r)
 }
 
-func (tc *reviewCancel) check(t *testing.T, r *rig) {
+func (tc reviewCancel) check(t *testing.T, r *rig) {
 	t.Helper()
 
 	got := r.store.applies[0]
@@ -411,7 +453,16 @@ func TestServiceActionsCancelReadsTheReview(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tc.run(t)
+			tc.run(t, 0)
+		})
+
+		if tc.want != job.EventMerged && tc.want != job.EventRejected {
+			continue
+		}
+
+		t.Run(tc.name+" after a conflict", func(t *testing.T) {
+			t.Parallel()
+			tc.run(t, 1)
 		})
 	}
 }

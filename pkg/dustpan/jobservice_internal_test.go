@@ -710,41 +710,51 @@ func TestPlanStepsRefuseOtherTools(t *testing.T) {
 	}
 }
 
-// TestCheckRunnerToolRefusesToolsWithoutRunner sends each tool name straight
-// to the tool check of the planner: only OpenTofu passes.
-func TestCheckRunnerToolRefusesToolsWithoutRunner(t *testing.T) {
+func TestCheckRunnerTool(t *testing.T) {
 	t.Parallel()
 
-	if err := checkRunnerTool("opentofu"); err != nil {
-		t.Fatalf("checkRunnerTool(opentofu) = %v, want nil", err)
+	for _, tool := range []string{"opentofu", "pulumi"} {
+		if err := checkRunnerTool(tool, job.OperationPlan); err != nil {
+			t.Errorf("checkRunnerTool(%q, plan) = %v, want nil", tool, err)
+		}
 	}
 
-	for _, tool := range []string{"pulumi", "Pulumi", "OpenTofu", "terraform", "opentofu-x", "", "opentofu\n"} {
-		if err := checkRunnerTool(tool); !errors.Is(err, job.ErrUnsupported) {
-			t.Errorf("checkRunnerTool(%q) = %v, want ErrUnsupported", tool, err)
+	for _, tool := range []string{"Pulumi", "OpenTofu", "terraform", "opentofu-x", "", "opentofu\n"} {
+		if err := checkRunnerTool(tool, job.OperationPlan); !errors.Is(err, job.ErrUnsupported) {
+			t.Errorf("checkRunnerTool(%q, plan) = %v, want ErrUnsupported", tool, err)
+		}
+	}
+
+	for _, op := range []job.Operation{job.OperationApply, job.OperationDestroy} {
+		if err := checkRunnerTool("pulumi", op); !errors.Is(err, job.ErrUnsupported) {
+			t.Errorf("checkRunnerTool(pulumi, %s) = %v, want ErrUnsupported", op, err)
 		}
 	}
 }
 
-// TestPlannerRefusesAPulumiStack proves that the planner refuses a plan and a
-// drift check of a Pulumi stack because of its tool, before it reads the code
-// location or the pools. No runner runs the Pulumi CLI yet.
-func TestPlannerRefusesAPulumiStack(t *testing.T) {
+func TestPlannerRefusesPulumiDriftCheck(t *testing.T) {
 	t.Parallel()
 
 	unit := testUnit(t, "pulumi", "web/prod")
+	req := driftRequest(unit)
+	_, err := jobPlanner{pools: nil, connections: nil}.Plan(t.Context(), unit, &req)
+	if !errors.Is(err, job.ErrUnsupported) || !strings.Contains(err.Error(), "refresh") {
+		t.Fatalf("Plan(pulumi, drift-check) = %v, want a refusal that names refresh", err)
+	}
+}
 
-	// With no location, a planner without the tool check would refuse the
-	// plan for the missing location, not for the tool.
-	var noLocation job.Location
+func TestPlannerPulumiStackChecksLocation(t *testing.T) {
+	t.Parallel()
 
-	for _, req := range []job.StartRequest{plannerRequest(unit), driftRequest(unit)} {
-		req.Location = noLocation
+	unit := testUnit(t, "pulumi", "web/prod")
+	req := plannerRequest(unit)
+	req.Location = job.Location{
+		Connection: "", Repository: "", Ref: "", Directory: "", Revision: "",
+	}
 
-		_, err := jobPlanner{pools: nil, connections: nil}.Plan(t.Context(), unit, &req)
-		if !errors.Is(err, job.ErrUnsupported) || !strings.Contains(err.Error(), "jobs of the tool") {
-			t.Errorf("Plan(pulumi, %s) = %v, want the ErrUnsupported refusal of the tool", req.Operation, err)
-		}
+	_, err := jobPlanner{pools: nil, connections: nil}.Plan(t.Context(), unit, &req)
+	if !errors.Is(err, job.ErrUnsupported) || !strings.Contains(err.Error(), "the unit has no code location") {
+		t.Errorf("Plan(pulumi, plan) = %v, want the ErrUnsupported refusal of the location", err)
 	}
 }
 

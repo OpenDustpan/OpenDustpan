@@ -1052,7 +1052,7 @@ func (p jobPlanner) Plan(ctx context.Context, unit identity.Object, req *job.Sta
 		return job.Spec{}, err
 	}
 
-	err = checkRunnerTool(unit.Tool())
+	err = checkRunnerTool(unit.Tool(), req.Operation)
 	if err != nil {
 		return job.Spec{}, err
 	}
@@ -1113,17 +1113,12 @@ func startsOnRunner(op job.Operation) bool {
 	return op == job.OperationPlan || op == job.OperationApply || op == job.OperationDestroy
 }
 
-// checkRunnerTool returns job.ErrUnsupported for a tool whose jobs this server
-// does not start on a runner. Only OpenTofu jobs start: the e2e suite drives
-// a runner that runs the OpenTofu CLI, and no runner runs the Pulumi CLI yet.
-// Without this refusal a Pulumi job would wait as dispatched until the
-// dispatch timeout expires it, and the caller would not know. The Pulumi
-// steps (planSteps, applySteps, destroySteps) stay for the change that lifts
-// this refusal.
-func checkRunnerTool(tool string) error {
-	if tool != opentofuTool {
-		return fmt.Errorf("%w: this server does not start jobs of the tool %q on runners yet", job.ErrUnsupported,
-			tool)
+// checkRunnerTool returns job.ErrUnsupported for a tool and operation this
+// server does not start on a runner. The e2e suite drives OpenTofu and Pulumi
+// plans with their CLIs. The server checks the apply prerequisites separately.
+func checkRunnerTool(tool string, op job.Operation) error {
+	if tool != opentofuTool && (tool != pulumiTool || op != job.OperationPlan) {
+		return fmt.Errorf("%w: this server does not start %q jobs for %q on runners", job.ErrUnsupported, op, tool)
 	}
 
 	return nil
