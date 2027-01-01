@@ -205,7 +205,8 @@ func TestApplyClaimGateOverRealRegistry(t *testing.T) {
 		Manual:        nil,
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: nil,
-		Now:           nil,
+		Clock:         nil,
+		Now:           time.Now,
 		Lease:         0,
 	})
 	if err != nil {

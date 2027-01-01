@@ -588,8 +588,8 @@ func portableInt(t *testing.T, row map[string]any, name string) int64 {
 // normalizedRestoredRows returns the rows of a table with the normalization
 // that a restore applies: a workspace lock is released, and the
 // client-encryption bit of a state version is cleared. It takes out the audit
-// entries that a restore writes for the sessions that it ended and for the
-// runners that it left active.
+// entries that a restore writes for the sessions that it ended, for the
+// runners that it left active and for the fresh issuer keys.
 func normalizedRestoredRows(table string, rows []map[string]any) []map[string]any {
 	switch table {
 	case "workspaces", "inventory":

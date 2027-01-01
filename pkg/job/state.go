@@ -227,6 +227,11 @@ const (
 	// that changes. No step ran under that claim. The job goes back to queued,
 	// and the phase dispatches again when the freeze or the lock ends.
 	EventHold Event = "hold"
+	// EventDefer: the server cannot decide about a claim now, for example because
+	// a storage does not answer. No step ran under that claim. The phase stays
+	// dispatched, and its operation runs again after a pause. The reason of the job
+	// says why it waits.
+	EventDefer Event = "defer"
 	// EventReplan: the plan of the next apply phase is stale. The job goes
 	// back to the plan phase, which plans again and asks for approval again.
 	EventReplan Event = "replan"
@@ -274,6 +279,7 @@ func Events() []Event {
 		EventClaim,
 		EventRelease,
 		EventHold,
+		EventDefer,
 		EventReplan,
 		EventPhaseDone,
 		EventLastPhaseDone,
@@ -319,6 +325,9 @@ var transitions = map[State]map[Event]State{
 	StateDispatched: {
 		EventClaim: StateRunning,
 		EventHold:  StateQueued,
+		// The operation waits for its next try. The time in this state goes on, so
+		// the dispatch timeout still ends the job.
+		EventDefer: StateDispatched,
 		// Job.Next gives StateFailed when an earlier claim began a change.
 		EventCancel: StateCanceled,
 		EventExpire: StateExpired,
@@ -335,6 +344,7 @@ var transitions = map[State]map[Event]State{
 		EventClaim:         StateRunning,
 		EventRelease:       StateDispatched,
 		EventHold:          StateQueued,
+		EventDefer:         StateDispatched,
 		EventPhaseDone:     StateQueued,
 		EventLastPhaseDone: StateSucceeded,
 		EventDelivered:     StateAwaitingState,

@@ -162,6 +162,25 @@ The server refuses an upload in these cases:
 
 The other checks of a state upload stay, for example the size limit.
 
+After a restore of a portable backup, the server does not know whether the client
+encrypted a state. The first claim of an apply reads the stored state to find out, and
+the server keeps the answer.
+
+If the storage does not answer, the job stays dispatched, and its `reason` says why it
+waits. The server tries again after 30 seconds, then after 1, 2, 4 and 8 minutes. The
+other jobs of the pool run during that time. When the storage hangs, each try can delay
+the request of the runner for up to 10 seconds. After 6 failed tries, which take about 15
+minutes, the job fails before a provider call: check the storage, the database and the
+key service, and start a new job.
+
+If the state is lost, damaged or sealed with another key, the job fails at the first try.
+Restore the state or its key, and start a new job. If you cannot restore it, store a
+changed state one time with OpenTofu on a computer, for example with an apply that adds
+an output, and then start a new job. An apply with no change stores nothing. If the
+runner ends its poll during the read, the phase waits for the next poll. If the server
+finds that the client encrypted the state, the claim goes on, and the state follows the
+rule above: the server stores its exact bytes and serial.
+
 Applies on one workspace run one after the other for now, also when their plans
 change different resources. This also holds between a job and the local wrapper: a
 live claim of the wrapper on any address blocks the job, and the claim of the job

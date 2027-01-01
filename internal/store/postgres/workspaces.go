@@ -1195,9 +1195,7 @@ func finalizeInTx(
 // This check does not rely on the service; it stays so that a claim that
 // registers after that read still stops the commit.
 func passStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionRow, force bool) error {
-	held, err := q.GetLiveStrictClaimOfWorkspace(ctx, db.GetLiveStrictClaimOfWorkspaceParams{
-		WorkspaceID: row.WorkspaceID, NowMs: row.FinalizedAtMs,
-	})
+	held, err := q.GetLiveStrictClaimOfWorkspace(ctx, row.WorkspaceID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -2071,6 +2069,33 @@ func lostWorkspaceSave(ctx context.Context, q *db.Queries, id string) error {
 	}
 
 	return workspace.ErrConcurrentModification
+}
+
+// RecordClientEncrypted implements workspace.StateStore: it stores the bit of sv in one
+// fenced transaction when the row has none. Another row, another content or a row with a
+// bit matches nothing and stays.
+func (s *Store) RecordClientEncrypted(
+	ctx context.Context, sv workspace.StateVersion, fence namespace.Fence,
+) error {
+	if !sv.ClientEncrypted.Known() {
+		return fmt.Errorf("record the client encryption of %s: %w", sv.ID, workspace.ErrInvalidState)
+	}
+
+	encrypted := sv.ClientEncrypted.Encrypted()
+
+	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+		_, err := q.SetClientEncrypted(ctx, db.SetClientEncryptedParams{
+			ClientEncrypted: clientEncryptedColumn(&encrypted),
+			ID:              sv.ID.String(),
+			WorkspaceID:     sv.Workspace.String(),
+			ContentKey:      sv.Content.String(),
+		})
+		if err != nil {
+			return fmt.Errorf("record the client encryption of %s: %w", sv.ID, err)
+		}
+
+		return nil
+	})
 }
 
 // DiscardStateVersion implements workspace.StateStore: it deletes the pending

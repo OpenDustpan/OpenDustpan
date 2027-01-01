@@ -1,6 +1,8 @@
 package dustpan_test
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -118,7 +121,7 @@ func TestApplyJobLayerDenialAuditedThroughWiring(t *testing.T) {
 		claimer *job.DurableClaimer
 	)
 
-	opts := runnerOptions(t, "https://dustpan.test/",
+	opts := runnerOptions(t,
 		withRunnerStores,
 		func(s *sqlite.Store) dustpan.Option {
 			store = s
@@ -164,5 +167,78 @@ func TestApplyJobLayerDenialAuditedThroughWiring(t *testing.T) {
 
 	if denied := deniedApplyEntries(t, store); len(denied) != 1 || denied[0].JobID != string(stored.ID) {
 		t.Fatalf("denial entries = %+v, want one for job %s", denied, stored.ID)
+	}
+}
+
+// unknownEncryptionJobs is a job store that refuses each claim of a phase, because it
+// does not know whether the client encrypted the state. It counts the claims.
+type unknownEncryptionJobs struct {
+	job.Store
+
+	claims *atomic.Int32
+}
+
+// Apply implements job.Store.
+func (s unknownEncryptionJobs) Apply(
+	ctx context.Context, change job.Change, fence namespace.Fence, entries []audit.Entry,
+) (job.Job, error) {
+	if change.Event == job.EventClaim {
+		s.claims.Add(1)
+
+		return job.Job{}, job.ErrStateEncryptionUnknown
+	}
+
+	return s.Store.Apply(ctx, change, fence, entries)
+}
+
+// TestEncryptionFinderThroughWiring proves that the claimer that the server wires looks
+// for a missing encryption record: the read of the workspace gives no error, so the
+// claimer tries the refused claim one more time. It fails when the server does not give
+// the finder to the claimer.
+func TestEncryptionFinderThroughWiring(t *testing.T) {
+	t.Parallel()
+
+	var (
+		store   *sqlite.Store
+		claimer *job.DurableClaimer
+		claims  atomic.Int32
+	)
+
+	opts := runnerOptions(t,
+		withRunnerStores,
+		func(s *sqlite.Store) dustpan.Option {
+			store = s
+
+			return dustpan.WithJobStore(s.Jobs())
+		},
+		func(s *sqlite.Store) dustpan.Option {
+			return dustpan.WithJobClaimer(func(job.GateGuard) job.Claimer {
+				jobs := unknownEncryptionJobs{Store: s.Jobs(), claims: &claims}
+				claimer = job.NewClaimer(jobs, s.DurableOperations(), s, jobtest.NoGates{})
+
+				return claimer
+			})
+		},
+	)
+
+	srv, err := dustpan.NewServer(opts...)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	startedHandler(t, srv)
+
+	if claimer == nil || store == nil {
+		t.Fatal("the server did not build the claimer and the store")
+	}
+
+	storeWiringJob(t, store)
+
+	_, err = claimer.Claim(t.Context(), job.ClaimRequest{
+		Owner: "builder-1", Kinds: []durable.Kind{job.RunnerKind("ci")}, MaxVersions: nil, Lease: time.Minute,
+		Labels: nil,
+	})
+	if n := claims.Load(); n != 2 {
+		t.Fatalf("the claimer tried the claim %d times (%v), want 2", n, err)
 	}
 }

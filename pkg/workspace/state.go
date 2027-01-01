@@ -44,6 +44,9 @@ var (
 	// reordered, extended or tampered. It deliberately says no more: the
 	// error holds no key, scope or content.
 	ErrSealedContent = errors.New("cannot open sealed state")
+	// ErrContentUnusable reports stored state that cannot answer a question about its
+	// content, also at a later try: it is lost or damaged, or no key opens it.
+	ErrContentUnusable = errors.New("the stored state is not usable")
 	// ErrUnsealedState reports a state version that is not sealed. Every
 	// stored version is sealed, so an import with a plain row fails.
 	ErrUnsealedState = errors.New("state version is not sealed")

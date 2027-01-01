@@ -23,14 +23,14 @@ import (
 const runnerAdminToken = "runner-admin-token-0123456789abcdef"
 
 // runnerOptions returns the options of a server over a SQLite store with the
-// namespace acme. The public URL is publicURL. Each extra builds an option
-// from the store, for example the runner stores.
+// namespace acme. Each extra builds an option from the store, for example the
+// runner stores.
 func runnerOptions(
-	t *testing.T, publicURL string, extra ...func(st *sqlite.Store) dustpan.Option,
+	t *testing.T, extra ...func(st *sqlite.Store) dustpan.Option,
 ) []dustpan.Option {
 	t.Helper()
 
-	return runnerOptionsOn(t, openSQLite(t), publicURL, extra...)
+	return runnerOptionsOn(t, openSQLite(t), "https://dustpan.test/", extra...)
 }
 
 func runnerOptionsOn(
@@ -125,7 +125,7 @@ type claimerWithNoBlock struct {
 func TestRunnerWiringRefusesAClaimerThatCannotBlock(t *testing.T) {
 	t.Parallel()
 
-	opts := runnerOptions(t, "https://dustpan.test/",
+	opts := runnerOptions(t,
 		withRunnerStores,
 		func(s *sqlite.Store) dustpan.Option { return dustpan.WithJobStore(s.Jobs()) },
 		func(s *sqlite.Store) dustpan.Option {
@@ -157,7 +157,7 @@ type claimerWithNoGate struct {
 func TestRunnerWiringRefusesAClaimerWithNoApplyGate(t *testing.T) {
 	t.Parallel()
 
-	opts := runnerOptions(t, "https://dustpan.test/",
+	opts := runnerOptions(t,
 		withRunnerStores,
 		func(s *sqlite.Store) dustpan.Option { return dustpan.WithJobStore(s.Jobs()) },
 		func(s *sqlite.Store) dustpan.Option {

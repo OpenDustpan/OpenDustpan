@@ -1914,6 +1914,14 @@ ORDER BY upload_expires_at_ms ASC, id ASC;
 DELETE FROM state_versions
 WHERE id = ? AND status = 'pending';
 
+-- name: SetClientEncrypted :execrows
+-- Records the client-encryption bit of a finalized version whose bit is not known.
+-- The content key ties the bit to the content that the server read. A version with a
+-- bit matches no row, so a known bit never changes.
+UPDATE state_versions
+SET client_encrypted = @client_encrypted
+WHERE id = @id AND workspace_id = @workspace_id AND status = 'finalized' AND content_key = @content_key AND client_encrypted IS NULL;
+
 -- name: SetPendingContentKey :execrows
 -- Notes one upload attempt on a pending version. A finalized version
 -- matches no row, so a late attempt reports no change.
@@ -5779,14 +5787,14 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = ? WHERE id = ? AND st
 -- write of the job.
 SELECT id, job_id, strict_case, last_client_serial FROM workspace_claims
 WHERE workspace_id = sqlc.arg(workspace_id) AND strict_case <> '' AND state = 'accepted'
-  AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > sqlc.arg(now_ms))
+  AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER))
 ORDER BY seq LIMIT 1;
 
 -- name: GetLiveClaimOfStateVersion :one
 -- The ID of the claim when it is live for the state version: it is on the
 -- workspace of the version, its job is the origin job of the version and is
 -- not empty, it is accepted, and it has no lease or a lease that ends after
--- now_ms. Any other claim gives no row. client_serial is the serial that the
+-- the time of the database. Any other claim gives no row. client_serial is the serial that the
 -- client declared: the version is still pending. last_client_serial is -1
 -- before the first upload of the claim, and base_serial is -1 when the base is
 -- not a finalized version of the workspace.
@@ -5795,12 +5803,15 @@ SELECT c.id, c.base, c.no_state, c.strict_case, c.job_id, v.holder, v.origin_att
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 LEFT JOIN state_versions AS b ON b.id = c.base AND b.workspace_id = c.workspace_id AND b.status = 'finalized'
 WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
-  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms));
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER));
 
--- name: GetWorkspaceCurrentVersionID :one
--- The ID of the current state version of a workspace, or empty for none. The
--- claim transaction reads it under the claim lock.
-SELECT current_state_version_id FROM workspaces WHERE id = ?;
+-- name: GetWorkspaceCurrentVersionBit :one
+-- The ID of the current state version of a workspace, or empty for none, and the
+-- client-encryption bit of that version. The claim transaction reads it under the
+-- claim lock.
+SELECT w.current_state_version_id, sv.client_encrypted
+FROM workspaces AS w LEFT JOIN state_versions AS sv ON sv.id = w.current_state_version_id AND sv.workspace_id = w.id
+WHERE w.id = ?;
 
 -- name: InsertWorkspaceClaim :exec
 -- The sequence number is the next one of the workspace. The caller holds the
