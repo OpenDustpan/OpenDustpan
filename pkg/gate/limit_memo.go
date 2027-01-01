@@ -28,6 +28,19 @@ func WithLimitMemo(ctx context.Context) context.Context {
 	return context.WithValue(ctx, limitMemoKey{}, &limitMemo{noneAt: time.Time{}, mu: sync.Mutex{}})
 }
 
+// ForgetLimitMemo drops the answer that no access limit exists. A check after
+// the request body must see a first limit added while the body arrived.
+func ForgetLimitMemo(ctx context.Context) {
+	memo, ok := ctx.Value(limitMemoKey{}).(*limitMemo)
+	if !ok || memo == nil {
+		return
+	}
+
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	memo.noneAt = time.Time{}
+}
+
 // WithoutLimitMemo returns a context whose access checks always ask, under a
 // context that may keep the answer.
 func WithoutLimitMemo(ctx context.Context) context.Context {

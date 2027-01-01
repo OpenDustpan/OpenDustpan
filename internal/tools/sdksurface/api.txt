@@ -5539,6 +5539,7 @@ func pkg/gate.CollectionScope(ns pkg/namespace.Name, c pkg/collection.Name) pkg/
 func pkg/gate.DecisionPoints() []pkg/gate.DecisionPoint
 func pkg/gate.DefaultRequirement() pkg/gate.RequirementName
 func pkg/gate.DefaultRequirements(defaults []pkg/gate.ApprovalDefault) ([]pkg/gate.Requirement, error)
+func pkg/gate.ForgetLimitMemo(ctx context.Context)
 func pkg/gate.GroupsOf(point pkg/gate.DecisionPoint) []pkg/gate.Group
 func pkg/gate.HeldLockChanges(id pkg/gate.ID, locks []string) []pkg/audit.Change
 func pkg/gate.InstallationScope() pkg/gate.Scope
