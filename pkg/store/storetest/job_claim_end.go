@@ -158,7 +158,7 @@ func claimedJob(
 		AgentMode:  "",
 		BreakGlass: nil,
 		Trigger:    nil,
-		Intent:     nil, Cleanup: nil,
+		Intent:     nil, NoPush: nil, Cleanup: nil,
 		Delivery:         nil,
 		Closed:           nil,
 		Verification:     job.VerificationNone,

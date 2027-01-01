@@ -105,6 +105,10 @@ type OperationEnd struct {
 	// refusal, which keeps an earlier one. Only EndRelease with a
 	// Refusal accepts it.
 	Avoid *durable.Avoidance
+	// NoPush is the cause of a direct push that made no commit, or empty. The store
+	// writes Job.NoPush with it in the transaction of the end (RecordNoPush). Only
+	// DurableClaimer.EndWithoutPush sets it.
+	NoPush NoPushCause
 	// Reported is true for the end that the holder of the claim reported as
 	// the result of the phase. Only such an end can confirm a change. Each
 	// other end of a phase that began a change leaves the change hold of the
@@ -121,7 +125,7 @@ type OperationEnd struct {
 // Validate returns ErrInvalid for an end that names no operation, no owner or
 // no token, or a kind that is unknown, for a delay that its kind cannot have, for a
 // Refusal that does not count as a refusal, and for an Avoid on another end than a
-// refused release.
+// refused release, or for an invalid NoPush.
 func (e *OperationEnd) Validate() error {
 	if err := e.UnstoredState.Validate(); err != nil {
 		return err
@@ -138,11 +142,11 @@ func (e *OperationEnd) Validate() error {
 	if e.Delay != 0 {
 		return e.validateDelay()
 	}
-	if e.Avoid != nil {
+	if e.Avoid != nil && e.NoPush == "" {
 		return e.validateAvoid()
 	}
 
-	return nil
+	return e.checkNoPush()
 }
 
 // Refuse returns refusals with the refusal of e at the end, at the time now of the
@@ -166,6 +170,8 @@ func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
 	return append(out, last)
 }
 
+// validateClaim returns ErrInvalid for an end that names no operation, no owner
+// or no token.
 func (e *OperationEnd) validateClaim() error {
 	if e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0 {
 		return fmt.Errorf("%w: the end of an operation needs a claim with an operation, an owner and a token",
@@ -187,7 +193,8 @@ func (e *OperationEnd) validateKind() error {
 // cannot have. The store applies one rule to the operation: of a delay and an Avoid, one
 // would get lost.
 func (e *OperationEnd) validateDelay() error {
-	if e.Delay < 0 || e.Delay > MaxPostpone || e.Kind != EndRelease || e.Refusal != "" || e.Avoid != nil {
+	if e.Delay < 0 || e.Delay > MaxPostpone || e.Kind != EndRelease || e.Refusal != "" || e.Avoid != nil ||
+		e.NoPush != "" {
 		return fmt.Errorf("%w: the end %q of operation %s cannot have a delay of %s", ErrInvalid, e.Kind,
 			e.Claim.Operation, e.Delay)
 	}

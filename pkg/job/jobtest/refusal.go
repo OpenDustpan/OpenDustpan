@@ -92,6 +92,7 @@ func testRefusalOnOtherEvent(t *testing.T, h Harness) {
 		Avoid:         nil,
 		Failure:       durable.Failure{Message: "", Final: false, RetryAfter: 0},
 		UnstoredState: nil,
+		NoPush:        "",
 	}
 
 	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrInvalid) {

@@ -1630,9 +1630,11 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return err
 	}
 
-	if c.Approval != nil && next.Current < len(next.Phases) {
-		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
+	if err := job.RecordNoPush(next, c, now); err != nil {
+		return fmt.Errorf("record a push with no commit: %w", err)
 	}
+
+	addApproval(next, c)
 
 	if err := checkGates(next, c.Event); err != nil {
 		return err
@@ -1642,8 +1644,8 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return m.dispatch(ctx, next, c, now)
 	}
 
-	if c.Event == job.EventClaim && next.Current < len(next.Phases) {
-		if err := m.checkPhaseClaim(next, now); err != nil {
+	if c.Event == job.EventClaim {
+		if err := m.checkClaimPhase(next, now); err != nil {
 			return err
 		}
 	}
@@ -1653,6 +1655,22 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 	}
 
 	return nil
+}
+
+// addApproval appends the approval of c to the current phase of next.
+func addApproval(next *job.Job, c *job.Change) {
+	if c.Approval != nil && next.Current < len(next.Phases) {
+		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
+	}
+}
+
+// checkClaimPhase checks the claim of the current phase of next.
+func (m *memDB) checkClaimPhase(next *job.Job, now time.Time) error {
+	if next.Current >= len(next.Phases) {
+		return nil
+	}
+
+	return m.checkPhaseClaim(next, now)
 }
 
 // checkPhaseClaim checks the manual lock and the freeze for a claim of a phase that

@@ -334,6 +334,7 @@ func endOf(c job.PhaseClaim, kind job.EndKind) *job.OperationEnd {
 		Avoid:         nil,
 		Failure:       durable.Failure{Message: "late", Final: true, RetryAfter: 0},
 		UnstoredState: nil,
+		NoPush:        "",
 	}
 }
 

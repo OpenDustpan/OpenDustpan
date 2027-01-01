@@ -88,6 +88,7 @@ func (c *DurableClaimer) waitUnread(ctx context.Context, h *heldError) bool {
 			Reported:      false,
 			LeaseLost:     false,
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 	}, h.unread.fence, entries)
 	if err != nil {
