@@ -153,6 +153,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a handoff token needs a live claim of the pool", testHandoffTokenClaim},
 		{"a handoff token is only for a claim of its own runner", testHandoffTokenOwner},
 		{"a new handoff token replaces the old one until a session opens", testHandoffTokenReplace},
+		{"a refused replacement of a handoff token changes nothing", testHandoffTokenReplaceRefused},
 		{"a handoff token of one kind opens only a session of that kind", testSessionKindOwn},
 		{"a session of one kind per claim, and a second one is a conflict", testSessionKindOnePerKind},
 		{"conditional nonce admission checks replay and rolls back refusal", testConditionalNonce},
