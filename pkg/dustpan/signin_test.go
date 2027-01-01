@@ -172,8 +172,15 @@ func TestRunRefusesAnotherIssuer(t *testing.T) {
 func ldapBindServer(t *testing.T, st *sqlite.Store, url string) *dustpan.Server {
 	t.Helper()
 
+	return ldapBindServerWith(t, st, url, "")
+}
+
+// ldapBindServerWith is ldapBindServer with the subject attribute subject.
+func ldapBindServerWith(t *testing.T, st *sqlite.Store, url, subject string) *dustpan.Server {
+	t.Helper()
+
 	p := ldapProvider()
-	p.URL = url
+	p.URL, p.Subject = url, subject
 
 	opts := append(auditSinkServerOptions(t, st),
 		dustpan.WithPublicURL("https://dustpan.example"), dustpan.WithLDAPProvider(p))
@@ -218,6 +225,57 @@ func TestStartRefusesAnotherLDAPDirectory(t *testing.T) {
 	}
 }
 
+// checkOtherSubjectRefused starts twice with the subject attribute first and checks
+// that a start with other is refused with both values.
+func checkOtherSubjectRefused(t *testing.T, url, first, other string) {
+	t.Helper()
+
+	st := openAuditStore(t)
+
+	for range 2 {
+		if err := ldapBindServerWith(t, st, url, first).Start(t.Context()); err != nil {
+			t.Fatalf("start with %q: %v", first, err)
+		}
+	}
+
+	err := ldapBindServerWith(t, st, url, other).Start(t.Context())
+	if err == nil || !errors.Is(err, session.ErrIssuerChanged) {
+		t.Fatalf("start with %q = %v, want ErrIssuerChanged", other, err)
+	}
+
+	for _, want := range []string{`"entryUUID"`, `"objectGUID"`, "--ldap-subject"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("start with %q = %q, want it to name %s", other, err, want)
+		}
+	}
+}
+
+// TestStartRefusesAnotherLDAPSubject proves that the first start records the
+// configured subject attribute, with entryUUID for an empty setting, and that a
+// start with the other attribute is refused with both values.
+func TestStartRefusesAnotherLDAPSubject(t *testing.T) {
+	t.Parallel()
+
+	const url = "ldaps://ldap.example.org"
+
+	for first, other := range map[string]string{"": "objectGUID", "entryUUID": "objectGUID", "objectGUID": "entryUUID"} {
+		t.Run("first "+first, func(t *testing.T) {
+			t.Parallel()
+
+			checkOtherSubjectRefused(t, url, first, other)
+		})
+	}
+
+	st := openAuditStore(t)
+	if err := ldapBindServerWith(t, st, url, "").Start(t.Context()); err != nil {
+		t.Fatalf("start with no attribute: %v", err)
+	}
+
+	if err := ldapBindServerWith(t, st, url, "entryUUID").Start(t.Context()); err != nil {
+		t.Errorf("start with the default attribute: %v", err)
+	}
+}
+
 // TestStartRefusesALostLDAPRecord proves that a start stops when a person of
 // an LDAP provider exists and the record of its directory does not, and that a
 // rebind lets the server start again.
@@ -245,7 +303,7 @@ func TestStartRefusesALostLDAPRecord(t *testing.T) {
 		t.Errorf("start with a lost record = %q, want it to name %s", err, want)
 	}
 
-	r, err := dirrebind.New("corp-ldap", "ldaps://ldap.example.org", "lost record", at)
+	r, err := dirrebind.New("corp-ldap", "ldaps://ldap.example.org", "entryUUID", "lost record", at)
 	if err != nil {
 		t.Fatalf("new rebind: %v", err)
 	}

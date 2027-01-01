@@ -190,6 +190,8 @@ func removesLastProvider(stored []session.ProviderConfig, id string) bool {
 	removes := false
 
 	for i := range stored {
+		// A provider with settings that nobody can read is no sign-in path, so it
+		// does not make the removal of another one safe.
 		if !stored[i].CanSignIn() {
 			continue
 		}

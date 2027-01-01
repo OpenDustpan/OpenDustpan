@@ -198,6 +198,17 @@ type adminFixture struct {
 func newAdminFixture(t *testing.T, static ...string) adminFixture {
 	t.Helper()
 
+	return newAdminFixtureWith(t, nil, static...)
+}
+
+// newAdminFixtureWith is newAdminFixture with the check of the LDAP providers.
+func newAdminFixtureWith(
+	t *testing.T,
+	check func(context.Context, session.ProviderConfig) error,
+	static ...string,
+) adminFixture {
+	t.Helper()
+
 	store := newMemProviderConfigs()
 	at := time.Date(2026, time.October, 16, 9, 0, 0, 0, time.UTC)
 
@@ -205,7 +216,7 @@ func newAdminFixture(t *testing.T, static ...string) adminFixture {
 		Store: store, Secrets: xorSealer{}, Now: func() time.Time { return at }, Static: static,
 		Guard: nil, Logger: slog.New(slog.DiscardHandler),
 		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil, Directory: check,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -231,14 +242,14 @@ func sessionCallerEntry() audit.Entry {
 
 func corpInput() session.ProviderInput {
 	return session.ProviderInput{
-		ID:                  "corp",
-		Mode:                "",
-		Issuer:              "https://idp.example/",
-		DisplayName:         "Corp",
-		ClientID:            "dustpan",
-		ClientSecret:        "client-secret-value",
-		Scopes:              []string{"profile", "email", "profile"},
-		OAuth:               noOAuth(),
+		ID:           "corp",
+		Mode:         "",
+		Issuer:       "https://idp.example/",
+		DisplayName:  "Corp",
+		ClientID:     "dustpan",
+		ClientSecret: "client-secret-value",
+		Scopes:       []string{"profile", "email", "profile"},
+		Directory:    nil, OAuth: noOAuth(),
 		CASServerURL:        "",
 		CASSubjectAttribute: "",
 		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
@@ -369,13 +380,13 @@ func TestProviderAdminUpdate(t *testing.T) {
 	name, secret, disabled := "Corp SSO", "new-secret", false
 
 	p, _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", session.ProviderChange{
-		Mode:                nil,
-		Issuer:              nil,
-		DisplayName:         &name,
-		ClientID:            nil,
-		ClientSecret:        &secret,
-		Scopes:              nil,
-		OAuth:               noOAuthChange(),
+		Mode:         nil,
+		Issuer:       nil,
+		DisplayName:  &name,
+		ClientID:     nil,
+		ClientSecret: &secret,
+		Scopes:       nil,
+		Directory:    nil, OAuth: noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
 		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
@@ -395,13 +406,13 @@ func TestProviderAdminUpdate(t *testing.T) {
 	checkUpdateEntry(t, f.store.entries[1], name)
 
 	stale := session.ProviderChange{
-		Mode:                 nil,
-		Issuer:               nil,
-		DisplayName:          &name,
-		ClientID:             nil,
-		ClientSecret:         nil,
-		Scopes:               nil,
-		OAuth:                noOAuthChange(),
+		Mode:         nil,
+		Issuer:       nil,
+		DisplayName:  &name,
+		ClientID:     nil,
+		ClientSecret: nil,
+		Scopes:       nil,
+		Directory:    nil, OAuth: noOAuthChange(),
 		CASServerURL:         nil,
 		CASSubjectAttribute:  nil,
 		HeaderPreset:         nil,
@@ -429,13 +440,13 @@ func TestProviderAdminUpdate(t *testing.T) {
 	}{{&same, nil}, {&moved, session.ErrIssuerChanged}} {
 		current := f.store.providers["corp"].Version
 		c := session.ProviderChange{
-			Mode:                nil,
-			Issuer:              tc.issuer,
-			DisplayName:         nil,
-			ClientID:            nil,
-			ClientSecret:        nil,
-			Scopes:              nil,
-			OAuth:               noOAuthChange(),
+			Mode:         nil,
+			Issuer:       tc.issuer,
+			DisplayName:  nil,
+			ClientID:     nil,
+			ClientSecret: nil,
+			Scopes:       nil,
+			Directory:    nil, OAuth: noOAuthChange(),
 			CASServerURL:        nil,
 			CASSubjectAttribute: nil,
 			HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
@@ -529,7 +540,7 @@ func TestProviderAdminCreateWithNoKeyBindsNothing(t *testing.T) {
 		Store: store, Secrets: failSealer{}, Now: time.Now, Static: nil,
 		Guard: nil, Logger: slog.New(slog.DiscardHandler),
 		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil, Directory: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -572,13 +583,13 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 		{
 			name: "disable only",
 			change: session.ProviderChange{
-				Mode:                nil,
-				Issuer:              nil,
-				DisplayName:         nil,
-				ClientID:            nil,
-				ClientSecret:        nil,
-				Scopes:              nil,
-				OAuth:               noOAuthChange(),
+				Mode:         nil,
+				Issuer:       nil,
+				DisplayName:  nil,
+				ClientID:     nil,
+				ClientSecret: nil,
+				Scopes:       nil,
+				Directory:    nil, OAuth: noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
 				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
@@ -592,13 +603,13 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 		{
 			name: "disable and rename",
 			change: session.ProviderChange{
-				Mode:                nil,
-				Issuer:              nil,
-				DisplayName:         &name,
-				ClientID:            nil,
-				ClientSecret:        nil,
-				Scopes:              nil,
-				OAuth:               noOAuthChange(),
+				Mode:         nil,
+				Issuer:       nil,
+				DisplayName:  &name,
+				ClientID:     nil,
+				ClientSecret: nil,
+				Scopes:       nil,
+				Directory:    nil, OAuth: noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
 				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
@@ -612,13 +623,13 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 		{
 			name: "disable and a new secret",
 			change: session.ProviderChange{
-				Mode:                nil,
-				Issuer:              nil,
-				DisplayName:         nil,
-				ClientID:            nil,
-				ClientSecret:        &secret,
-				Scopes:              nil,
-				OAuth:               noOAuthChange(),
+				Mode:         nil,
+				Issuer:       nil,
+				DisplayName:  nil,
+				ClientID:     nil,
+				ClientSecret: &secret,
+				Scopes:       nil,
+				Directory:    nil, OAuth: noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
 				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
@@ -632,13 +643,13 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 		{
 			name: "enable",
 			change: session.ProviderChange{
-				Mode:                nil,
-				Issuer:              nil,
-				DisplayName:         nil,
-				ClientID:            nil,
-				ClientSecret:        nil,
-				Scopes:              nil,
-				OAuth:               noOAuthChange(),
+				Mode:         nil,
+				Issuer:       nil,
+				DisplayName:  nil,
+				ClientID:     nil,
+				ClientSecret: nil,
+				Scopes:       nil,
+				Directory:    nil, OAuth: noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
 				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
@@ -686,7 +697,7 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 		Store: store, Secrets: xorSealer{},
 		Now: time.Now, Static: nil, Guard: path, Logger: slog.New(slog.DiscardHandler),
 		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil, Directory: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -701,7 +712,7 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 	for _, c := range []session.ProviderChange{
 		{
 			Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
-			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
+			Directory: nil, OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
 			HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
 			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: nil, Version: 1,
 		},
@@ -709,7 +720,7 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 			Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
 			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
 			HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
-			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: &off, Version: 2,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: &off, Version: 2, Directory: nil,
 		},
 	} {
 		if _, _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c, allowReach); err != nil {
@@ -856,7 +867,7 @@ func newAlertFixture(t *testing.T) alertFixture {
 		Store: store, Secrets: xorSealer{},
 		Now: time.Now, Static: nil, Guard: nil, Logger: slog.New(slog.NewJSONHandler(buf, nil)),
 		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil, Directory: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -922,7 +933,7 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 		HeaderTrustedProxies: nil,
 		AutoCreate:           nil,
 		Enabled:              nil,
-		Version:              0,
+		Version:              0, Directory: nil,
 	}
 
 	rename := none
@@ -987,7 +998,7 @@ func TestNewProviderAdminNeedsALogger(t *testing.T) {
 		Store:   newMemProviderConfigs(),
 		Secrets: xorSealer{}, Now: time.Now, Static: nil, Guard: nil, Logger: nil,
 		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil, Directory: nil,
 	})
 	if !errors.Is(err, session.ErrMissingDependency) {
 		t.Fatalf("provider admin with no logger = %v, want ErrMissingDependency", err)

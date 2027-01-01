@@ -2175,7 +2175,10 @@ CREATE TABLE sign_in_providers (
     header_signer_arn text DEFAULT ''::text NOT NULL,
     header_client_id text DEFAULT ''::text NOT NULL,
     header_trusted_proxies text DEFAULT '[]'::text NOT NULL,
-    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text, 'cas'::text, 'header'::text]))),
+    directory_url text DEFAULT ''::text NOT NULL,
+    directory_settings text DEFAULT ''::text NOT NULL,
+    CONSTRAINT sign_in_providers_directory CHECK ((((mode = 'ldap'::text) = (directory_url <> ''::text)) AND ((mode = 'ldap'::text) = (directory_settings <> ''::text)))),
+    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text, 'cas'::text, 'header'::text, 'ldap'::text]))),
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))
 );
 
@@ -3479,6 +3482,8 @@ CREATE UNIQUE INDEX sessions_digest ON sessions USING btree (digest);
 CREATE INDEX sessions_principal ON sessions USING btree (principal_id, created_at_ms DESC, id COLLATE "C" DESC);
 
 CREATE INDEX sign_in_failures_window_end ON sign_in_failures USING btree (window_end_ms);
+
+CREATE UNIQUE INDEX sign_in_providers_directory_url ON sign_in_providers USING btree (directory_url) WHERE (directory_url <> ''::text);
 
 CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs USING btree (job_id);
 

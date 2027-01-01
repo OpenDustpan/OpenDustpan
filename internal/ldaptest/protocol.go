@@ -164,8 +164,16 @@ func octets(p *ber.Packet) []byte {
 	return nil
 }
 
-// referralURL is the URL of each referral: the directory itself.
+// referralURL is the URL of each referral: the URL of SetReferral, or the
+// directory itself.
 func (s *Server) referralURL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.referral != "" {
+		return s.referral + "/ou=elsewhere," + BaseDN
+	}
+
 	return s.LDAPSURL() + "/ou=elsewhere," + BaseDN
 }
 
@@ -188,7 +196,8 @@ func (s *Server) bind(op *ber.Packet) *ber.Packet {
 		return result(appBindResponse, resultAuthNotSupported, "only simple binds", "")
 	}
 
-	if s.currentFault() == FaultBindReferral && !sameDN(dn, ServiceDN) {
+	service, fault := sameDN(dn, ServiceDN), s.currentFault()
+	if fault == FaultBindReferral && !service || fault == FaultServiceBindReferral && service {
 		return result(appBindResponse, resultReferral, "bind elsewhere", s.referralURL())
 	}
 

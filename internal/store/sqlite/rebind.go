@@ -19,9 +19,14 @@ var _ dirrebind.Store = (*Store)(nil)
 
 // insertBinding records the binding of the provider id when it has none. It
 // refuses each binding when a principal of id signed in before: the record was
-// then lost, or an account with the prefix of id signed in another way. The count
-// and the insert run in the transaction of q.
+// then lost, or an account with the prefix of id signed in another way. It refuses
+// the directory of another stored provider. The reads and the insert run in the
+// transaction of q.
 func insertBinding(ctx context.Context, q *db.Queries, id, binding string, at time.Time) error {
+	if err := bindingFree(ctx, q, id, binding); err != nil {
+		return err
+	}
+
 	_, err := q.GetOIDCProviderIssuer(ctx, id)
 	if err == nil {
 		// Another start wrote the record after the read of the caller.
@@ -136,7 +141,12 @@ func checkedRebind(
 		return dirrebind.Result{}, err
 	}
 
-	ended, err := rebindDirectory(ctx, q, r)
+	binding, err := r.Binding(record)
+	if err != nil {
+		return dirrebind.Result{}, err
+	}
+
+	ended, err := rebindDirectory(ctx, q, r, binding)
 	if err != nil {
 		return dirrebind.Result{}, err
 	}
@@ -162,12 +172,31 @@ func directoryRecord(ctx context.Context, q *db.Queries, id string) (dirrebind.R
 	}
 
 	if err == nil {
-		rec.StoredMode = session.ProviderMode(stored.Mode)
+		p := providerOf(&stored)
+
+		// The subject attribute of the people is in these settings, so a rebind
+		// cannot check it.
+		if p.SettingsRefused() {
+			return none, fmt.Errorf(
+				"%w: the server cannot read the settings of %s, so restore a backup, or disable the "+
+					"provider",
+				session.ErrInvalidProvider,
+				id,
+			)
+		}
+
+		rec.StoredMode, rec.StoredSubject = p.Mode, p.Binding().DirectorySubject
+		rec.StoredDirectory = p.Directory
 	}
 
 	rec.Principals, err = providerPrincipals(ctx, q, id)
 	if err != nil {
 		return none, err
+	}
+
+	rec.Memberships, err = q.CountProviderMemberships(ctx, id)
+	if err != nil {
+		return none, fmt.Errorf("count the memberships of the sign-in provider: %w", err)
 	}
 
 	return rec, nil
@@ -197,14 +226,19 @@ func reachHolders(ctx context.Context, q *db.Queries, id string) (providerHolder
 	return providerHolders{principals: principals, groups: groups}, nil
 }
 
-// rebindDirectory writes the new record of r and ends the sessions of its
+// rebindDirectory writes the new record binding of r and ends the sessions of its
 // provider. It returns the number of ended sessions.
-func rebindDirectory(ctx context.Context, q *db.Queries, r dirrebind.Rebind) (int64, error) {
+func rebindDirectory(ctx context.Context, q *db.Queries, r dirrebind.Rebind, binding string) (int64, error) {
 	err := q.SetOIDCProviderIssuer(ctx, db.SetOIDCProviderIssuerParams{
-		ProviderID: r.ID(), Issuer: r.Binding(), CreatedAtMs: codec.Millis(r.At()),
+		ProviderID: r.ID(), Issuer: binding, CreatedAtMs: codec.Millis(r.At()),
 	})
 	if err != nil {
 		return 0, fmt.Errorf("write the record of the sign-in provider: %w", err)
+	}
+
+	err = rebindStored(ctx, q, r)
+	if err != nil {
+		return 0, err
 	}
 
 	ended, err := q.EndSessionsWithSubjectPrefix(ctx, db.EndSessionsWithSubjectPrefixParams{
@@ -215,4 +249,31 @@ func rebindDirectory(ctx context.Context, q *db.Queries, r dirrebind.Rebind) (in
 	}
 
 	return ended, nil
+}
+
+// rebindStored gives the stored provider of r the new directory URL. A provider
+// of the configuration has no stored row, so nothing changes. Two rebinds to one
+// URL at the same time meet at the unique index. A URL that another ID has is
+// refused for each kind of provider.
+func rebindStored(ctx context.Context, q *db.Queries, r dirrebind.Rebind) error {
+	if err := directoryFree(ctx, q, r.ID(), r.URL()); err != nil {
+		return err
+	}
+
+	if err := recordFree(ctx, q, r.ID(), r.URL()); err != nil {
+		return err
+	}
+
+	_, err := q.RebindSignInProvider(ctx, db.RebindSignInProviderParams{
+		DirectoryUrl: r.URL(), UpdatedAtMs: codec.Millis(r.At()), ProviderID: r.ID(),
+	})
+	if isUniqueViolation(err) {
+		return fmt.Errorf("%w: sign-in provider %s cannot have it too", session.ErrDirectoryInUse, r.ID())
+	}
+
+	if err != nil {
+		return fmt.Errorf("write the directory of the sign-in provider: %w", err)
+	}
+
+	return nil
 }

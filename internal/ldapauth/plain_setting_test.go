@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/castest"
 	"opendustpan.org/opendustpan/internal/ldapauth"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/egress/plainconn"
@@ -222,4 +224,45 @@ func checkPlainOpen(t *testing.T, s setup, read plainconn.PlainRead, want error)
 	if got := s.dir.Connections(); got != 0 {
 		t.Fatalf("connections = %d after a refused plain connection, want 0", got)
 	}
+}
+
+// TestPlainNeedsALoopbackAddressNotAName proves that only a loopback IP address needs no
+// opt-in: a name such as localhost needs it, because its address can change.
+func TestPlainNeedsALoopbackAddressNotAName(t *testing.T) {
+	t.Parallel()
+
+	s := newSetup(t)
+
+	for url, want := range map[string]bool{
+		"ldap://127.0.0.1": false, "ldap://[::1]": false, "ldap://localhost": true, "ldap://dir.localhost": true,
+		"ldap://10.0.0.5": true, "ldap://dir.example.org": true, "ldaps://dir.example.org": false,
+	} {
+		cfg := s.configWith(func(c *ldapauth.Config) { c.URL, c.StartTLS = url, false })
+		if _, got := ldapauth.Plain(cfg); got != want {
+			t.Errorf("Plain(%s) = %t, want %t", url, got, want)
+		}
+	}
+}
+
+// TestALocalNameThatResolvesElsewhereIsRefused resolves a name below localhost to an
+// address that is not loopback. The dial guard refuses the connection with no TLS on
+// the resolved address, with the setting off, and before the connection opens.
+func TestALocalNameThatResolvesElsewhereIsRefused(t *testing.T) {
+	t.Parallel()
+
+	private := egress.Rules{Allow: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, LoopbackForTests: true}
+
+	var dialer net.Dialer
+
+	dialer.Resolver = castest.Resolver(t, []netip.Addr{netip.MustParseAddr("10.0.0.5")})
+	dialer.Control = ldapauth.DialControlForTest(private, ldapauth.PlainLoopbackOnlyForTest)
+
+	conn, err := dialer.DialContext(t.Context(), "tcp", "dir.localhost:389")
+	if err == nil {
+		if closeErr := conn.Close(); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
+	}
+
+	checkPlainRefusal(t, err, "10.0.0.5:389")
 }

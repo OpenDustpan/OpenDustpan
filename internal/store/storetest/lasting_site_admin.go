@@ -947,7 +947,7 @@ func corpProvider(enabled bool) session.ProviderConfig {
 		HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version:    1,
 		AutoCreate: true,
-		Enabled:    enabled,
+		Enabled:    enabled, Directory: nil,
 	}
 }
 

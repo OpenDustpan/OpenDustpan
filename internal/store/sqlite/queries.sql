@@ -4597,6 +4597,12 @@ WHERE pg.deleted_at_ms IS NULL
         AND substr(p.subject, 1, length(sqlc.arg('prefix'))) = sqlc.arg('prefix')))
 ORDER BY pg.id;
 
+-- name: CountProviderMemberships :one
+-- Counts the memberships that sign-ins through the provider gave and that did not
+-- end, also the suspended ones. A rebind keeps them.
+SELECT COUNT(*) FROM group_members m JOIN principals p ON p.id = m.principal_id
+WHERE m.source = 'ldap' AND m.source_id = sqlc.arg('provider_id') AND m.removed_at_ms IS NULL AND p.deleted_at_ms IS NULL;
+
 -- name: LockOIDCProviderIssuer :one
 -- The read of a rebind. The write transaction makes two rebinds run one after the other.
 SELECT issuer FROM oidc_providers WHERE provider_id = ?;
@@ -4788,8 +4794,8 @@ INSERT INTO sign_in_providers (
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
     username_claim, email_claim, cas_server_url, cas_subject_attribute,
     header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
-    header_client_id, header_trusted_proxies
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    header_client_id, header_trusted_proxies, directory_url, directory_settings
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING;
 
 -- name: GetSignInProvider :one
@@ -4797,7 +4803,7 @@ SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
     username_claim, email_claim, cas_server_url, cas_subject_attribute,
     header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
-    header_client_id, header_trusted_proxies
+    header_client_id, header_trusted_proxies, directory_url, directory_settings
 FROM sign_in_providers
 WHERE provider_id = ?;
 
@@ -4806,13 +4812,13 @@ SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
     username_claim, email_claim, cas_server_url, cas_subject_attribute,
     header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
-    header_client_id, header_trusted_proxies
+    header_client_id, header_trusted_proxies, directory_url, directory_settings
 FROM sign_in_providers
 ORDER BY provider_id;
 
 -- name: UpdateSignInProvider :execrows
 -- The update applies only to the version that the change read. The mode
--- never changes.
+-- never changes. A rebind alone changes the directory URL.
 UPDATE sign_in_providers
 SET issuer = sqlc.arg('issuer'), display_name = sqlc.arg('display_name'), client_id = sqlc.arg('client_id'),
     client_secret = sqlc.arg('client_secret'), scopes = sqlc.arg('scopes'),
@@ -4825,6 +4831,7 @@ SET issuer = sqlc.arg('issuer'), display_name = sqlc.arg('display_name'), client
     header_issuer = sqlc.arg('header_issuer'), header_audience = sqlc.arg('header_audience'),
     header_key_url = sqlc.arg('header_key_url'), header_signer_arn = sqlc.arg('header_signer_arn'),
     header_client_id = sqlc.arg('header_client_id'), header_trusted_proxies = sqlc.arg('header_trusted_proxies'),
+    directory_settings = sqlc.arg('directory_settings'),
     updated_at_ms = sqlc.arg('updated_at_ms'), version = sqlc.arg('version')
 WHERE provider_id = sqlc.arg('provider_id') AND version = sqlc.arg('version') - 1;
 
@@ -4837,13 +4844,42 @@ SET enabled = 0, updated_at_ms = CAST(sqlc.arg('updated_at_ms') AS INTEGER),
     version = CAST(sqlc.arg('version') AS INTEGER) + 1
 WHERE provider_id = sqlc.arg('provider_id') AND version = CAST(sqlc.arg('version') AS INTEGER);
 
+-- name: GetOtherDirectoryProvider :one
+-- The other stored provider that has the directory URL.
+SELECT provider_id FROM sign_in_providers
+WHERE directory_url = sqlc.arg('directory_url') AND provider_id <> sqlc.arg('provider_id')
+ORDER BY provider_id LIMIT 1;
+
+-- name: GetOtherDirectoryRecord :one
+-- Another provider ID that has a record of the directory, no stored provider and
+-- at least one principal: a provider of the configuration. binding is the record
+-- with no subject attribute, and prefix is the record up to that attribute. An ID
+-- with no principal does not count, because no person can get two accounts.
+SELECT r.provider_id FROM oidc_providers r
+WHERE (r.issuer = sqlc.arg('binding') OR substr(r.issuer, 1, length(sqlc.arg('prefix'))) = sqlc.arg('prefix'))
+  AND r.provider_id <> sqlc.arg('provider_id')
+  AND NOT EXISTS (SELECT 1 FROM sign_in_providers s WHERE s.provider_id = r.provider_id)
+  AND EXISTS (SELECT 1 FROM principals p WHERE substr(p.subject, 1, length(r.provider_id || ':')) = r.provider_id || ':')
+ORDER BY r.provider_id LIMIT 1;
+
+-- name: RebindSignInProvider :execrows
+-- Gives the stored LDAP provider the directory URL of a rebind. A provider of
+-- another mode does not change. The new version refuses each change that read the
+-- old URL.
+UPDATE sign_in_providers
+SET directory_url = sqlc.arg('directory_url'), updated_at_ms = CAST(sqlc.arg('updated_at_ms') AS INTEGER), version = version + 1
+WHERE provider_id = sqlc.arg('provider_id') AND mode = 'ldap';
+
 -- name: CountSignInProvider :one
 SELECT COUNT(*) FROM sign_in_providers WHERE provider_id = ?;
 
--- name: GetSignInProviderEnabled :one
--- Reads whether a stored provider is enabled, in the transaction that
--- inserts a session of it. SQLite has one writer, so no lock is needed.
-SELECT enabled FROM sign_in_providers WHERE provider_id = ?;
+-- name: GetSignInProviderState :one
+-- Reads the state of a stored provider and its record, in the transaction that
+-- inserts a session of it. SQLite has one writer, so no lock is needed. The
+-- record is empty when it is lost.
+SELECT p.enabled, p.version, COALESCE(r.issuer, '') AS binding
+FROM sign_in_providers p LEFT JOIN oidc_providers r ON r.provider_id = p.provider_id
+WHERE p.provider_id = ?;
 
 -- name: DeleteSignInProvider :execrows
 DELETE FROM sign_in_providers WHERE provider_id = ?;

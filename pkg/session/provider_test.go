@@ -39,10 +39,15 @@ func TestBindProviders(t *testing.T) {
 	ctx := t.Context()
 	store := &memoryProviders{err: nil, issuers: map[string]string{}}
 	corp := session.Provider{
-		ID:           "corp",
-		Issuer:       "https://idp.example",
-		UserinfoURL:  "",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+		ID:                  "corp",
+		Issuer:              "https://idp.example",
+		UserinfoURL:         "",
+		DirectoryURL:        "",
+		DirectorySubject:    "",
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		HeaderIssuer:        "",
+		HeaderKeySource:     "",
 	}
 
 	if err := session.BindProviders(ctx, store, []session.Provider{corp}, time.Now()); err != nil {
@@ -54,10 +59,15 @@ func TestBindProviders(t *testing.T) {
 	}
 
 	moved := session.Provider{
-		ID:           "corp",
-		Issuer:       "https://other.example",
-		UserinfoURL:  "",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+		ID:                  "corp",
+		Issuer:              "https://other.example",
+		UserinfoURL:         "",
+		DirectoryURL:        "",
+		DirectorySubject:    "",
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		HeaderIssuer:        "",
+		HeaderKeySource:     "",
 	}
 
 	err := session.BindProviders(ctx, store, []session.Provider{moved}, time.Now())
@@ -90,10 +100,15 @@ func TestBindProvidersNormalizesTheIssuer(t *testing.T) {
 	store := &memoryProviders{err: nil, issuers: map[string]string{}}
 
 	first := session.Provider{
-		ID:           "corp",
-		Issuer:       "https://IdP.Example/tenant/",
-		UserinfoURL:  "",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+		ID:                  "corp",
+		Issuer:              "https://IdP.Example/tenant/",
+		UserinfoURL:         "",
+		DirectoryURL:        "",
+		DirectorySubject:    "",
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		HeaderIssuer:        "",
+		HeaderKeySource:     "",
 	}
 	if err := session.BindProviders(ctx, store, []session.Provider{first}, time.Now()); err != nil {
 		t.Fatalf("first start: %v", err)
@@ -105,10 +120,10 @@ func TestBindProvidersNormalizesTheIssuer(t *testing.T) {
 
 	for _, issuer := range []string{"https://idp.example/tenant", "https://IDP.example/tenant/"} {
 		same := session.Provider{
-			ID:                  "corp",
-			Issuer:              issuer,
-			UserinfoURL:         "",
-			DirectoryURL:        "",
+			ID:           "corp",
+			Issuer:       issuer,
+			UserinfoURL:  "",
+			DirectoryURL: "", DirectorySubject: "",
 			CASServerURL:        "",
 			CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 		}
@@ -118,10 +133,15 @@ func TestBindProvidersNormalizesTheIssuer(t *testing.T) {
 	}
 
 	other := session.Provider{
-		ID:           "corp",
-		Issuer:       "https://idp.example/other",
-		UserinfoURL:  "",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+		ID:                  "corp",
+		Issuer:              "https://idp.example/other",
+		UserinfoURL:         "",
+		DirectoryURL:        "",
+		DirectorySubject:    "",
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		HeaderIssuer:        "",
+		HeaderKeySource:     "",
 	}
 	if err := session.BindProviders(ctx, store, []session.Provider{other}, time.Now()); !errors.Is(
 		err, session.ErrIssuerChanged,
@@ -155,10 +175,10 @@ func TestBindProvidersRefusesAnotherDirectory(t *testing.T) {
 
 	ldap := func(id, url string) session.Provider {
 		return session.Provider{
-			ID:                  id,
-			Issuer:              "",
-			UserinfoURL:         "",
-			DirectoryURL:        url,
+			ID:           id,
+			Issuer:       "",
+			UserinfoURL:  "",
+			DirectoryURL: url, DirectorySubject: "entryUUID",
 			CASServerURL:        "",
 			CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 		}
@@ -173,7 +193,7 @@ func TestBindProvidersRefusesAnotherDirectory(t *testing.T) {
 		"another host":                  {next: ldap("corp", "ldaps://ldap.other.example"), refused: true},
 		"another port":                  {next: ldap("corp", "ldaps://ldap.example.org:3636"), refused: true},
 		"another scheme":                {next: ldap("corp", "ldap://ldap.example.org"), refused: true},
-		"an OpenID issuer of that text": {next: session.Provider{ID: "corp", Issuer: "https://ldap.example.org", UserinfoURL: "", DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: ""}, refused: true},
+		"an OpenID issuer of that text": {next: session.Provider{ID: "corp", Issuer: "https://ldap.example.org", UserinfoURL: "", DirectoryURL: "", DirectorySubject: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: ""}, refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -213,10 +233,10 @@ func TestDirectoryChangedError(t *testing.T) {
 
 	ldap := func(url string) session.Provider {
 		return session.Provider{
-			ID:                  "corp",
-			Issuer:              "",
-			UserinfoURL:         "",
-			DirectoryURL:        url,
+			ID:           "corp",
+			Issuer:       "",
+			UserinfoURL:  "",
+			DirectoryURL: url, DirectorySubject: "entryUUID",
 			CASServerURL:        "",
 			CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 		}
@@ -275,10 +295,10 @@ func TestBindProvidersRefusesAnInvalidDirectoryURL(t *testing.T) {
 
 			store := &memoryProviders{err: nil, issuers: map[string]string{}}
 			p := session.Provider{
-				ID:                  "corp",
-				Issuer:              "",
-				UserinfoURL:         "",
-				DirectoryURL:        raw,
+				ID:           "corp",
+				Issuer:       "",
+				UserinfoURL:  "",
+				DirectoryURL: raw, DirectorySubject: "entryUUID",
 				CASServerURL:        "",
 				CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 			}
@@ -371,10 +391,10 @@ func TestBindProvidersStartsWithAnotherFormOfTheSameDirectory(t *testing.T) {
 
 	ldap := func(url string) session.Provider {
 		return session.Provider{
-			ID:                  "corp",
-			Issuer:              "",
-			UserinfoURL:         "",
-			DirectoryURL:        url,
+			ID:           "corp",
+			Issuer:       "",
+			UserinfoURL:  "",
+			DirectoryURL: url, DirectorySubject: "entryUUID",
 			CASServerURL:        "",
 			CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 		}
@@ -429,20 +449,20 @@ func TestDirectoryChangedErrorHidesTheRecordedRow(t *testing.T) {
 	withUser := fakecred.URL("ldaps", login, phrase, "old.example.org", "")
 
 	for name, row := range map[string]string{
-		"a row with user information":   "ldap:" + withUser,
-		"a row with a path and a query": "ldap:ldaps://old.example.org/dc=x?secret-fake=1",
+		"a row with user information":   "ldap:" + withUser + "#entryUUID",
+		"a row with a path and a query": "ldap:ldaps://old.example.org/dc=x?secret-fake=1#entryUUID",
 		"a row of an OpenID issuer":     "https://issuer.example.org/realm-fake",
-		"a row with an unknown scheme":  "ldap:" + strings.Replace(withUser, "ldaps", "http", 1),
+		"a row with an unknown scheme":  "ldap:" + strings.Replace(withUser, "ldaps", "http", 1) + "#entryUUID",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			store := &memoryProviders{err: nil, issuers: map[string]string{"corp": row}}
 			p := session.Provider{
-				ID:                  "corp",
-				Issuer:              "",
-				UserinfoURL:         "",
-				DirectoryURL:        "ldaps://new.example.org",
+				ID:           "corp",
+				Issuer:       "",
+				UserinfoURL:  "",
+				DirectoryURL: "ldaps://new.example.org", DirectorySubject: "entryUUID",
 				CASServerURL:        "",
 				CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 			}
@@ -466,12 +486,15 @@ func TestDirectoryChangedErrorHidesTheRecordedRow(t *testing.T) {
 func TestDirectoryChangedErrorShowsTheNormalizedRow(t *testing.T) {
 	t.Parallel()
 
-	store := &memoryProviders{err: nil, issuers: map[string]string{"corp": "ldap:LDAPS://Old.Example.org.:636"}}
+	store := &memoryProviders{
+		err:     nil,
+		issuers: map[string]string{"corp": "ldap:LDAPS://Old.Example.org.:636#entryUUID"},
+	}
 	p := session.Provider{
-		ID:                  "corp",
-		Issuer:              "",
-		UserinfoURL:         "",
-		DirectoryURL:        "ldaps://new.example.org",
+		ID:           "corp",
+		Issuer:       "",
+		UserinfoURL:  "",
+		DirectoryURL: "ldaps://new.example.org", DirectorySubject: "entryUUID",
 		CASServerURL:        "",
 		CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 	}
@@ -515,10 +538,10 @@ func TestBindProvidersRefusesAHostileIssuer(t *testing.T) {
 
 			store := &memoryProviders{err: nil, issuers: map[string]string{}}
 			p := session.Provider{
-				ID:                  "corp",
-				Issuer:              issuer,
-				UserinfoURL:         "",
-				DirectoryURL:        "",
+				ID:           "corp",
+				Issuer:       issuer,
+				UserinfoURL:  "",
+				DirectoryURL: "", DirectorySubject: "",
 				CASServerURL:        "",
 				CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 			}
@@ -550,10 +573,10 @@ func TestIssuerChangedErrorNeverEchoesAnInvalidConfiguredIssuer(t *testing.T) {
 	configured := "https://user:" + "s3cr3t" + "@other.example/"
 	store := &memoryProviders{err: nil, issuers: map[string]string{"corp": "https://idp.example"}}
 	p := session.Provider{
-		ID:                  "corp",
-		Issuer:              configured,
-		UserinfoURL:         "",
-		DirectoryURL:        "",
+		ID:           "corp",
+		Issuer:       configured,
+		UserinfoURL:  "",
+		DirectoryURL: "", DirectorySubject: "",
 		CASServerURL:        "",
 		CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 	}

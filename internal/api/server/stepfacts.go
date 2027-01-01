@@ -152,6 +152,10 @@ func (s *SignIn) StepMethod(ctx context.Context, id string) (sessionauth.StepMet
 		return sessionauth.StepMethodSSO, nil
 	}
 
+	if p.Mode == session.ModeLDAP {
+		return sessionauth.StepMethodDirectory, nil
+	}
+
 	// A stored provider in another mode is plain OAuth 2.0 or the trusted
 	// header of a proxy, which prove no new authentication. An unknown mode of
 	// another version gets the same rule: only a factor counts.
@@ -211,9 +215,8 @@ func (h *Handler) hasFactor(r *http.Request, caller *sessionCaller) (bool, error
 }
 
 // ssoProviderExists reports whether the installation has a sign-in provider
-// of an identity provider: one of the configuration, or an enabled stored
-// provider. A damaged provider counts, so that damage never makes a password
-// alone a fresh step.
+// other than a password method. A damaged provider counts, so damage
+// never makes a password alone a fresh step.
 func (h *Handler) ssoProviderExists(ctx context.Context) (bool, error) {
 	if len(h.signIn.providers) > 0 {
 		return true, nil
@@ -228,8 +231,10 @@ func (h *Handler) ssoProviderExists(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("read the sign-in providers: %w", err)
 	}
 
+	// A provider whose settings the server cannot read counts here: a damaged row
+	// must not make a password count as a step.
 	for i := range list {
-		if list[i].Enabled {
+		if list[i].Enabled && (list[i].Mode != session.ModeLDAP || !list[i].CanSignIn()) {
 			return true, nil
 		}
 	}

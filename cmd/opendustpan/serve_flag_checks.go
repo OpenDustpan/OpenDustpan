@@ -44,6 +44,10 @@ func (f *serveFlags) checkSignInFlags() error {
 		return nil
 	}
 
+	if err := f.checkStoredLDAPFlags(); err != nil {
+		return err
+	}
+
 	if f.oidcIssuer != "" {
 		if err := f.checkOIDCFlags(); err != nil {
 			return err

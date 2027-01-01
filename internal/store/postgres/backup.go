@@ -998,6 +998,7 @@ func pgCopySessionTables() []pgCopyTable {
 				"userinfo_url", "name_claim", "username_claim", "email_claim", "cas_server_url",
 				"cas_subject_attribute", "header_preset", "header_name", "header_issuer", "header_audience",
 				"header_key_url", "header_signer_arn", "header_client_id", "header_trusted_proxies",
+				"directory_url", "directory_settings",
 			},
 			orderBy: []string{pgColProviderID},
 		},

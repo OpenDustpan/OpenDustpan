@@ -171,17 +171,27 @@ func wireSignIn(cfg *settings, deps installationDeps, in signInWiring) error {
 
 	deps.signIn.MFA = gate.policy
 
+	stored, ok := cfg.namespaceStore.(session.ProviderSessionStore)
+	if !ok {
+		stored = nil
+	}
+
 	deps.signIn.Service, err = newSignInService(signInServiceInputs{
 		principals: in.principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: in.audit,
 		logger: cfg.logger, onAuditFailure: deps.observed.IncAuditAppendFailure, removals: wiring.service,
 		protected: protectedGroupsOf(deps.services.access), cover: coverCheckOf(deps.services.access),
 		secondFactor: gate.password, nextToSSO: nextToSSO,
-		bindings: signInBindings{now: cfg.now, binding: staticBinding(cfg)},
+		bindings: signInBindings{now: cfg.now, stored: stored, binding: staticBinding(cfg)},
 	})
 	if err != nil {
 		return err
 	}
 
+	// The settings service exists only now. Before this line, a stored directory
+	// with a plain URL is refused.
+	if dirs, ok := deps.signIn.Directories.(*directories); ok {
+		dirs.settings = in.settings
+	}
 	deps.signIn.PasswordProviders, err = passwordProviders(cfg, in.settings)
 
 	return err
@@ -585,6 +595,8 @@ func identityProviders(cfg *settings, signIn *serverapi.SignIn) func(ctx context
 			return false, fmt.Errorf("list the sign-in providers: %w", err)
 		}
 
+		// A provider whose settings the server cannot read counts here: a damaged row
+		// must not turn on the password sign-in.
 		for i := range list {
 			if list[i].Enabled {
 				return true, nil

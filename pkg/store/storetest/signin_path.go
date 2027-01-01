@@ -83,7 +83,7 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 		ClientID:     "dustpan",
 		SealedSecret: []byte("sealed secret"),
 		Scopes:       nil,
-		OAuth: session.OAuthSettings{
+		Directory:    nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
@@ -121,7 +121,7 @@ func disableOf(id string, version int64, at time.Time) session.ProviderConfig {
 		ClientID:     "",
 		SealedSecret: nil,
 		Scopes:       nil,
-		OAuth: session.OAuthSettings{
+		Directory:    nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},

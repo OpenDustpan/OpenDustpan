@@ -294,7 +294,7 @@ func headerAdminWithKeyRanges(t *testing.T, ranges ...netip.Prefix) adminFixture
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Secrets: xorSealer{}, Now: time.Now, Static: nil, Guard: nil,
 		Logger: slog.New(slog.DiscardHandler), Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: ranges,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: ranges, Directory: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -368,7 +368,7 @@ func TestProviderAdminCASRangesDoNotOpenAKeyURL(t *testing.T) {
 		Store: store, Secrets: xorSealer{}, Now: time.Now, Static: nil, Guard: nil,
 		Logger: slog.New(slog.DiscardHandler), Egress: egress.Rules{Allow: nil, LoopbackForTests: false},
 		PublicURL: "https://dustpan.example", CASAllowed: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")},
-		HeaderAllowed: nil,
+		HeaderAllowed: nil, Directory: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)

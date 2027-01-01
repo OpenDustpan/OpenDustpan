@@ -23,8 +23,8 @@ import (
 
 // ErrPlainRefused reports a connection with no TLS to a host that is not a
 // loopback IP address, when the installation setting that allows plain
-// connections is off. It matches session.ErrMethodUnavailable too.
-var ErrPlainRefused = errors.New("a connection with no TLS to the directory is not allowed")
+// connections is off. The refusal matches session.ErrMethodUnavailable too.
+var ErrPlainRefused = session.ErrDirectoryPlain
 
 // plainRefused returns the error of a refused plain connection to address.
 // It names the address, the setting key and the one call that changes the
@@ -107,6 +107,13 @@ func (m *Method) open(ctx context.Context) (*ldap.Conn, func(), error) {
 	defer cancel()
 
 	raw, err := dialer.DialContext(dialCtx, "tcp", m.endpoint.address)
+	if errors.Is(err, egress.ErrRefused) {
+		// The audit entry names the setting of the address ranges. The answer to
+		// the person is the answer of each directory that does not answer.
+		return nil, nil, fmt.Errorf("%w: %w", session.ErrDirectoryAddress,
+			m.fail(ctx, session.ErrMethodUnavailable, "connect to the directory", err))
+	}
+
 	if err != nil {
 		return nil, nil, m.fail(ctx, session.ErrMethodUnavailable, "connect to the directory", err)
 	}

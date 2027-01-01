@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/secretfile"
 	"opendustpan.org/opendustpan/pkg/egress"
 )
 
@@ -21,6 +22,7 @@ const ldapTestPassword = "bind-password-of-the-test"
 // the subject and the groups.
 func defaultLDAP() ldapFlags {
 	return ldapFlags{
+		storedRanges: "", storedPasswordRefs: "",
 		url: "", providerID: "", displayName: "", caFile: "", allowedRanges: "", bindDN: "", baseDN: "", userFilter: "",
 		userNameAttribute: "", emailAttribute: "", nameAttribute: "", subject: "entryUUID",
 		disabledAttribute: "", disabledMask: "", disabledValues: "", groups: "off", groupBaseDN: "",
@@ -116,7 +118,7 @@ func TestLDAPOptionsRefuseBadSettings(t *testing.T) {
 		{
 			"a password file that others can read", func(*ldapFlags) {},
 			map[string]string{ldapBindFileEnvVar: shared},
-			0, errSecretFilePermissions,
+			0, secretfile.ErrPermissions,
 		},
 		{"a mask that is not a number", func(l *ldapFlags) { l.disabledMask = "two" }, withPassword, 0, errLDAPMask},
 		{"a mask of zero", func(l *ldapFlags) { l.disabledMask = "0" }, withPassword, 0, errLDAPMask},

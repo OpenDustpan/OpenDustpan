@@ -349,6 +349,8 @@ type settings struct {
 	// providerBinds is the switch of oidcProviders and ldapProviders. The
 	// start turns each provider on after it bound its issuer.
 	providerBinds *providerBinds
+	// storedLDAP is what the LDAP providers of the API may use of the host.
+	storedLDAP StoredLDAP
 	// ldapLoopback lets the LDAP sign-in reach a loopback address. See
 	// WithLDAPLoopbackForTests.
 	ldapLoopback bool
@@ -1040,6 +1042,7 @@ func defaultSettings() *settings {
 		oidcProviders:               nil,
 		ldapProviders:               nil,
 		providerBinds:               newProviderBinds(),
+		storedLDAP:                  StoredLDAP{Passwords: nil, AllowedRanges: nil},
 		ldapLoopback:                false,
 		claimTiming:                 claimTiming{lease: 0, every: 0},
 		casAllowed:                  nil,

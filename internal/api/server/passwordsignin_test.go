@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +20,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/session/sessiontest"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -47,9 +50,25 @@ func newLDAPRouteEnv(t *testing.T) ldapRouteEnv {
 	return newLDAPRouteEnvAt(t, "")
 }
 
+// storedRouteProvider returns the provider that a sign-in of newLDAPRouteEnvStored
+// read.
+func storedRouteProvider() *session.ProviderConfig {
+	p := sessiontest.NewDirectoryConfig(ldapRouteID, "ldaps://dir.example.org")
+
+	return &p
+}
+
 // newLDAPRouteEnvAt is newLDAPRouteEnv with the provider URL url. An empty
 // url selects the ldaps URL of the test directory.
 func newLDAPRouteEnvAt(t *testing.T, url string) ldapRouteEnv {
+	t.Helper()
+
+	return newLDAPRouteEnvStored(t, url, nil)
+}
+
+// newLDAPRouteEnvStored is newLDAPRouteEnvAt for a provider whose sign-in read the
+// stored provider stored.
+func newLDAPRouteEnvStored(t *testing.T, url string, stored *session.ProviderConfig) ldapRouteEnv {
 	t.Helper()
 
 	dir := ldaptest.Start(t)
@@ -86,9 +105,14 @@ func newLDAPRouteEnvAt(t *testing.T, url string) ldapRouteEnv {
 	}
 
 	e := newProviderEnvWith(t, []apiserver.PasswordProvider{{
+		Stored: stored,
 		Method: m, ID: ldapRouteID, DisplayName: "Corp directory", AutoCreate: true, SubjectFailureLimit: 7,
 		LDAP: apiserver.LDAPSettings{
 			AllowedRanges:             nil,
+			AllowedRangesFlag:         "",
+			BindPasswordRef:           "",
+			BindPasswordSet:           true,
+			CABundle:                  "",
 			URL:                       url,
 			BindDN:                    ldaptest.ServiceDN,
 			BaseDN:                    ldaptest.BaseDN,
@@ -343,6 +367,82 @@ func TestLDAPRouteFullBudgetSendsNoBind(t *testing.T) {
 	}
 }
 
+// TestLDAPRouteProviderWentOff proves that a provider that went off, or was deleted,
+// just before the start of the session answers as a wrong password: 401 with the one
+// text, one refused entry and one unit of the budget, and no session.
+func TestLDAPRouteProviderWentOff(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		store  bool
+		reason string
+	}{
+		"disabled": {true, signinsvc.ReasonProviderOff},
+		"deleted":  {false, signinsvc.ReasonProviderBinding},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			stored := storedRouteProvider()
+			e := newLDAPRouteEnvStored(t, "", stored)
+
+			if tc.store {
+				e.storeDisabled(t, *stored)
+			}
+
+			before := e.limiter.count()
+			rec := e.post(t, ldapRoutePath, signInBody("alice", ldapRoutePassword))
+
+			if rec.Code != http.StatusUnauthorized || errorCodeOf(t, rec.Body.String()) != "sign-in.failed" ||
+				!strings.Contains(rec.Body.String(), "The user name or the password is wrong.") ||
+				len(rec.Result().Cookies()) != 0 {
+				t.Fatalf("sign-in = %d %s, want 401 sign-in.failed with no cookie", rec.Code, rec.Body.String())
+			}
+
+			if got := e.limiter.count() - before; got != 1 {
+				t.Errorf("the budget lost %d units, want 1", got)
+			}
+
+			e.wantRefusedSignIn(t, tc.reason)
+		})
+	}
+}
+
+// storeDisabled stores the provider p with its switch off.
+func (e ldapRouteEnv) storeDisabled(t *testing.T, p session.ProviderConfig) {
+	t.Helper()
+
+	p.Enabled = false
+
+	err := e.store.CreateProviderConfig(
+		t.Context(),
+		p,
+		storetest.ServerChange(e.clock.Now(), session.ProviderRef(p.ID)),
+		allowReach,
+	)
+	if err != nil {
+		t.Fatalf("store the provider: %v", err)
+	}
+}
+
+// wantRefusedSignIn checks that the only sign-in entry of a provider is a refusal with
+// reason.
+func (e ldapRouteEnv) wantRefusedSignIn(t *testing.T, reason string) {
+	t.Helper()
+
+	entries := slices.DeleteFunc(e.serverEntries(t), func(a audit.Entry) bool {
+		return a.Action != session.ActionSignIn || !strings.HasPrefix(a.Object, "sign-in-provider:")
+	})
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeFailure || !hasChange(&entries[0], "reason", reason) {
+		t.Errorf("sign-in entries = %+v, want one refusal with %q", entries, reason)
+	}
+}
+
+// hasChange reports whether e has the change key with the new value v.
+func hasChange(e *audit.Entry, key, v string) bool {
+	return slices.ContainsFunc(e.Changes, func(c audit.Change) bool { return c.Key == key && c.New == v })
+}
+
 // TestLDAPRouteDirectoryDown proves that a directory that does not answer
 // gives 503, spends no unit of the password budget and gives no cookie.
 func TestLDAPRouteDirectoryDown(t *testing.T) {
@@ -365,11 +465,11 @@ func TestLDAPRouteDirectoryDown(t *testing.T) {
 	checkLDAPAnswerIsClean(t, e, "directory down", rec)
 }
 
-// TestLDAPRoutePlainURLNamesTheFix proves that a directory URL with no TLS to
-// a host name, with the setting that allows plain connections off, gives 503
-// with a text that names ldaps and StartTLS, and not the text of a directory
-// that does not answer. The answer does not name the host or the address.
-func TestLDAPRoutePlainURLNamesTheFix(t *testing.T) {
+// TestLDAPRoutePlainURLNamesNoCause proves that a directory URL with no TLS to
+// a host name, with the setting that allows plain connections off, gives 503 with
+// the same text as a directory that does not answer. The caller is anonymous, so only
+// the audit entry names the cause.
+func TestLDAPRoutePlainURLNamesNoCause(t *testing.T) {
 	t.Parallel()
 
 	e := newLDAPRouteEnvAt(t, "ldap://ldap.example.com")
@@ -382,16 +482,25 @@ func TestLDAPRoutePlainURLNamesTheFix(t *testing.T) {
 	}
 
 	body := rec.Body.String()
-	if !strings.Contains(body, "ldaps://") || !strings.Contains(body, "StartTLS") {
-		t.Fatalf("answer %s does not name ldaps:// and StartTLS", body)
+	if !strings.Contains(body, "the sign-in provider is not available now") {
+		t.Fatalf("answer %s, want the general text", body)
 	}
 
-	for _, text := range []string{"try again", "ldap.example.com"} {
+	for _, text := range []string{"ldap", "TLS", "example.com", "egress"} {
 		if strings.Contains(body, text) {
 			t.Fatalf("answer %s holds %q", body, text)
 		}
 	}
 
+	i := slices.IndexFunc(e.serverEntries(t), func(a audit.Entry) bool { return a.Action == session.ActionSignIn })
+	if i < 0 {
+		t.Fatal("no audit entry of the sign-in")
+	}
+
+	entry := e.serverEntries(t)[i]
+	if entry.Outcome != audit.OutcomeFailure || !hasChange(&entry, "reason", signinsvc.ReasonDirectoryPlain) {
+		t.Errorf("entry = %+v, want a refusal with the cause and the setting", entry)
+	}
 	if e.limiter.count() != before {
 		t.Fatalf("the budget changed from %d to %d, want no change", before, e.limiter.count())
 	}

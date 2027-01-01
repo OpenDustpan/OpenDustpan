@@ -421,6 +421,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 	passwords := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
 	signIn := &apiserver.SignIn{
+		Directories:         nil,
 		Rebind:              nil,
 		CASAllowedRanges:    nil,
 		HeaderAllowedRanges: nil,

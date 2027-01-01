@@ -1,7 +1,7 @@
 # The error paths of internal/api/server that answer without a code of the
 # catalog. This list only shrinks: give a path a code, remove its line and
 # lower the limit. A new error path never goes on this list.
-limit 102
+limit 92
 Handler.approveAuditChain: errorResponse{}
 Handler.getAuditChain: errorResponse{}
 Handler.sweepDeletedUnits: errorResponse{}
@@ -67,17 +67,7 @@ classifyMaintenance: audit.ErrChainStepRequired
 classifyMaintenance: audit.ErrNoChainChange
 classifyNamespace: default
 classifyNamespace: namespace.ErrNoPaging
-classifyProviders: default
-classifyProviders: errProviderChangeBody
-classifyProviders: errProviderCreateBody
-classifyProviders: secret.ErrKeyNotConfigured
-classifyProviders: session.ErrInvalidProvider
-classifyProviders: session.ErrIssuerChanged
-classifyProviders: session.ErrProviderChanged
-classifyProviders: session.ErrProviderExists
-classifyProviders: session.ErrProviderInUse
-classifyProviders: session.ErrProviderNotFound
-classifyProviders: session.ErrProviderStatic
+classifyProviderConflict: default
 classifyRegistry: backup.ErrAlreadyExists
 classifyRegistry: backup.ErrAlreadyRunning
 classifyRegistry: backup.ErrNotFound

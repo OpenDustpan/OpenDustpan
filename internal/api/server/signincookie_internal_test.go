@@ -121,7 +121,7 @@ func TestCallbackRefusesWithoutHelpOfTheSealer(t *testing.T) {
 			ClientID:    "",
 			Scopes:      nil,
 			AutoCreate:  false,
-			Stored:      false,
+			Stored:      nil,
 		}
 
 		h.signIn.stateSealer = stub
@@ -169,7 +169,7 @@ func TestCallbackLogsTheRingFailure(t *testing.T) {
 
 	provider := SignInProvider{
 		Method: nil, Header: nil, ID: "corp", DisplayName: "", Issuer: "", ClientID: "", Scopes: nil, AutoCreate: false,
-		Stored: false,
+		Stored: nil,
 	}
 
 	if cb := h.parseCallback(callbackRequest(t, in.State), provider); cb.err == nil {

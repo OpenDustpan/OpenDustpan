@@ -59,6 +59,7 @@ type world struct {
 	// What the ports saw.
 	signInInputs []principal.SignInInput
 	bound        []string
+	checked      []*session.ProviderConfig
 	disabled     []string
 	bumped       []string
 	starts       []session.Start
@@ -164,6 +165,15 @@ func (w *world) Bind(_ context.Context, id string) error {
 	defer w.mu.Unlock()
 
 	w.bound = append(w.bound, id)
+
+	return w.bindErr
+}
+
+func (w *world) CheckStored(_ context.Context, used *session.ProviderConfig) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.checked = append(w.checked, used)
 
 	return w.bindErr
 }
@@ -383,7 +393,7 @@ func disabledAssertion() session.Assertion {
 
 // oidcProvider returns the OpenID Connect provider corp of a route.
 func oidcProvider() signinsvc.Provider {
-	return signinsvc.Provider{ID: "corp", Kind: session.MethodOIDC, AutoCreate: true, Stored: false}
+	return signinsvc.Provider{AddressSetting: "", ID: "corp", Kind: session.MethodOIDC, AutoCreate: true, Stored: nil}
 }
 
 // requestOf returns a Request for the provider p and the Assertion a.
