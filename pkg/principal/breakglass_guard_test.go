@@ -399,9 +399,7 @@ func newBreakGlassService(t *testing.T) breakGlassService {
 func disableBreakGlass(t *testing.T, svc *principal.Service, id string) error {
 	t.Helper()
 
-	var caller identity.Principal
-	caller.Subject = "admin"
-	caller.Admin = true
+	caller := bootstrapAdmin(t)
 	if err := svc.DisableBreakGlass(t.Context(), testEntry(), caller, id); err != nil {
 		return fmt.Errorf("disable principal %q: %w", id, err)
 	}
@@ -412,9 +410,7 @@ func disableBreakGlass(t *testing.T, svc *principal.Service, id string) error {
 func deleteBreakGlass(t *testing.T, svc *principal.Service, id string) error {
 	t.Helper()
 
-	var caller identity.Principal
-	caller.Subject = "admin"
-	caller.Admin = true
+	caller := bootstrapAdmin(t)
 	if err := svc.DeleteBreakGlass(t.Context(), testEntry(), caller, id); err != nil {
 		return fmt.Errorf("delete principal %q: %w", id, err)
 	}

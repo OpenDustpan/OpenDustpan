@@ -103,9 +103,7 @@ func TestDisableActorAndCapability(t *testing.T) {
 	st := openStore(t)
 	storeBreakGlass(t, st, "prn-target", "target")
 	storeBreakGlass(t, st, "prn-spare", "spare")
-	var bootstrap identity.Principal
-	bootstrap.Admin = true
-	bootstrap.Subject = "admin"
+	bootstrap := bootstrapAdmin(t)
 	e := testEntry()
 	ctx := t.Context()
 	const id = "prn-target"
@@ -139,6 +137,7 @@ func checkRejectedActors(t *testing.T, spy *noticeSpy, bootstrap identity.Princi
 		want   error
 	}{
 		{"not admin", func(p *identity.Principal) { p.Admin = false }, principal.ErrBreakGlassActorRefused},
+		{"another authenticator", func(p *identity.Principal) { *p = embedderAdmin() }, principal.ErrBreakGlassActorRefused},
 		{"token", func(p *identity.Principal) { p.TokenID = "tok-a" }, principal.ErrBreakGlassActorRefused},
 		{"credential", func(p *identity.Principal) { p.Credential = identity.CredentialAccessToken }, principal.ErrBreakGlassActorRefused},
 		{"job", func(p *identity.Principal) { p.JobID = "job-a" }, principal.ErrBreakGlassActorRefused},
@@ -188,9 +187,7 @@ func TestDisableBreakGlassServiceGuards(t *testing.T) {
 	spy := &noticeSpy{Store: st, actorErr: nil, writeErr: nil, reads: 0, writes: 0}
 	svc := noticeService(t, spy)
 	ctx := t.Context()
-	var bootstrap identity.Principal
-	bootstrap.Admin = true
-	bootstrap.Subject = "admin"
+	bootstrap := bootstrapAdmin(t)
 	e := testEntry()
 	if err := svc.DisableBreakGlass(ctx, e, bootstrap, "prn-plain"); !errors.Is(err, principal.ErrNotBreakGlass) ||
 		spy.writes != 0 {
@@ -255,9 +252,7 @@ func TestDisableBreakGlassServiceBoundary(t *testing.T) {
 	storeBreakGlass(t, st, "prn-spare", "spare")
 	spy := &noticeSpy{Store: st, actorErr: nil, writeErr: nil, reads: 0, writes: 0}
 	svc := noticeService(t, spy)
-	var bootstrap identity.Principal
-	bootstrap.Admin = true
-	bootstrap.Subject = "admin"
+	bootstrap := bootstrapAdmin(t)
 	for _, tc := range []struct {
 		name    string
 		id      string
@@ -295,9 +290,7 @@ func TestDisableBreakGlassPassThrough(t *testing.T) {
 	spy := &noticeSpy{Store: st, actorErr: nil, writeErr: nil, reads: 0, writes: 0}
 	spy.writeErr = fmt.Errorf("%w: %w", principal.ErrBreakGlassNoticeFailed, namespace.ErrNotFound)
 	svc := noticeService(t, spy)
-	var bootstrap identity.Principal
-	bootstrap.Admin = true
-	bootstrap.Subject = "admin"
+	bootstrap := bootstrapAdmin(t)
 	err := svc.DisableBreakGlass(t.Context(), testEntry(), bootstrap, "prn-target")
 	if !errors.Is(err, principal.ErrBreakGlassNoticeFailed) || !errors.Is(err, namespace.ErrNotFound) ||
 		spy.writes != 1 {

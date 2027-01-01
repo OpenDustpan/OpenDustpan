@@ -80,6 +80,25 @@ type Principal struct {
 	// JobID is the job whose token authenticated the request. It is empty
 	// for every other credential.
 	JobID string
+	// bootstrapSubject is the mark of a bootstrap administrator. Only the
+	// check of a static token sets it, to the subject of that token. The
+	// empty value means that the principal is not one, so a principal that
+	// other code builds, or that a decoder reads, does not have the mark.
+	// IsBootstrap compares it with Subject, so a copy that gets another
+	// subject loses the mark.
+	bootstrapSubject string
+}
+
+// IsBootstrap reports whether a static token of this package (NewStaticToken
+// or NewStaticTokens) authenticated p, and p still has the subject of that
+// token. No other code can set this fact. Encoding does not keep it.
+//
+// It is one fact about the origin of p, and it does not show that p is
+// unchanged: a copy with another kind or credential still answers true. For
+// a right of the bootstrap administrator, call principal.IsBootstrapIdentity,
+// which also checks every other field.
+func (p Principal) IsBootstrap() bool {
+	return p.bootstrapSubject != "" && p.bootstrapSubject == p.Subject
 }
 
 // Kind is the kind of a principal record. Its values equal the kinds of a
@@ -1626,14 +1645,15 @@ func NewStaticToken(subject, token string) (*StaticToken, error) {
 	return &StaticToken{
 		principal: Principal{
 			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
-			Subject:        subject,
-			DisplayName:    subject,
-			Admin:          true,
-			TokenID:        "",
-			TokenExpiresAt: time.Time{},
-			Kind:           "",
-			Credential:     "",
-			JobID:          "",
+			Subject:          subject,
+			DisplayName:      subject,
+			Admin:            true,
+			TokenID:          "",
+			TokenExpiresAt:   time.Time{},
+			Kind:             "",
+			Credential:       "",
+			JobID:            "",
+			bootstrapSubject: subject,
 		},
 		token: []byte(token),
 	}, nil
@@ -1728,6 +1748,7 @@ func NewStaticTokens(tokens ...string) (*StaticTokens, error) {
 				Kind:                   "",
 				Credential:             "",
 				JobID:                  "",
+				bootstrapSubject:       subject,
 			},
 		)
 		hashes = append(hashes, sum)
