@@ -85,7 +85,7 @@ func TestChatDeliveryE2E(t *testing.T) {
 			sender := chat.NewLoopback(srv.Listener.Addr().String(), roots, "example.com", []chat.Renderer{slack.New()})
 			t.Cleanup(sender.Close)
 
-			env := e2e.NewEnvWithSinkSenders(t.Context(), t, e2e.NoCLI(), store, sender)
+			env := newSinkEnv(t, store, sender)
 			chatDeliveryScenario(t, env, recv)
 		})
 	}

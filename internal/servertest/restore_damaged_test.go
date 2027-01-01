@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -233,25 +234,23 @@ func runRestore(t *testing.T, c *servertest.Cluster, backupID string) restoreDoc
 func waitRestoreEnd(t *testing.T, c *servertest.Cluster, id string, limit stucktest.Deadline) restoreDoc {
 	t.Helper()
 
-	for !limit.Passed() {
-		status, body := c.Do(t, 0, http.MethodGet, "/api/dustpan/v1/restores/"+id, "")
-		if status != http.StatusOK {
-			t.Fatalf("read restore %s: status %d, body %s", id, status, body)
-		}
+	ctx, cancel := limit.Context()
+	defer cancel()
 
-		var doc restoreDoc
-		if err := json.Unmarshal([]byte(body), &doc); err != nil {
-			t.Fatalf("restore answer %q: %v", body, err)
+	for ctx.Err() == nil {
+		status, header, body := c.GetHeader(ctx, t, 0, "/api/dustpan/v1/restores/"+id)
+		doc, delay, err := restorePoll(id, status, header, body)
+		if err != nil {
+			t.Fatalf("read restore %s: %v, status %d, body %s", id, err, status, body)
 		}
-
-		if doc.State == string(backup.RestoreSucceeded) || doc.State == string(backup.RestoreFailed) {
+		if delay == 0 {
 			return doc
 		}
 
 		select {
-		case <-t.Context().Done():
-			t.Fatalf("wait for restore %s: %v", id, t.Context().Err())
-		case <-time.After(50 * time.Millisecond):
+		case <-ctx.Done():
+			t.Fatalf("wait for restore %s: %v", id, ctx.Err())
+		case <-time.After(delay):
 		}
 	}
 
@@ -261,6 +260,77 @@ func waitRestoreEnd(t *testing.T, c *servertest.Cluster, id string, limit stuckt
 		ID: id, State: "", PreBackupID: "", Error: "", Warnings: nil, PreBackupFound: nil, NotHeld: nil,
 		MissingBlobLimit: limitDoc{Count: 0, Percent: 0, PercentAbove: 0},
 		Cleanup:          cleanupDoc{Deferrals: 0, Limit: 0, LastWait: ""},
+	}
+}
+
+var errRestorePoll = errors.New("unexpected restore response")
+
+// restorePoll returns a zero delay only for a terminal record of this restore.
+// During the swap, only the documented database gap permits another GET.
+func restorePoll(id string, status int, header http.Header, body string) (restoreDoc, time.Duration, error) {
+	var doc restoreDoc
+	if status == http.StatusServiceUnavailable && slices.Equal(header.Values("Retry-After"), []string{"5"}) {
+		var problem struct {
+			Code string `json:"errorCode"`
+		}
+		if json.Unmarshal([]byte(body), &problem) == nil && problem.Code == "namespace.unavailable" {
+			return doc, 5 * time.Second, nil
+		}
+	}
+	if status != http.StatusOK {
+		return doc, 0, errRestorePoll
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		return doc, 0, fmt.Errorf("decode restore: %w", err)
+	}
+	if doc.ID != id {
+		return doc, 0, fmt.Errorf("%w: got restore %q", errRestorePoll, doc.ID)
+	}
+	switch backup.RestoreState(doc.State) {
+	case backup.RestoreSucceeded, backup.RestoreFailed:
+		return doc, 0, nil
+	case backup.RestoreChecking, backup.RestoreApplying:
+		return doc, 50 * time.Millisecond, nil
+	default:
+		return doc, 0, fmt.Errorf("%w: unknown state %q", errRestorePoll, doc.State)
+	}
+}
+
+func TestRestorePoll(t *testing.T) {
+	t.Parallel()
+
+	const gap = `{"errorCode":"namespace.unavailable"}`
+	for name, tc := range map[string]struct {
+		status  int
+		retry   []string
+		body    string
+		delay   time.Duration
+		state   string
+		wantErr bool
+	}{
+		"swap":          {503, []string{"5"}, gap, 5 * time.Second, "", false},
+		"other status":  {500, []string{"5"}, gap, 0, "", true},
+		"missing delay": {503, nil, gap, 0, "", true},
+		"other delay":   {503, []string{"1"}, gap, 0, "", true},
+		"two delays":    {503, []string{"5", "1"}, gap, 0, "", true},
+		"other code":    {503, []string{"5"}, `{"errorCode":"other"}`, 0, "", true},
+		"bad error":     {503, []string{"5"}, "{", 0, "", true},
+		"bad record":    {200, nil, "{", 0, "", true},
+		"other restore": {200, nil, `{"id":"other","state":"succeeded"}`, 0, "", true},
+		"unknown":       {200, nil, `{"id":"r","state":"unknown"}`, 0, "", true},
+		"checking":      {200, nil, `{"id":"r","state":"checking"}`, 50 * time.Millisecond, "checking", false},
+		"applying":      {200, nil, `{"id":"r","state":"applying"}`, 50 * time.Millisecond, "applying", false},
+		"succeeded":     {200, nil, `{"id":"r","state":"succeeded"}`, 0, "succeeded", false},
+		"failed":        {200, nil, `{"id":"r","state":"failed"}`, 0, "failed", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc, delay, err := restorePoll("r", tc.status, http.Header{"Retry-After": tc.retry}, tc.body)
+			if (err != nil) != tc.wantErr || delay != tc.delay || (!tc.wantErr && doc.State != tc.state) {
+				t.Fatalf("state %q, delay %s, error %v, want %q, %s, error %t",
+					doc.State, delay, err, tc.state, tc.delay, tc.wantErr)
+			}
+		})
 	}
 }
 
