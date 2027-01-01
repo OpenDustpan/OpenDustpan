@@ -35,6 +35,8 @@ type scaleFlags struct {
 	think       time.Duration
 	restart     bool
 	restartTail time.Duration
+	kill        bool
+	killDown    time.Duration
 	storePID    int
 }
 
@@ -44,6 +46,7 @@ const (
 	defaultScaleDuration = 60 * time.Second
 	defaultScaleWarmup   = 10 * time.Second
 	defaultScaleTail     = 20 * time.Second
+	defaultScaleKillDown = 20 * time.Second
 	scaleStateBytes      = 8192
 	scaleCheckpointBytes = 16384
 	unlockTries          = 5
@@ -66,6 +69,7 @@ var (
 	errScaleNeedsPostgres = errors.New("-flows scale needs DUSTPAN_TEST_POSTGRES_URL")
 	errScaleNeedsProc     = errors.New("-flows scale needs /proc (Linux)")
 	errScaleBadFlags      = errors.New("-binary, -instances, -clients and -duration must be set")
+	errScaleKillFlags     = errors.New("-kill needs a -kill-down above 0, and does not go with -restart")
 	errScaleNamespace     = errors.New("create the namespace: unexpected status")
 )
 
@@ -81,6 +85,7 @@ type ScaleReport struct {
 	Steady    PhaseStats    `json:"steady"`
 	Resources ResourceStats `json:"resources"`
 	Restart   *RestartStats `json:"restart,omitempty"`
+	Kill      *KillStats    `json:"kill,omitempty"`
 	// ClientErrors counts the client calls that failed, over the whole run.
 	ClientErrors int64 `json:"clientErrors"`
 }
@@ -139,6 +144,24 @@ type RestartStats struct {
 	After  PhaseStats `json:"after"`
 }
 
+// KillStats holds the SIGKILL of one instance while the clients run.
+type KillStats struct {
+	Instance int `json:"instance"`
+	// TakeoverMs is the time from the SIGKILL to the start of the last
+	// request that failed while the instance was down. After it, the other
+	// instances answered every request. It is 0 when no request failed.
+	TakeoverMs float64 `json:"takeoverMs"`
+	StartMs    float64 `json:"startMs"`
+	// KillError and StartError are set when the kill or the start failed. The
+	// report is then not the report of a kill.
+	KillError  string `json:"killError,omitempty"`
+	StartError string `json:"startError,omitempty"`
+	// Down covers the requests that began from the SIGKILL until the start of
+	// the new process. After covers the tail from the moment it was ready.
+	Down  PhaseStats `json:"down"`
+	After PhaseStats `json:"after"`
+}
+
 // scaleRun holds the running parts of one scale run.
 type scaleRun struct {
 	flags     scaleFlags
@@ -169,12 +192,25 @@ type scaleClient struct {
 	serial    int64
 }
 
+// check answers the error of flags that no run can use.
+func (f scaleFlags) check() error {
+	if f.binary == "" || f.instances < 1 || f.clients < 1 || f.duration <= 0 {
+		return errScaleBadFlags
+	}
+
+	if f.kill && (f.restart || f.killDown <= 0) {
+		return errScaleKillFlags
+	}
+
+	return nil
+}
+
 // executeScale runs the scale run: it starts the server processes, drives the
 // recorded traffic through a balancer, and answers the report.
 func executeScale(ctx context.Context, logger *slog.Logger, f harnessFlags, dir string) (ScaleReport, error) {
 	sf := f.scale
-	if sf.binary == "" || sf.instances < 1 || sf.clients < 1 || sf.duration <= 0 {
-		return ScaleReport{}, errScaleBadFlags
+	if err := sf.check(); err != nil {
+		return ScaleReport{}, err
 	}
 
 	// The mode reads the CPU time from /proc. Without it every CPU figure
@@ -410,7 +446,7 @@ func (r *scaleRun) prepare(ctx context.Context, logger *slog.Logger, f harnessFl
 	return ScaleReport{
 		Time: time.Now().UTC().Format(time.RFC3339), Machine: machineInfo(), Instances: len(r.procs),
 		Clients: f.scale.clients, ThinkMs: ms(f.scale.think), Units: f.units,
-		Steady: steady, Resources: resources, Restart: nil, ClientErrors: 0,
+		Steady: steady, Resources: resources, Restart: nil, Kill: nil, ClientErrors: 0,
 	}, nil
 }
 
@@ -445,7 +481,7 @@ func (r *scaleRun) makeNamespace(ctx context.Context, base, ns string) error {
 	return nil
 }
 
-// measure runs the warm-up, the steady window and the restart, and fills
+// measure runs the warm-up, the steady window and the restart or the kill, and fills
 // the report.
 func (r *scaleRun) measure(
 	ctx context.Context,
@@ -501,6 +537,10 @@ func (r *scaleRun) measure(
 		report.Restart = r.restartOne(ctx, logger)
 	}
 
+	if r.flags.kill {
+		report.Kill = r.killOne(ctx, logger)
+	}
+
 	report.ClientErrors = r.failed.Load()
 
 	return report, nil
@@ -550,6 +590,56 @@ func (r *scaleRun) restartOne(ctx context.Context, logger *slog.Logger) *Restart
 		out.StartError = startErr.Error()
 
 		logger.ErrorContext(ctx, "restart: start", slog.String("error", startErr.Error()))
+	}
+
+	return out
+}
+
+// killOne ends instance 0 with SIGKILL, keeps it down, starts it again, and
+// answers the statistics of the requests around it. The clients keep running.
+// Nothing tells the balancer about the kill: it finds the dead instance with
+// its health check, as a load balancer does.
+func (r *scaleRun) killOne(ctx context.Context, logger *slog.Logger) *KillStats {
+	proc := r.procs[0]
+	began := r.rec.since()
+
+	logger.InfoContext(ctx, "kill instance", slog.Int("instance", proc.index))
+
+	killErr := proc.kill()
+
+	sleep(ctx, r.flags.killDown)
+
+	down := r.rec.since()
+	samples := r.rec.window(began, down)
+
+	startErr := errRestartSkipped
+	if restartMayStart(killErr, proc.pid() != 0) {
+		startErr = proc.start(ctx)
+	}
+
+	ready := r.rec.since()
+
+	sleep(ctx, r.flags.restartTail)
+
+	end := r.rec.since()
+
+	out := &KillStats{
+		Instance: proc.index, TakeoverMs: ms(lastFailure(samples, began)), StartMs: ms(ready - down),
+		KillError: "", StartError: "",
+		Down:  summarize(samples, down-began),
+		After: summarize(r.rec.window(ready, end), end-ready),
+	}
+
+	if killErr != nil {
+		out.KillError = killErr.Error()
+
+		logger.ErrorContext(ctx, "kill: kill", slog.String("error", killErr.Error()))
+	}
+
+	if startErr != nil {
+		out.StartError = startErr.Error()
+
+		logger.ErrorContext(ctx, "kill: start", slog.String("error", startErr.Error()))
 	}
 
 	return out
