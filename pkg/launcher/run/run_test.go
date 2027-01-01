@@ -1019,12 +1019,16 @@ func TestThePhaseLimitStopsTheStep(t *testing.T) {
 	slow.Timeout = protocol.FromStd(time.Minute)
 	slow.AllowFailure = true
 
-	f := newFake(step("first", "true"), slow, step("last", "true"))
-	f.assignment.TimeLimit = protocol.FromStd(time.Second)
+	// Start the command under test first. A preceding command can use up
+	// the phase during setup, which tests refusal before exec instead of
+	// interrupting a running process. TestNoStepStartsAfterThePhaseLimit
+	// covers that case.
+	f := newFake(slow, step("last", "true"))
+	f.assignment.TimeLimit = protocol.FromStd(3 * time.Second)
 
 	started := time.Now()
 	wantExit(t, config(t, f), launcher.ExitOK)
-	wantStopped(t, f, "step slow: the phase did not end in its time limit of 1s", time.Since(started))
+	wantStopped(t, f, "step slow: the phase did not end in its time limit of 3s", time.Since(started))
 
 	if slices.Contains(f.begun, "last") {
 		t.Fatalf("begun = %v, want no step after the limit", f.begun)

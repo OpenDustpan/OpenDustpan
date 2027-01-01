@@ -77,6 +77,14 @@ func newAbandonWorld(t *testing.T) *abandonWorld {
 func newWriteBackWorld(t *testing.T, set func(srv *Server), opts ...Option) *abandonWorld {
 	t.Helper()
 
+	return writeBackWorldWithLoops(t, (*Server).startBackground, set, opts...)
+}
+
+type worldLoops func(*Server, context.Context, *sync.WaitGroup) error
+
+func writeBackWorldWithLoops(t *testing.T, run worldLoops, set func(srv *Server), opts ...Option) *abandonWorld {
+	t.Helper()
+
 	var w abandonWorld
 
 	gh := githubfake.New(t, githubConfig())
@@ -128,7 +136,7 @@ func newWriteBackWorld(t *testing.T, set func(srv *Server), opts ...Option) *aba
 	set(srv)
 
 	w.srv = srv
-	w.serve(t, srv)
+	w.serve(t, srv, run)
 	w.request(t, http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`, http.StatusCreated)
 	w.connect(t)
 
@@ -149,7 +157,7 @@ func githubConfig() githubfake.Config {
 }
 
 // serve starts srv with its background work.
-func (w *abandonWorld) serve(t *testing.T, srv *Server) {
+func (w *abandonWorld) serve(t *testing.T, srv *Server, run worldLoops) {
 	t.Helper()
 
 	if err := srv.Start(t.Context()); err != nil {
@@ -160,7 +168,7 @@ func (w *abandonWorld) serve(t *testing.T, srv *Server) {
 
 	var sweeps sync.WaitGroup
 
-	if err := srv.startBackground(ctx, &sweeps); err != nil {
+	if err := run(srv, ctx, &sweeps); err != nil {
 		t.Fatalf("start the background work: %v", err)
 	}
 
@@ -177,21 +185,7 @@ func (w *abandonWorld) serve(t *testing.T, srv *Server) {
 func (w *abandonWorld) request(t *testing.T, method, path, body string, want int) []byte {
 	t.Helper()
 
-	status, _, got := w.exchange(t.Context(), t, method, path, body)
-	if status != want {
-		t.Fatalf("%s %s = %d %s, want %d", method, path, status, got, want)
-	}
-	return got
-}
-
-// exchange reads one response so the restore poll can check the retry header.
-func (w *abandonWorld) exchange(
-	ctx context.Context,
-	t *testing.T,
-	method, path, body string,
-) (int, http.Header, []byte) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, method, w.url+path, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(t.Context(), method, w.url+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
@@ -213,7 +207,11 @@ func (w *abandonWorld) exchange(
 		t.Fatalf("read the answer: %v, %v", err, closeErr)
 	}
 
-	return resp.StatusCode, resp.Header, got
+	if resp.StatusCode != want {
+		t.Fatalf("%s %s = %d %s, want %d", method, path, resp.StatusCode, got, want)
+	}
+
+	return got
 }
 
 // connect registers the app, and makes the connection and the unit.

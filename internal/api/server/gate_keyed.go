@@ -58,7 +58,7 @@ func (h *Handler) expectTarget(r *http.Request, obj identity.Object) (*http.Requ
 	}
 
 	id := scope.ExpectedID()
-	if id == "" {
+	if scope.Level() != gate.LevelUnit && scope.Level() != gate.LevelCollection {
 		return r, "", nil
 	}
 
@@ -70,6 +70,15 @@ func withExpectedID(r *http.Request, scope gate.Scope) (gate.Scope, error) {
 	id, ok := r.Context().Value(expectedIDKey{}).(string)
 	if !ok {
 		return scope, nil
+	}
+
+	// An empty ID here records an absent target. Only a replay may succeed.
+	if id == "" {
+		if scope.Level() == gate.LevelUnit {
+			return gate.Scope{}, gate.ErrUnitNotFound
+		}
+
+		return gate.Scope{}, gate.ErrCollectionNotFound
 	}
 
 	return scope.Expect(id)

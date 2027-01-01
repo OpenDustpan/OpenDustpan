@@ -255,15 +255,18 @@ func (g allowlistRequestGate) readInstallation(ctx context.Context) (allowRead, 
 // errAddressRefused is the refusal of the address of a request after its body.
 var errAddressRefused = fmt.Errorf("%w: %w", ipallow.ErrAddressNotAllowed, identity.ErrDenied)
 
-// lateCheck returns the check of the installation list for the end of the body of r:
-// an administrator can change the list while the body arrives.
-func (g allowlistRequestGate) lateCheck(ctx context.Context, r *http.Request, addr netip.Addr) recheck.Check {
-	return recheck.Check{
+// watchLists repeats the installation check after the body. The checks run in
+// order. The second uses the same read as the first, but records a change of
+// the switch separately from an address outside the installation list.
+func (g allowlistRequestGate) watchLists(ctx context.Context, r *http.Request, addr netip.Addr, first *allowChecker) {
+	var current bool
+	recheck.Add(ctx, recheck.Check{
 		Repeat: func() error {
 			checker := g.checker(ctx, r)
 			if checker != nil {
 				// The watch has the one entry written.
 				checker.record = nil
+				current = checker.enabled
 			}
 
 			switch decision := checker.check(ctx, addr); {
@@ -280,7 +283,21 @@ func (g allowlistRequestGate) lateCheck(ctx context.Context, r *http.Request, ad
 				allowDenial{TokenID: "", Scope: allowScopeInstallation, Address: addr})
 		},
 		Caller: anonymousCaller(), Action: allowlistDenyAction, Object: audit.ServerScope.String(), Reason: "",
-	}
+	})
+
+	// The token and namespace checks hold the original switch. Require a
+	// new request when it changed, even if the installation lets addr pass.
+	recheck.Add(ctx, recheck.Check{
+		Repeat: func() error {
+			if current != first.enabled {
+				return identity.ErrDenied
+			}
+
+			return nil
+		},
+		Denied: nil, Caller: anonymousCaller(), Action: allowlistDenyAction, Object: audit.ServerScope.String(),
+		Reason: "the IP allowlist switch changed before the end of the request body",
+	})
 }
 
 // failedReadChecker returns the checker for a failed read of an allowlist
@@ -642,7 +659,7 @@ func (c requestCaller) admit(
 
 		tokenCheck = checker
 
-		recheck.Add(ctx, c.allow.lateCheck(ctx, r, addr))
+		c.allow.watchLists(ctx, r, addr, checker)
 	}
 
 	// The authenticator checks the list of the same row as the digest.

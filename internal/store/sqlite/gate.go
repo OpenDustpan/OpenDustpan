@@ -198,7 +198,12 @@ func (t *gateTx) ScopeExists(ctx context.Context, scope gate.Scope) (bool, error
 // ObjectID implements gatestore.Tx.
 func (t *gateTx) ObjectID(ctx context.Context, scope gate.Scope) (string, bool, error) {
 	if scope.Level() == gate.LevelUnit {
-		return t.unitID(ctx, scope)
+		id, ok, err := t.unitID(ctx, scope)
+		if err != nil {
+			return "", false, fmt.Errorf("%w: read the unit ID", gate.ErrUnavailable)
+		}
+
+		return id, ok, nil
 	}
 
 	if scope.Level() != gate.LevelCollection {
@@ -213,7 +218,7 @@ func (t *gateTx) ObjectID(ctx context.Context, scope gate.Scope) (string, bool, 
 	}
 
 	if err != nil {
-		return "", false, fmt.Errorf("select the collection of the scope: %w", err)
+		return "", false, fmt.Errorf("%w: read the collection ID", gate.ErrUnavailable)
 	}
 
 	return row.ID, true, nil

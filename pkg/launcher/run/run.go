@@ -96,6 +96,8 @@ type Config struct {
 	// sweepSys holds the system calls of the sweep. A test replaces it. Nil
 	// takes the system calls of the platform.
 	sweepSys procSys
+	// maxAssignment is set only by tests of a future protocol. Zero selects the released version.
+	maxAssignment int
 	// childExe is the program that starts as the step child. A test replaces it.
 	// Empty takes the launcher itself.
 	childExe string
@@ -712,7 +714,7 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 		return launcher.ExitInternal
 	}
 
-	if reason, code := unsupported(r.sess.AssignmentVersion, a, r.cfg.FileSets); reason != "" {
+	if reason, code := r.cfg.unsupported(r.sess.AssignmentVersion, a); reason != "" {
 		r.log.WarnContext(ctx, "the launcher cannot run the assignment", slog.String("reason", reason))
 
 		return r.finish(
@@ -780,15 +782,17 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 }
 
 // unsupported returns the reason why this release cannot run the
-// assignment a of version v, and the exit code after the report, or "". The launcher
-// unpacks a file set with files, or not at all when files is nil.
-func unsupported(
-	v int, a *protocol.Assignment, files stepchild.FileSetUnpacker,
-) (string, launcher.ExitCode) {
+// assignment a of version v, and the exit code after the report, or "".
+func (c *Config) unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
+	limit := c.maxAssignment
+	if limit == 0 {
+		limit = runner.AssignmentVersion
+	}
+
 	switch {
-	case v > runner.AssignmentVersion:
+	case v > limit:
 		return fmt.Sprintf("the assignment has the version %d, and this launcher release reads up to %d",
-			v, runner.AssignmentVersion), launcher.ExitOK
+			v, limit), launcher.ExitOK
 	case !knownPhase(job.PhaseKind(a.Phase)):
 		// Defense in depth: the server knows the kind of each phase; this check stays so
 		// that a phase of another release, which could change resources, passes none of
@@ -802,12 +806,12 @@ func unsupported(
 		// compares the wire value, because the conversion of a large one can overflow.
 		return "the time limit of the phase is not valid", launcher.ExitOK
 	default:
-		return unsupportedInput(a, files)
+		return unsupportedInput(v, a, c.FileSets)
 	}
 }
 
 // unsupportedInput is unsupported for the code, the files and the variables of a.
-func unsupportedInput(a *protocol.Assignment, files stepchild.FileSetUnpacker) (string, launcher.ExitCode) {
+func unsupportedInput(v int, a *protocol.Assignment, files stepchild.FileSetUnpacker) (string, launcher.ExitCode) {
 	variables := unsupportedVariables(a)
 
 	switch {
@@ -815,6 +819,20 @@ func unsupportedInput(a *protocol.Assignment, files stepchild.FileSetUnpacker) (
 		return "the assignment has a source snapshot and a file set", launcher.ExitSource
 	case variables != "":
 		return variables, launcher.ExitOK
+	// Defense in depth: the claim checks the operation version. Check the
+	// assignment itself too, so a wrong version cannot start a step.
+	case a.FileSet != nil && v < runner.FileSetAssignmentVersion:
+		return fmt.Sprintf("assignment version %d cannot have a file set", v), launcher.ExitSource
+	case a.Variables && v < runner.FileSetAssignmentVersion:
+		return fmt.Sprintf("assignment version %d cannot have run variables", v), launcher.ExitOK
+	default:
+		return unsupportedFiles(a, files)
+	}
+}
+
+// unsupportedFiles checks the unpacker and phase independently of the version.
+func unsupportedFiles(a *protocol.Assignment, files stepchild.FileSetUnpacker) (string, launcher.ExitCode) {
+	switch {
 	case a.FileSet != nil && files == nil:
 		return "this launcher cannot unpack a file set", launcher.ExitSource
 	case a.FileSet != nil && a.Phase != string(job.PhasePlan):

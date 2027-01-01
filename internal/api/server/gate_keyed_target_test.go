@@ -114,6 +114,23 @@ func (g swappingGates) Expect(ctx context.Context, scope gate.Scope) (gate.Scope
 	return out, nil
 }
 
+func TestGateKeyRefusesNewCollection(t *testing.T) {
+	t.Parallel()
+
+	var swap func() error
+
+	h := newGateEnvWrapped(t, adminGates(), false, func(g apiserver.GateConfig) apiserver.GateConfig {
+		return swappingGates{GateConfig: g, swap: &swap}
+	})
+	swap = func() error { return makeCollection(t.Context(), h.env.store) }
+	item := gateScopeURLs()["collection"] + "/gates/one"
+	put := gateCall{http.MethodPut, item, freezeGateDoc, ""}
+	refused := serveGate(t, keyedGate{h: h, key: "new"}, put)
+	wantStatus(t, refused, http.StatusNotFound)
+	wantCode(t, refused, errcode.CollectionNotFound)
+	wantStatus(t, serveGate(t, h, gateCall{http.MethodGet, item, "", ""}), http.StatusNotFound)
+}
+
 // TestGateKeyWritesOnlyToTheObjectItRead deletes the collection or the unit of a write
 // with a key, and makes a new one, after the server read the ID and before it writes. The
 // write answers 404 and the new object keeps its configuration.

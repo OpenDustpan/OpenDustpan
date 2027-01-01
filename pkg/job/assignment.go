@@ -73,10 +73,10 @@ func (s *Spec) checkInputs(kind PhaseKind) error {
 		return fmt.Errorf("%w: only a runner job takes run inputs", ErrInvalid)
 	case s.inputs.files != nil && s.Location != noLocation:
 		return fmt.Errorf("%w: a job cannot have both a code location and a file set", ErrInvalid)
+	case kind != PhasePlan:
+		return fmt.Errorf("%w: only a plan phase takes a file set or run variables", ErrInvalid)
 	case len(s.inputs.variables) == 0:
 		return nil
-	case kind != PhasePlan:
-		return fmt.Errorf("%w: only a plan phase takes run variables", ErrInvalid)
 	}
 	for i := range s.Steps {
 		step := &s.Steps[i]
