@@ -1066,16 +1066,18 @@ jobs:
       # it runs the extracted binary without a sum check. The newest releases
       # run only in the nightly workflow.
       - &cache-clis
-        name: Cache the pinned CLI archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        name: Restore the pinned CLI archives
+        id: clis
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/opendustpan-e2e
           key: e2e-clis-pinned-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/tool.go') }}
       # Only the shard running TestOutputReadPaths populates this cache.
       # Never cache PULUMI_HOME. The fetcher verifies the archive on reuse.
-      - name: Cache the pinned Pulumi terraform plugin
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the pinned Pulumi terraform plugin
+        id: plugin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/opendustpan-e2e/pulumi-plugins
           key: e2e-pulumi-terraform-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/terraform_plugin.go') }}
@@ -1102,6 +1104,20 @@ jobs:
         env:
           DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
         run: make e2e-step-user
+      # Only main publishes the archives. Other refs can reuse them but
+      # cannot fill the repository cache with a copy per pull request.
+      - name: Save the pinned CLI archives
+        if: ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.clis.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/opendustpan-e2e
+          key: ${{ steps.clis.outputs.cache-primary-key }}
+      - name: Save the pinned Pulumi terraform plugin
+        if: ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.plugin.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/opendustpan-e2e/pulumi-plugins
+          key: ${{ steps.plugin.outputs.cache-primary-key }}
       # The go test -json output of the shard: the time of each CLI chain and
       # step, for the test times of the next runs. The job summary lists the
       # slowest tests.
