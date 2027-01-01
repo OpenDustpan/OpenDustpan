@@ -73,7 +73,7 @@ func bindChildAs(sys stepchild.System, ch io.Writer, args ...string) (int, strin
 	var errOut strings.Builder
 
 	code := stepchild.Main(args, &errOut, &stepchild.IO{
-		Stdin: strings.NewReader(""), Stdout: ch, Environ: nil, Sys: sys,
+		Stdin: strings.NewReader(""), Stdout: ch, Environ: nil, Sys: sys, Files: nil,
 	})
 
 	return code, errOut.String()
