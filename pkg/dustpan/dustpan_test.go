@@ -772,7 +772,8 @@ func TestNewServerRequiresPorts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			checkMissingOption(t, tc.drop, tc.name)
+			st, blobs, authn := requireServerPorts(t)
+			checkMissingOption(t, fullServerOptions(t, st, blobs, authn), tc.drop, tc.name)
 		})
 	}
 }
@@ -1000,15 +1001,14 @@ func fullServerOptions(
 	}
 }
 
-// checkMissingOption proves NewServer without the option at drop fails. NewServer
-// writes to its store, so each call opens its own store.
-func checkMissingOption(t *testing.T, drop int, name string) {
+// checkMissingOption proves NewServer without full[drop] fails.
+func checkMissingOption(t *testing.T, full []dustpan.Option, drop int, name string) {
 	t.Helper()
 
-	st, blobs, authn := requireServerPorts(t)
-	full := fullServerOptions(t, st, blobs, authn)
+	opts := append([]dustpan.Option(nil), full[:drop]...)
+	opts = append(opts, full[drop+1:]...)
 
-	_, err := dustpan.NewServer(slices.Delete(full, drop, drop+1)...)
+	_, err := dustpan.NewServer(opts...)
 	if err == nil {
 		t.Fatalf("NewServer without %s succeeded", name)
 	}
