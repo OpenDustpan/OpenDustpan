@@ -2,6 +2,13 @@
 
 ## 1. The output of a step
 
+Progress on 1.3–1.6: The process path captures the preview and masks the
+diagnostics. The start check still refuses the display step. Even if that
+check misses the step, the launcher refuses the upload. The reader omits
+a message that crosses a limit so it cannot expose part of a secret.
+The CLI version matrix, all step ends through the job path and the successful
+upload remain open. The upload needs the marking in 1.8.
+
 - [ ] 1.1 SECURITY. The source of an output is a type with one constructor for each source. The server accepts the standard-output source only for the part `plan-display` of the server-declared Pulumi `preview` step of a plan job, and refuses each other form: another tool, `plan-apply`, a custom step, another phase or role, and an output with two sources. Test: `TestValidateStepsRefusesStandardOutput`, one row for each form. Removal test: remove a check, and its row fails. Denial entry: `TestStartRefusesStandardOutputOfASetting` reads the denied entry of a start whose unit setting has this form, and `TestStartRefusesStandardOutputOfACustomStep` reads the denied entry of a custom step that names it.
 - [ ] 1.2 SECURITY. The decode of the assignment and the start of the step check the form again, and the start refuses `--show-secrets` in a Pulumi step. Tests: `TestAssignmentRefusesStandardOutput`, `TestLauncherRefusesStandardOutput`. Removal test: remove a check, and its row fails. Denial entry: none, because the launcher refuses before a request. The report of the phase names the reason.
 - [ ] 1.3 SECURITY. The launcher keeps the standard output of the server-declared Pulumi display step, with the limit and the check of its end. Tests: `TestCaptureStopsAtItsLimit`, `TestCaptureRefusesAnOpenOutput`, `TestCaptureHasNoName`, `TestStepGetsNoDescriptorOfTheCapture`, `TestAFullDiskDoesNotBlockTheStep`. Removal test: each fails without its guard. Denial entry: none, as 1.2.

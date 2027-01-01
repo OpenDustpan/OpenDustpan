@@ -436,6 +436,11 @@ The program starts in that directory too. For OpenTofu, the server declares the
 file `tfplan` as `plan-apply`, and the program `tofu show -json tfplan` for
 `plan-display`.
 
+This release refuses a Pulumi preview step that declares its standard output
+as `plan-display`. The launcher cannot yet mark all secrets of a profile in
+the document. It stops before the step starts. It does not send the document
+to the job log or store it as a plan.
+
 **In a plan phase**, the launcher uploads each declared output after the last
 step that declares one. It first runs the program of `plan-display`, and the
 standard output of the program is the content of the part. The readable plan can

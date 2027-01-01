@@ -1104,6 +1104,22 @@ func (r *phaseRun) execStarted(
 		return stepResult{exitCode: -1, reason: reason, unstored: nil}, false
 	}
 
+	// Defense in depth: checkOutputs refuses display before this point.
+	// Recheck here so that a missed refusal cannot send JSON to the log.
+	if err := r.sess.Assignment.CheckStepDisplay(step); err != nil {
+		return stepResult{exitCode: -1, reason: err.Error(), unstored: nil}, false
+	}
+	if len(step.Outputs) == 1 && step.Outputs[0].StandardOutput {
+		return r.capturePreview(ctx, step, cmd, log)
+	}
+
+	cmd.Stderr = nil
+	return r.execPiped(ctx, step, cmd, log, keep)
+}
+
+func (r *phaseRun) execPiped(
+	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, keep *keptOutput,
+) (stepResult, bool) {
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return stepResult{
@@ -1111,12 +1127,13 @@ func (r *phaseRun) execStarted(
 		}, false
 	}
 
-	cmd.Stdout, cmd.Stderr = pw, pw
+	cmd.Stdout = pw
 
 	read := func() error { return pump(pr, log) }
 
-	if keep != nil {
-		cmd.Stderr = nil
+	if keep == nil {
+		cmd.Stderr = pw
+	} else {
 		read = func() error { return keep.readFrom(pr) }
 	}
 
