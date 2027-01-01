@@ -122,9 +122,9 @@ const ReasonNamespaceMissing = "the namespace of the job does not exist, so its 
 // Each claim meets the gates of the unit again, through the same GateGuard
 // that the start of the job meets. A gate that someone saved after the start
 // covers the job when a runner claims its phase. A claim that an enforced gate
-// covers, or whose gates the guard cannot read, fails the phase in the write
-// that ends the operation, with an audit entry of the refused claim. The
-// runner gets no phase. See gateRefusal.
+// covers fails the phase in the write that ends the operation, with an audit
+// entry of the refused claim. A job whose gates the guard cannot read waits, see
+// waitUnread. The runner gets no phase in both cases. See gateRefusal.
 type DurableClaimer struct {
 	jobs       Store
 	operations durable.Store
@@ -1150,6 +1150,10 @@ func (c *DurableClaimer) claimOnce(
 		// The server could not read the gates or the profile revision. No claim
 		// runs without a read, and the phase stays unclaimed, so that a later
 		// poll reads them again.
+		if errors.Is(err, errGatesUnread) {
+			return none, false, holdUnread(op, &j, fence, err)
+		}
+
 		return none, false, hold(op.Claim, j.ID, unreadCode(err), err)
 	}
 
@@ -1244,8 +1248,8 @@ func refusedPhase(op *durable.Operation, reason string, e audit.Entry) phaseEnd 
 
 // gateRefusal checks the gates of the unit of j before the claim op runs its
 // phase. It returns true and the end of the phase, with the audit entry of
-// the refused claim, when an enforced gate covers the job, when the guard cannot answer, and when the claimer has no
-// guard.
+// the refused claim, when an enforced gate covers the job or when the claimer has no
+// guard. It returns an error when the guard cannot answer, and the caller then runs no phase.
 // The job token of the phase passes state.write with no evaluation, so this
 // check is the only one between a gate saved after the start and the run of
 // the phase. It fails closed: any answer but an empty list refuses.
@@ -1731,6 +1735,8 @@ type heldError struct {
 	// code is the code of the audit entry of the give-back.
 	code  string
 	cause error
+	// unread is set when the gates of the unit cannot be read.
+	unread *unreadGates
 }
 
 // Error implements error.
@@ -1740,7 +1746,7 @@ func (e *heldError) Error() string { return e.cause.Error() }
 func (e *heldError) Unwrap() error { return e.cause }
 
 func hold(claim durable.Claim, id ID, code string, cause error) error {
-	return &heldError{claim: claim, job: id, code: code, cause: cause}
+	return &heldError{claim: claim, job: id, code: code, cause: cause, unread: nil}
 }
 
 // giveBackAll gives back the claims of held, and returns the cause of the first
@@ -1793,6 +1799,10 @@ func (c *DurableClaimer) giveBackAll(ctx context.Context, held []*heldError) err
 // giveBack gives back the claim of h and logs the result. It returns no error
 // for a claim that is lost or has a requested cancel.
 func (c *DurableClaimer) giveBack(ctx context.Context, h *heldError) error {
+	if c.waitUnread(ctx, h) {
+		return nil
+	}
+
 	log := c.log.With(slog.String("operation", string(h.claim.Operation)), slog.String("job", logText(string(h.job))),
 		slog.String("cause", logText(h.cause.Error())))
 

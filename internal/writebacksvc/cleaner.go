@@ -182,7 +182,7 @@ func (c *Cleaner) endStuck(ctx context.Context, sc durable.StepContext, cause er
 		return fmt.Errorf("ask for the state of the installation: %w", err)
 	}
 
-	l := &look{c: c, job: &j, fence: fence, host: nil}
+	l := &look{c: c, job: &j, fence: fence, host: nil, reopened: false}
 
 	return l.gaveUp(ctx, cause)
 }
@@ -241,7 +241,7 @@ func (c *Cleaner) look(ctx context.Context, op *durable.Operation, j *job.Job) e
 		return err
 	}
 
-	l := &look{c: c, job: j, fence: fence, host: nil}
+	l := &look{c: c, job: j, fence: fence, host: nil, reopened: false}
 	lookCtx, cancel := context.WithTimeout(ctx, lookTimeout)
 	err = l.run(lookCtx)
 

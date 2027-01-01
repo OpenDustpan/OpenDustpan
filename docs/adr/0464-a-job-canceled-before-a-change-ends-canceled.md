@@ -99,13 +99,14 @@ them. They are not words of the owner.
 - A damaged job, whose stored record the server cannot read, ends `failed` when a
   person cancels it. The server cannot read its steps, so a change can have begun.
   The lead decided this on 23 December 2026, from decision 1.
-- Two paths do not follow decision 3. A job that waits for the merge of its review
-  request ends `canceled`, and the server abandons the delivery. This is an older
-  rule of the cancel, and this decision does not change it.
-
-  The other path is a gap, which issue #6011 records. A direct push or an open of
-  a review request that began, and whose executor then gave back its claim, waits
-  for the next claim. A cancel in that time ends the job `canceled` at once, and no
-  reason says what to search for.
+- A job that waits for the merge of its review request ends `canceled`, and the
+  server abandons the delivery.
+- A direct push or an open of a review request that began, and whose executor then
+  gave back its claim, waits for the next claim. No executor can tell of the change
+  when a person cancels in that time. So the store decides in the transaction of the
+  cancel, and the job ends `failed` by decision 3 (issue #6011). A recorded review
+  request whose executor gave back its claim before the end of the phase also ends
+  `failed` at a cancel, and not `awaiting-state`: nobody read whether it merged. The
+  server cleans up that request and its branch.
 - An apply whose change began and whose last phase succeeds during a cancel still
   ends `succeeded`: the change happened (ADR 100 decision 7).

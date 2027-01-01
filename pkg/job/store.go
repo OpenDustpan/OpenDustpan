@@ -49,7 +49,7 @@ type Change struct {
 	MergedAt time.Time
 	// Approval is set when the change records an approval.
 	Approval *Approval
-	// End is set on EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone,
+	// End is set on EventRelease, EventHeld, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone,
 	// EventLastPhaseDone and EventDelivered of a claimed phase: the store
 	// ends the durable operation of the claim in the transaction of the
 	// change, and so the end and the event commit together or not at all.
@@ -95,7 +95,8 @@ type OperationEnd struct {
 	// it.
 	Refusal ReleaseReason
 	// Delay is the time of EndRelease before the next claim, on the clock of
-	// the store. A delay above zero adds 1 to Phase.Waits. It is zero for the
+	// the store. A delay above zero on EventRelease adds 1 to
+	// Phase.Waits. The delay is zero for the
 	// other kinds, and at most MaxPostpone.
 	Delay time.Duration
 	// Avoid keeps the released operation from some runners for a time. It
@@ -229,7 +230,14 @@ func (c *Change) ValidateClaim() error {
 // give back a claimed phase.
 func AllowsEnd(ev Event) bool {
 	switch ev { //nolint:exhaustive // Every other event ends no claim.
-	case EventRelease, EventHold, EventBlocked, EventPhaseFailed, EventPhaseDone, EventLastPhaseDone, EventDelivered:
+	case EventRelease,
+		EventHeld,
+		EventHold,
+		EventBlocked,
+		EventPhaseFailed,
+		EventPhaseDone,
+		EventLastPhaseDone,
+		EventDelivered:
 		return true
 	default:
 		return false
@@ -449,9 +457,9 @@ type Store interface {
 	// person before CancelDamaged. It returns ErrNotFound for an unknown
 	// job, and ErrInvalid for a row that decodes.
 	GetDamaged(ctx context.Context, id ID) (DamagedRow, namespace.Name, error)
-	// Apply makes c with Next, and appends e, in one transaction. It returns
+	// Apply makes c with Job.Next, and appends e, in one transaction. It returns
 	// ErrNotFound for an unknown job, ErrConflict when the job is not at
-	// c.Version, and the error of Next for an event that the state does not
+	// c.Version, and the error of Job.Next for an event that the state does not
 	// allow. It checks these rules in the transaction of the change:
 	//   - An approval of a destroy needs an MFA proof with no agent. The
 	//     proof must not be after the approval or the database clock, and
@@ -543,7 +551,8 @@ type Store interface {
 	//     before it applies the event (see Change.Claim). A claim that is not
 	//     live is ErrClaimLost, with durable.ErrClaimLost.
 	//   - EventCancel of a job with a live durable operation: it applies
-	//     durable.Store.Cancel to the operation.
+	//     durable.Store.Cancel to the operation. A dispatched job whose earlier
+	//     claim began a change ends failed (Job.Next).
 	//   - EventMerged and EventDelivered: when the last final state version
 	//     of the unit closes the job (Job.ClosedBy), it also applies
 	//     EventStateObserved with that version, sets the Verification to
