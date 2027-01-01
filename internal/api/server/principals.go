@@ -928,7 +928,12 @@ func (h *Handler) groupRoutes() []Route {
 // decodeStrict reads one JSON object from r into dst with no unknown field
 // and nothing after it. Any failure answers bad.
 func decodeStrict(w http.ResponseWriter, r *http.Request, dst any, bad error) error {
-	body, err := readBody(w, r, bad)
+	return decodeStrictUpTo(w, r, maxPrincipalBodyBytes, dst, bad)
+}
+
+// decodeStrictUpTo is decodeStrict with the limit of the route.
+func decodeStrictUpTo(w http.ResponseWriter, r *http.Request, limit int64, dst any, bad error) error {
+	body, err := readBodyUpTo(w, r, limit, bad)
 	if err != nil {
 		return err
 	}

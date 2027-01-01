@@ -193,7 +193,7 @@ func ldapAssertion(subject, userName string) session.Assertion {
 
 // ldapProvider returns the LDAP provider of a route.
 func ldapProvider() signinsvc.Provider {
-	return signinsvc.Provider{ID: ldapID, Kind: session.MethodLDAP, AutoCreate: true, Stored: false}
+	return signinsvc.Provider{AddressSetting: "", ID: ldapID, Kind: session.MethodLDAP, AutoCreate: true, Stored: nil}
 }
 
 // keyReader answers the key of the counts, or an error.
@@ -571,7 +571,8 @@ func TestPasswordRequestOutsideTheBoundaryNeverReachesTheMethod(t *testing.T) {
 		{"bytes that are not UTF-8", "alice\xff", "right", ldapProvider(), session.MethodLDAP, signinsvc.ReasonInput},
 		{"a provider of another kind", "alice", "right", oidc, session.MethodLDAP, signinsvc.ReasonProviderKind},
 		{"the local provider", "alice", "right", signinsvc.Provider{
-			ID: session.LocalProviderID, Kind: session.MethodLDAP, AutoCreate: false, Stored: false,
+			AddressSetting: "",
+			ID:             session.LocalProviderID, Kind: session.MethodLDAP, AutoCreate: false, Stored: nil,
 		}, session.MethodLDAP, signinsvc.ReasonProviderKind},
 		{
 			"a method of another kind", "alice", "right", ldapProvider(), session.MethodSAML,

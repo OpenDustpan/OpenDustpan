@@ -148,7 +148,9 @@ func newMatrixServer(t *testing.T, clis matrixCLIs, store e2e.Store) matrixServe
 
 	if e2e.UseBinaryServer() {
 		return matrixServer{
-			env:     e2e.NewEnvWithLDAPBinary(t.Context(), t, clis.tofu, store, dir),
+			env: e2e.NewEnvWithLDAPBinary(
+				t.Context(), t, clis.tofu, store, e2e.LDAPDirectories{Static: dir, Stored: nil},
+			),
 			hasLDAP: true, hasCAS: true, hasHeader: true,
 		}
 	}

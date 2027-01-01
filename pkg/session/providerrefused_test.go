@@ -103,13 +103,13 @@ func requireIssuerChangeRefused(t *testing.T, f adminFixture, stored session.Pro
 	fixed := "https://idp.example/fixed"
 
 	_, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
-		Mode:                nil,
-		Issuer:              &fixed,
-		DisplayName:         nil,
-		ClientID:            nil,
-		ClientSecret:        nil,
-		Scopes:              nil,
-		OAuth:               noOAuthChange(),
+		Mode:         nil,
+		Issuer:       &fixed,
+		DisplayName:  nil,
+		ClientID:     nil,
+		ClientSecret: nil,
+		Scopes:       nil,
+		Directory:    nil, OAuth: noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
 		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
@@ -135,13 +135,13 @@ func requireDisableWorks(t *testing.T, f adminFixture, stored session.ProviderCo
 	off := false
 
 	got, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
-		Mode:                nil,
-		Issuer:              nil,
-		DisplayName:         nil,
-		ClientID:            nil,
-		ClientSecret:        nil,
-		Scopes:              nil,
-		OAuth:               noOAuthChange(),
+		Mode:         nil,
+		Issuer:       nil,
+		DisplayName:  nil,
+		ClientID:     nil,
+		ClientSecret: nil,
+		Scopes:       nil,
+		Directory:    nil, OAuth: noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
 		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
@@ -193,13 +193,13 @@ func TestProviderAdminRefusedRowHostileChanges(t *testing.T) {
 			before, entries := f.store.providers[stored.ID], len(f.store.entries)
 
 			c := session.ProviderChange{
-				Mode:                nil,
-				Issuer:              nil,
-				DisplayName:         nil,
-				ClientID:            nil,
-				ClientSecret:        nil,
-				Scopes:              nil,
-				OAuth:               noOAuthChange(),
+				Mode:         nil,
+				Issuer:       nil,
+				DisplayName:  nil,
+				ClientID:     nil,
+				ClientSecret: nil,
+				Scopes:       nil,
+				Directory:    nil, OAuth: noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
 				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
@@ -241,13 +241,13 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 
 	change := func(version int64, enabled *bool, issuer *string) session.ProviderChange {
 		return session.ProviderChange{
-			Mode:                nil,
-			Issuer:              issuer,
-			DisplayName:         nil,
-			ClientID:            nil,
-			ClientSecret:        nil,
-			Scopes:              nil,
-			OAuth:               noOAuthChange(),
+			Mode:         nil,
+			Issuer:       issuer,
+			DisplayName:  nil,
+			ClientID:     nil,
+			ClientSecret: nil,
+			Scopes:       nil,
+			Directory:    nil, OAuth: noOAuthChange(),
 			CASServerURL:        nil,
 			CASSubjectAttribute: nil,
 			HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,

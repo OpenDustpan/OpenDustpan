@@ -414,6 +414,8 @@ How-to guides:
   provider.
 - [Sign-in with an LDAP directory](docs/guides/ldap-sign-in.md): the
   settings, the TLS rules, the subject and the groups of an LDAP provider.
+- [LDAP sign-in providers in the API](docs/guides/ldap-sign-in-providers.md): how to
+  add, change and disable an LDAP directory with no restart.
 - [Trust the identity provider for a group](docs/guides/group-trust-identity-provider.md):
   let the identity provider add members to one protected group.
 - [CAS sign-in](docs/guides/cas-sign-in.md): the checks of a sign-in through

@@ -26,7 +26,7 @@ Errors the person may hit, and the one command that helps:
 | Create with a subject attribute other than `entryUUID` or `objectGUID`. | 400 that names the two accepted values. | `POST /api/server/sign-in-providers` with `entryUUID` |
 | Create with a URL to a loopback address. | 400 that names the address and says that no setting opens it. | `POST /api/server/sign-in-providers` with the address of the directory |
 | Create with a URL to a private address that no range of the operator holds. | 400 that names the address and the start flag. The operator sets the flag. | `GET /api/server/sign-in-providers` shows the ranges |
-| Create with an `ldap://` URL and no StartTLS while plain connections are off, missing or not valid. | 400 that names the address and the installation setting that allows plain connections. | `GET /api/dustpan/v1/settings` |
+| Create, change or rebind with an `ldap://` URL and no StartTLS while plain connections are off, missing or not valid. | 400 that names the address and the installation setting that allows plain connections. | `GET /api/dustpan/v1/settings` |
 | Change of the directory URL. | 409 that says that the URL changes only through the rebind route. | `POST /api/server/sign-in-providers/{id}/rebind` |
 | Delete of a provider while principals have its subject. | 409 that says how many principals remain and to disable the provider. Main says to disable it, with no number. | `PATCH /api/server/sign-in-providers/{id}` with `"enabled": false` |
 | Start with the static provider ID and another directory URL. | The server refuses to start. The error names the ID, the old URL, the new URL and the three steps of the procedure. | `POST /api/server/sign-in-providers/{id}/rebind` |

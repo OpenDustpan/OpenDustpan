@@ -1852,6 +1852,7 @@ const pkg/notify.SeverityCritical pkg/notify.Severity = 3
 const pkg/notify.SeverityInfo pkg/notify.Severity = 1
 const pkg/notify.SeverityWarning pkg/notify.Severity = 2
 const pkg/notify.SignInLocked pkg/notify.Type = "sign-in.locked"
+const pkg/notify.SignInProviderChanged pkg/notify.Type = "sign-in-provider.changed"
 const pkg/notify.SignInProviderRebound pkg/notify.Type = "sign-in-provider.rebound"
 const pkg/notify.SignatureTolerance time.Duration = 300000000000
 const pkg/notify.SigningKeyChanged pkg/notify.Type = "sink.signing-key-changed"
@@ -2648,6 +2649,7 @@ const pkg/session.RingStaleAfter time.Duration = 300000000000
 const pkg/session.SecretLength int = 48
 const pkg/session.SecretPrefix untyped string = "odps_"
 const pkg/session.SettingBreakGlassMaxLength untyped string = "session.breakGlassMaxLength"
+const pkg/session.SettingDirectory untyped string = "ldap"
 const pkg/session.SettingKeyRotationDays untyped string = "session.keyRotationDays"
 const pkg/session.SettingScopes untyped string = "scopes"
 const pkg/session.SettingTrustedProxies untyped string = "header.trustedProxies"
@@ -3786,6 +3788,7 @@ func (*pkg/session.PendingRedirect).MatchState(state string) bool
 func (*pkg/session.Policies).Now() time.Time
 func (*pkg/session.Policies).Policy(ctx context.Context) (pkg/session.Policy, error)
 func (*pkg/session.Policies).SetPolicy(ctx context.Context, e pkg/audit.Entry, c pkg/session.PolicyChange) (pkg/session.Policy, error)
+func (*pkg/session.ProviderAdmin).CheckDirectoryURL(ctx context.Context, id string, url string) error
 func (*pkg/session.ProviderAdmin).ClientSecret(ctx context.Context, p pkg/session.ProviderConfig) (string, error)
 func (*pkg/session.ProviderAdmin).Create(ctx context.Context, e pkg/audit.Entry, in pkg/session.ProviderInput, reach func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error) (pkg/session.ProviderConfig, error)
 func (*pkg/session.ProviderAdmin).Delete(ctx context.Context, e pkg/audit.Entry, id string) error
@@ -4804,8 +4807,11 @@ func (pkg/session.Password).Reveal() string
 func (pkg/session.Password).String() string
 func (pkg/session.ProviderConfig).Binding() pkg/session.Provider
 func (pkg/session.ProviderConfig).CanSignIn() bool
+func (pkg/session.ProviderConfig).CheckCurrent(binding string, version int64, enabled bool) error
 func (pkg/session.ProviderConfig).ForgeableHeaders() []string
 func (pkg/session.ProviderConfig).NeedsReach(old pkg/session.ProviderConfig) bool
+func (pkg/session.ProviderConfig).SettingsRefused() bool
+func (pkg/session.ProviderConfig).Used() *pkg/session.ProviderConfig
 func (pkg/session.ProviderConfig).Validate() error
 func (pkg/session.ProviderMode).MethodKind() (pkg/session.MethodKind, bool)
 func (pkg/session.Request).Validate() error
@@ -5312,6 +5318,7 @@ func pkg/dustpan.WithStoreInstallationKind(kind pkg/installation.Kind) pkg/dustp
 func pkg/dustpan.WithStoreLogger(logger *log/slog.Logger) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreTLSPolicy(policy pkg/tlspolicy.Policy) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoredInstallationKind(ctx context.Context, path string, use func(pkg/installation.Kind) error) error
+func pkg/dustpan.WithStoredLDAP(s pkg/dustpan.StoredLDAP) pkg/dustpan.Option
 func pkg/dustpan.WithTLS(certFile string, keyFile string) pkg/dustpan.Option
 func pkg/dustpan.WithTLSPolicy(p pkg/tlspolicy.Policy) pkg/dustpan.Option
 func pkg/dustpan.WithTriggerStore(st pkg/trigger.Store, limits pkg/trigger.LimitReader) pkg/dustpan.Option
@@ -6338,7 +6345,10 @@ func pkg/session.DefaultLimits() pkg/session.Limits
 func pkg/session.DefaultPolicy() pkg/session.Policy
 func pkg/session.DigestOf(s pkg/session.Secret) pkg/session.Digest
 func pkg/session.DigestOfTicket(ticket string) pkg/session.TicketDigest
-func pkg/session.DirectoryBinding(url string) (string, error)
+func pkg/session.DirectoryBinding(url string, subject string) (string, error)
+func pkg/session.DirectoryInUse(id string, other string) error
+func pkg/session.DirectoryRecord(url string) string
+func pkg/session.DirectoryRecordPrefix(url string) string
 func pkg/session.FullRef(principalID string, id string) string
 func pkg/session.InUse(id string, principals int64) error
 func pkg/session.IsDisplayText(s string) bool
@@ -6362,6 +6372,7 @@ func pkg/session.ParseKeyRotationDays(value string) (int, error)
 func pkg/session.ParseSecret(raw string) (pkg/session.Secret, error)
 func pkg/session.ProviderRef(id string) string
 func pkg/session.RecordedDirectory(binding string) (string, bool)
+func pkg/session.RecordedDirectorySubject(binding string) string
 func pkg/session.Ref(id string) string
 func pkg/session.ReservedProviderID(id string) bool
 func pkg/session.SecretScope(id string) string
@@ -6370,6 +6381,8 @@ func pkg/session.SortKeys(ks []pkg/session.WrappedKey)
 func pkg/session.StateDigest(state string) pkg/session.Digest
 func pkg/session.SubjectPrefix(id string) string
 func pkg/session.ValidBumpCause(c pkg/session.BumpCause) error
+func pkg/session.ValidDirectoryHost(rawURL string) (#rv1 bool)
+func pkg/session.ValidDirectorySubject(name string) bool
 func pkg/session.ValidEndReason(r pkg/session.EndReason) error
 func pkg/session.ValidFreshAuth(d time.Duration) error
 func pkg/session.ValidKeyID(id string) error
@@ -6377,6 +6390,7 @@ func pkg/session.ValidProviderID(id string) bool
 func pkg/session.ValidReturnPath(p string) bool
 func pkg/session.ValidateTicketUse(providerID string, d pkg/session.TicketDigest, at time.Time, until time.Time) error
 func pkg/session.WithSessionsEnded(e pkg/audit.Entry, n int64) pkg/audit.Entry
+func pkg/session/sessiontest.NewDirectoryConfig(id string, url string) pkg/session.ProviderConfig
 func pkg/session/sessiontest.NewMemoryTicketStore() *pkg/session/sessiontest.MemoryTicketStore
 func pkg/session/sessiontest.NewMemoryTickets(now func() time.Time) *pkg/session/sessiontest.MemoryTickets
 func pkg/session/sessiontest.Run(t *testing.T, newStore pkg/session/sessiontest.Factory)
@@ -7183,6 +7197,7 @@ type pkg/dustpan.JobApprovalReaders struct{Groups pkg/job.GroupReader; Principal
 type pkg/dustpan.JobClaimerFunc func(gates pkg/job.GateGuard) pkg/job.Claimer
 type pkg/dustpan.JobOwnerReaders struct{Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames}
 type pkg/dustpan.JobRecoveryStore interface{pkg/job.UnstoredStates; pkg/job.UnstoredRetention}
+type pkg/dustpan.LDAPPasswords interface{Allows(directoryURL string, ref string) bool; Password(directoryURL string, ref string) (pkg/session.Password, error)}
 type pkg/dustpan.LDAPProvider struct{RootCAs *crypto/x509.CertPool; AllowedRanges []net/netip.Prefix; ID string; DisplayName string; URL string; BindDN string; BindPassword pkg/session.Password; BaseDN string; UserFilter string; UserNameAttribute string; EmailAttribute string; NameAttribute string; Subject string; DisabledAttribute string; Groups string; GroupBaseDN string; GroupFilter string; GroupMemberAttribute string; GroupMemberOfAttribute string; GroupNameAttribute string; DisabledValues []string; DisabledMask uint64; CAFile string; StartTLS bool; AutoCreate bool; SubjectFailureLimit int; SubjectFailureLimitSource string}
 type pkg/dustpan.LocalUserStorePorts interface{pkg/localuser.Store; pkg/localuser.PasswordStore; pkg/access.GrantStore; pkg/access.GrantLookups}
 type pkg/dustpan.OIDCProvider struct{HTTPClient *net/http.Client; ID string; DisplayName string; Issuer string; ClientID string; ClientSecret string; Scopes []string; AutoCreate bool}
@@ -7192,6 +7207,7 @@ type pkg/dustpan.RunnerStores interface{pkg/runner.PoolStore; pkg/runner.MemberS
 type pkg/dustpan.Server struct{}
 type pkg/dustpan.StoreOption func(*pkg/dustpan.storeConfig)
 type pkg/dustpan.StorePorts interface{pkg/dustpan.UnitStorePorts; pkg/dustpan.AccessStorePorts; pkg/dustpan.LocalUserStorePorts; pkg/dustpan.InstallationStorePorts}
+type pkg/dustpan.StoredLDAP struct{Passwords pkg/dustpan.LDAPPasswords; AllowedRanges []net/netip.Prefix}
 type pkg/dustpan.UnitStorePorts interface{pkg/graph.EdgeReader; pkg/changeorder.Store; pkg/namespace.Store; pkg/dustpan.stackStorePorts; pkg/dustpan.secretStorePorts; pkg/dustpan.workspaceStorePorts; pkg/collection.Store; pkg/collection.PlacementStore}
 type pkg/egress.Allowlist struct{Hosts []string; CIDRs []pkg/egress.CIDRRule}
 type pkg/egress.CIDRRule struct{CIDR net/netip.Prefix; Port int; HTTP bool}
@@ -8259,7 +8275,7 @@ type pkg/principal.Group struct{CreatedAt time.Time; UpdatedAt time.Time; ID str
 type pkg/principal.GroupChange int
 type pkg/principal.GroupClaimApplier interface{ApplyGroupClaims(ctx context.Context, e pkg/audit.Entry, c pkg/principal.GroupClaims) (pkg/principal.GroupClaimResult, error)}
 type pkg/principal.GroupClaimResult struct{Added []string; Removed []string; Suspended []string; Refused []string; Unmapped []string; NoMapping bool}
-type pkg/principal.GroupClaims struct{PrincipalID string; Source pkg/principal.MembershipSource; SourceID string; Groups []string; Present bool}
+type pkg/principal.GroupClaims struct{PrincipalID string; Source pkg/principal.MembershipSource; SourceID string; Groups []string; SourceCheck pkg/principal.MemberCheck; Present bool}
 type pkg/principal.GroupInput struct{Name string; Description string}
 type pkg/principal.GroupMapper interface{MapGroups(ctx context.Context, principalID string, source pkg/principal.MembershipSource, sourceID string, values []string) (map[string][]string, error)}
 type pkg/principal.GroupMapping struct{CreatedAt time.Time; Source pkg/principal.MembershipSource; SourceID string; ClaimValue string; GroupID string; CreatedBy string}
@@ -8731,7 +8747,7 @@ type pkg/session.OAuthSettings struct{AuthorizationURL string; TokenURL string; 
 type pkg/session.Owner struct{ActiveAt time.Time; DisabledAt time.Time; ID string; Subject string; DisplayName string; Kind pkg/principal.Kind; BreakGlass bool}
 type pkg/session.Password struct{}
 type pkg/session.PasswordMethod interface{Kind() pkg/session.MethodKind; Verify(ctx context.Context, c pkg/session.Credentials, gate pkg/session.BindGate) (pkg/session.Assertion, error)}
-type pkg/session.PendingClaims struct{CreatedAt time.Time; ExpiresAt time.Time; AuthTime time.Time; PrincipalID string; Provider string; Restriction pkg/session.Restriction; Generation uint64; RefreshKey pkg/session.Thumbprint; Counts [][2]string}
+type pkg/session.PendingClaims struct{CreatedAt time.Time; ExpiresAt time.Time; AuthTime time.Time; PrincipalID string; Provider string; DirectoryURL string; DirectorySubject string; DirectoryVersion int64; Restriction pkg/session.Restriction; Generation uint64; RefreshKey pkg/session.Thumbprint; Counts [][2]string}
 type pkg/session.PendingRedirect struct{StartedAt time.Time; ProviderID string; State string; StateDigest pkg/session.Digest; Nonce string; Verifier string; RequestID string; PrincipalID string; SignInID string; Fresh bool}
 type pkg/session.Policies struct{}
 type pkg/session.Policy struct{UpdatedAt time.Time; Limits pkg/session.Limits; FreshAuth time.Duration; FreshAuthDefault bool}
@@ -8743,15 +8759,15 @@ type pkg/session.PrincipalState struct{Owner pkg/session.Owner; Policy pkg/sessi
 type pkg/session.PrincipalStateStore interface{BumpGeneration(ctx context.Context, id string, cause pkg/session.BumpCause, expected uint64, e pkg/audit.Entry) (uint64, error); PrincipalState(ctx context.Context, id string) (pkg/session.PrincipalState, error)}
 type pkg/session.ProofTarget struct{Method string; URL string}
 type pkg/session.ProofVerifier interface{Verify(ctx context.Context, raw string, want pkg/session.ProofTarget, now time.Time) (pkg/session.VerifiedProof, error)}
-type pkg/session.Provider struct{ID string; Issuer string; UserinfoURL string; DirectoryURL string; CASServerURL string; CASSubjectAttribute string; HeaderIssuer string; HeaderKeySource string}
+type pkg/session.Provider struct{ID string; Issuer string; UserinfoURL string; DirectoryURL string; DirectorySubject string; CASServerURL string; CASSubjectAttribute string; HeaderIssuer string; HeaderKeySource string}
 type pkg/session.ProviderAdmin struct{}
-type pkg/session.ProviderAdminConfig struct{Store pkg/session.ProviderConfigStore; Secrets pkg/session.SecretSealer; Now func() time.Time; Guard pkg/setting.Guard; Logger *log/slog.Logger; Static []string; PublicURL string; CASAllowed []net/netip.Prefix; HeaderAllowed []net/netip.Prefix; Egress pkg/egress.Rules}
-type pkg/session.ProviderChange struct{Mode *pkg/session.ProviderMode; Issuer *string; DisplayName *string; ClientID *string; ClientSecret *string; Scopes *[]string; OAuth pkg/session.OAuthChange; CASServerURL *string; CASSubjectAttribute *string; HeaderPreset *string; HeaderName *string; HeaderIssuer *string; HeaderAudience *string; HeaderKeyURL *string; HeaderSignerARN *string; HeaderClientID *string; HeaderTrustedProxies *[]net/netip.Prefix; AutoCreate *bool; Enabled *bool; Version int64}
-type pkg/session.ProviderConfig struct{CreatedAt time.Time; UpdatedAt time.Time; ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; SealedSecret []byte; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; Unreadable []string; Version int64; AutoCreate bool; Enabled bool}
+type pkg/session.ProviderAdminConfig struct{Store pkg/session.ProviderConfigStore; Secrets pkg/session.SecretSealer; Now func() time.Time; Guard pkg/setting.Guard; Logger *log/slog.Logger; Static []string; PublicURL string; CASAllowed []net/netip.Prefix; HeaderAllowed []net/netip.Prefix; Egress pkg/egress.Rules; Directory func(ctx context.Context, p pkg/session.ProviderConfig) error}
+type pkg/session.ProviderChange struct{Mode *pkg/session.ProviderMode; Issuer *string; DisplayName *string; ClientID *string; ClientSecret *string; Scopes *[]string; OAuth pkg/session.OAuthChange; CASServerURL *string; CASSubjectAttribute *string; HeaderPreset *string; HeaderName *string; HeaderIssuer *string; HeaderAudience *string; HeaderKeyURL *string; HeaderSignerARN *string; HeaderClientID *string; HeaderTrustedProxies *[]net/netip.Prefix; AutoCreate *bool; Enabled *bool; Version int64; Directory encoding/json.RawMessage}
+type pkg/session.ProviderConfig struct{Directory encoding/json.RawMessage; CreatedAt time.Time; UpdatedAt time.Time; ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; SealedSecret []byte; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; Unreadable []string; Version int64; AutoCreate bool; Enabled bool}
 type pkg/session.ProviderConfigStore interface{CreateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, reach func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error) error; DeleteProviderConfig(ctx context.Context, id string, e pkg/audit.Entry, guard pkg/setting.Guard) error; DisableProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) (bool, error); GetProviderConfig(ctx context.Context, id string) (pkg/session.ProviderConfig, error); ListProviderConfigs(ctx context.Context) ([]pkg/session.ProviderConfig, error); UpdateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard, reach func(ctx context.Context, r pkg/principal.GroupReads, principals []string, groups []string) error) error}
-type pkg/session.ProviderInput struct{ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; ClientSecret string; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; AutoCreate bool; Enabled bool}
+type pkg/session.ProviderInput struct{ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; ClientSecret string; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; AutoCreate bool; Enabled bool; Directory encoding/json.RawMessage}
 type pkg/session.ProviderMode string
-type pkg/session.ProviderSessionStore interface{CreateProviderSession(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry) (pkg/session.Session, error)}
+type pkg/session.ProviderSessionStore interface{CheckStoredProvider(ctx context.Context, used *pkg/session.ProviderConfig) error; CreateProviderSession(ctx context.Context, s pkg/session.Session, used *pkg/session.ProviderConfig, d pkg/session.Digest, e pkg/audit.Entry) (pkg/session.Session, error)}
 type pkg/session.ProviderStore interface{BindProvider(ctx context.Context, id string, issuer string, at time.Time) (string, error)}
 type pkg/session.Redirect struct{URL string; Pending pkg/session.PendingRedirect}
 type pkg/session.RedirectMethod interface{Begin(ctx context.Context, in pkg/session.BeginInput) (pkg/session.Redirect, error); Finish(ctx context.Context, cb pkg/session.Callback) (pkg/session.Assertion, error); Kind() pkg/session.MethodKind}
@@ -8770,7 +8786,7 @@ type pkg/session.Session struct{CreatedAt time.Time; LastSeenAt time.Time; AuthT
 type pkg/session.Sessions struct{}
 type pkg/session.SessionsConfig struct{Store pkg/session.Store; Providers pkg/session.ProviderSessionStore; Inactivity pkg/session.InactivityRule; Now func() time.Time}
 type pkg/session.SignOutRequest struct{Now time.Time; AccessCookie string; RefreshCookies []string; CSRFHeader string; Origin string; SecFetchSite string; SourceIP string; UserAgent string}
-type pkg/session.Start struct{AuthTime time.Time; PrincipalID string; Provider string; SourceIP string; UserAgent string; Generation uint64; Stored bool; Reason string; Alert *pkg/notify.Notification}
+type pkg/session.Start struct{AuthTime time.Time; PrincipalID string; Provider string; SourceIP string; UserAgent string; Generation uint64; Stored *pkg/session.ProviderConfig; Reason string; Alert *pkg/notify.Notification}
 type pkg/session.StateSealer interface{OpenNonce(ctx context.Context, raw string, now time.Time) (time.Time, error); OpenPending(ctx context.Context, raw string, now time.Time) (pkg/session.PendingClaims, error); OpenRequest(ctx context.Context, raw string, now time.Time) (pkg/session.RequestClaims, error); SealNonce(ctx context.Context, at time.Time) (string, error); SealPending(ctx context.Context, c pkg/session.PendingClaims) (string, error); SealRequest(ctx context.Context, c pkg/session.RequestClaims) (string, error)}
 type pkg/session.Status string
 type pkg/session.Store interface{CreateSession(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry) (pkg/session.Session, error); EndSession(ctx context.Context, id string, reason pkg/session.EndReason, e pkg/audit.Entry) error; GetSession(ctx context.Context, id string) (pkg/session.Session, error); GetSessionByDigest(ctx context.Context, d pkg/session.Digest) (pkg/session.Match, error); TouchSession(ctx context.Context, id string, at time.Time, every time.Duration, l pkg/session.Limits) error}
@@ -10179,7 +10195,14 @@ var pkg/session.ErrCookieExpired error
 var pkg/session.ErrCookieKeyUnknown error
 var pkg/session.ErrCookieMalformed error
 var pkg/session.ErrCookieOpen error
+var pkg/session.ErrDirectoryAddress error
+var pkg/session.ErrDirectoryInUse error
+var pkg/session.ErrDirectoryPassword error
+var pkg/session.ErrDirectoryPlain error
+var pkg/session.ErrDirectorySubject error
+var pkg/session.ErrDirectorySubjectFixed error
 var pkg/session.ErrDirectoryURL error
+var pkg/session.ErrDirectoryURLFixed error
 var pkg/session.ErrEnded error
 var pkg/session.ErrEnrollmentRequired error
 var pkg/session.ErrFreshSubject error

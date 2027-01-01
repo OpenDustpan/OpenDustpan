@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -49,6 +50,7 @@ func newProviderConfig(id string) session.ProviderConfig {
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
 		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 		Unreadable: nil,
+		Directory:  nil,
 		Version:    1,
 		AutoCreate: true,
 		Enabled:    true,
@@ -69,8 +71,9 @@ func equalProviderConfig(t *testing.T, got, want session.ProviderConfig) {
 // sameProviderMode reports whether got and want have the same mode and the same
 // settings of the mode.
 func sameProviderMode(got, want session.ProviderConfig) bool {
-	return got.Mode == want.Mode && got.OAuth == want.OAuth && got.CASServerURL == want.CASServerURL &&
-		got.CASSubjectAttribute == want.CASSubjectAttribute && sameProviderHeader(got, want)
+	return reflect.DeepEqual(got.Directory, want.Directory) && got.Mode == want.Mode && got.OAuth == want.OAuth &&
+		got.CASServerURL == want.CASServerURL && got.CASSubjectAttribute == want.CASSubjectAttribute &&
+		sameProviderHeader(got, want)
 }
 
 // sameProviderHeader reports whether got and want have the same settings of a

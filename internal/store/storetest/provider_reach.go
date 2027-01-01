@@ -114,7 +114,7 @@ func reachProvider(mode session.ProviderMode) session.ProviderConfig {
 		},
 		CASServerURL: "", CASSubjectAttribute: "", HeaderPreset: "", HeaderName: "",
 		HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "",
-		HeaderTrustedProxies: nil, Unreadable: nil, Version: 1, AutoCreate: false, Enabled: true,
+		HeaderTrustedProxies: nil, Unreadable: nil, Version: 1, AutoCreate: false, Enabled: true, Directory: nil,
 	}
 
 	if mode == session.ModeOAuth {

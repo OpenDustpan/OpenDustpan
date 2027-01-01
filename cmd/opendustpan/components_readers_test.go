@@ -61,6 +61,8 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"ldap-group-name-attribute":       "ldapProviders",
 	"ldap-allowed-ranges":             "ldapProviders",
 	"ldap-no-auto-create":             "ldapProviders",
+	"stored-ldap-allowed-ranges":      "storedLDAP",
+	"stored-ldap-password-refs":       "storedLDAP",
 	"blob-cache-bytes":                "blobCacheBytes",
 	"password-hash-memory-budget-kib": "passwordHashBudgetKiB",
 	"max-checkpoint-bytes":            "maxCheckpointBytes",
@@ -168,6 +170,18 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// not get one with no facts: a password then counts beside a
 		// provider of the configuration.
 		"setSignInFacts": "api",
+		// The check of a new provider of the API, and the start of its rules.
+		"checkStatic": "api",
+	},
+	// The rules of the LDAP providers of the API. Only the sign-in and the changes
+	// of a provider use them.
+	"storedLDAP": {
+		"newDirectories": "api",
+		"checkPassword":  "api",
+		"config":         "api",
+		"method":         "api",
+		"rules":          "api",
+		"shown":          "api",
 	},
 	// The cache wraps the blob store that the purge of deleted objects also uses.
 	"blobCacheBytes":          {"wrapBlobCache": "all"},

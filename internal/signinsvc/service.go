@@ -68,6 +68,7 @@ const (
 	ReasonAssertion          = "sign-in assertion is not valid"
 	ReasonProviderMismatch   = "assertion names another provider than the route"
 	ReasonProviderBinding    = "sign-in provider does not match its record"
+	ReasonProviderChanged    = "sign-in provider changed during the sign-in"
 	ReasonMethodMismatch     = "assertion method is not the method of the provider"
 	ReasonNoSource           = "sign-in method has no principal source"
 	ReasonProviderKind       = "sign-in provider has no method kind that the service accepts"
@@ -82,6 +83,8 @@ const (
 	ReasonProviderError      = "identity provider answered an error"
 	ReasonDirectoryRejected  = "directory refused the sign-in"
 	ReasonUnavailable        = "identity provider is not available"
+	ReasonDirectoryAddress   = "address of the directory is outside the allowed ranges"
+	ReasonDirectoryPlain     = "connection to the directory has no TLS and egress.allowPlainConnections does not allow it"
 	ReasonReplay             = "sign-in value was used before"
 	ReasonBinding            = "callback does not match the sign-in request"
 	ReasonInput              = "sign-in input is not valid"
@@ -161,9 +164,15 @@ type Provider struct {
 	Kind session.MethodKind
 	// AutoCreate makes a principal at the first sign-in of a person.
 	AutoCreate bool
-	// Stored reports a provider that the API keeps. Its session is created
-	// in the same write as a check that the provider is still enabled.
-	Stored bool
+	// Stored is what the method used of a provider that the API keeps, or nil for
+	// a provider of the configuration. The service compares it with the stored
+	// provider before it reaches the person, and the store compares it again in the
+	// write that changes the memberships and in the write that creates the session.
+	Stored *session.ProviderConfig
+	// AddressSetting names the setting of the address ranges that a connection
+	// to the directory may reach. The audit entry of a refused address names it.
+	// It is empty for a provider that is not a directory.
+	AddressSetting string
 }
 
 // Request is a sign-in that a method completed. The adapter copies the
@@ -244,8 +253,7 @@ type Result struct {
 	AuthTimeKnown bool
 }
 
-// Bindings keeps the record of what identifies the people of each provider of
-// the configuration.
+// Bindings keeps the record of what identifies the people of each provider.
 type Bindings interface {
 	// Bind records the issuer or the directory of the provider id when it has
 	// no record, and compares it with the record when it has one. It returns an
@@ -254,6 +262,36 @@ type Bindings interface {
 	// gone and people signed in before, and session.ErrProviderNotFound for a
 	// provider that is not in the configuration.
 	Bind(ctx context.Context, id string) error
+	// CheckStored compares used, the provider that the sign-in read, with the
+	// stored provider of now. It is
+	// session.ProviderSessionStore.CheckStoredProvider.
+	CheckStored(ctx context.Context, used *session.ProviderConfig) error
+}
+
+// ProviderReads are the reads of the transaction of a membership change that compare a
+// stored provider. The reads of a principal.MemberCheck implement them.
+type ProviderReads interface {
+	// CheckStoredProvider is session.ProviderSessionStore.CheckStoredProvider in the
+	// transaction.
+	CheckStoredProvider(ctx context.Context, used *session.ProviderConfig) error
+}
+
+// StoredCheck returns the check that a membership change runs in its transaction for
+// a sign-in that read the stored provider used, or nil for a provider of the
+// configuration. It fails closed for reads that cannot compare a provider.
+func StoredCheck(used *session.ProviderConfig) principal.MemberCheck {
+	if used == nil {
+		return nil
+	}
+
+	return func(ctx context.Context, r principal.GroupReads) error {
+		reads, ok := r.(ProviderReads)
+		if !ok {
+			return fmt.Errorf("%w: reads of the stored providers", ErrMissingDependency)
+		}
+
+		return reads.CheckStoredProvider(ctx, used)
+	}
 }
 
 // Principals finds or makes the principal of a sign-in.
@@ -443,10 +481,10 @@ func IsRefusal(err error) bool {
 
 // Complete finishes a sign-in of a method port: it does the steps of the
 // package comment and starts the session. It returns a *RefusedError for a
-// sign-in that it refuses, after it wrote the audit entry. It returns an
-// error that wraps session.ErrProviderDisabled or session.ErrProviderNotFound
-// when a stored provider went off between the lookup and the start, and
-// another error when a store fails.
+// sign-in that it refuses, after it wrote the audit entry. The refusal wraps
+// session.ErrProviderDisabled or session.ErrProviderNotFound when a stored provider
+// went off between the lookup and the start. It returns another error when a store
+// fails.
 func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
 	return s.finishMethod(ctx, req, nil)
 }
@@ -469,10 +507,11 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 		Entry:          req.Entry,
 		Assertion:      req.Assertion,
 		Provider: Provider{
-			ID:         session.LocalProviderID,
-			Kind:       session.MethodLocalPassword,
-			AutoCreate: false,
-			Stored:     false,
+			AddressSetting: "",
+			ID:             session.LocalProviderID,
+			Kind:           session.MethodLocalPassword,
+			AutoCreate:     false,
+			Stored:         nil,
 		},
 	}
 
@@ -501,7 +540,7 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	pending, err := s.secondFactor(ctx, e, &mfasvc.FirstFactor{
 		AuthTime: a.AuthTime, PersonID: a.PrincipalID, Provider: session.LocalProviderID,
-		Generation: req.Generation, Counts: req.Counts,
+		Generation: req.Generation, Counts: req.Counts, Stored: nil,
 		SSOProviderExists: req.SecondFactorRequired, LocalPasswordSet: req.SecondFactorRequired,
 	})
 	if err != nil || pending.Needed {
@@ -520,7 +559,7 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	out := s.startSession(ctx, e, &session.Start{
 		AuthTime: a.AuthTime, PrincipalID: a.PrincipalID, Provider: session.LocalProviderID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: req.Generation, Stored: false, Reason: "", Alert: nil,
+		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: req.Generation, Stored: nil, Reason: "", Alert: nil,
 	})
 
 	if errors.Is(out.err, session.ErrGenerationChanged) {
@@ -574,37 +613,67 @@ func (s *Service) admit(ctx context.Context, req *Request) (principal.Source, *r
 	return source, nil
 }
 
-// bindProvider makes sure that a provider of the configuration has its record
-// before it reaches a person, and refuses the sign-in when the record names
-// another issuer or directory. A failed read or write returns the error, so the
-// sign-in stops.
+// bindProvider makes sure that the provider matches its record before the
+// sign-in reaches a person, and refuses the sign-in when the record names another
+// issuer or directory. A provider of the configuration gets its record when it has
+// none. A failed read or write returns the error, so the sign-in stops.
 //
-// Defense in depth: the start of the server does the same check. This check does
-// not rely on it, because a restore can remove or replace the record while the
-// server runs. A stored provider has no check here: a restore and a
-// rebind change its record and its settings together. The start of its session
-// checks only that the provider is on.
+// Defense in depth: the start of the server does the same check for a provider of
+// the configuration, and the write that creates the session compares a stored
+// provider again. This check does not rely on them. A restore can remove or
+// replace a record while the server runs, and a rebind can move a stored provider
+// after the method read it. The person of the old directory must then not be
+// found, made or disabled.
 func (s *Service) bindProvider(ctx context.Context, req *Request) error {
-	if req.Provider.Stored {
-		return nil
-	}
-
-	err := s.cfg.Bindings.Bind(ctx, req.Provider.ID)
+	err := s.checkBinding(ctx, &req.Provider)
 	if err == nil {
 		return nil
 	}
 
-	if !errors.Is(err, session.ErrIssuerChanged) && !errors.Is(err, session.ErrBindingLost) &&
-		!errors.Is(err, session.ErrProviderHasPeople) && !errors.Is(err, session.ErrProviderNotFound) {
+	r := bindingRefusal(err)
+	if r == nil {
 		return fmt.Errorf("check the record of the sign-in provider: %w", err)
 	}
 
 	s.cfg.Logger.WarnContext(ctx, "sign-in refused: the sign-in provider does not match its record",
 		slog.String("provider", req.Provider.ID), slog.String("error", err.Error()))
 
-	return s.refuse(ctx, req, &refusal{
-		reason: ReasonProviderBinding, answer: AnswerFailed, idpSubject: "", cause: err,
-	})
+	return s.refuse(ctx, req, r)
+}
+
+// checkBinding compares the provider p with its record.
+func (s *Service) checkBinding(ctx context.Context, p *Provider) error {
+	if p.Stored == nil {
+		return s.cfg.Bindings.Bind(ctx, p.ID)
+	}
+
+	// Defense in depth: the adapter sets both from one provider. This check stays
+	// so that the check of one provider never lets a person of another one in.
+	if p.Stored.ID != p.ID {
+		return fmt.Errorf("%w: the sign-in of %q used %q", session.ErrIssuerChanged, p.ID, p.Stored.ID)
+	}
+
+	return s.cfg.Bindings.CheckStored(ctx, p.Stored)
+}
+
+// bindingRefusal returns the refusal of a sign-in whose provider does not match
+// its record or changed after the method read it, and nil for another error.
+func bindingRefusal(err error) *refusal {
+	reason := ReasonProviderBinding
+
+	switch {
+	case errors.Is(err, session.ErrProviderChanged):
+		reason = ReasonProviderChanged
+	case errors.Is(err, session.ErrProviderDisabled):
+		reason = ReasonProviderOff
+	case errors.Is(err, session.ErrIssuerChanged), errors.Is(err, session.ErrBindingLost),
+		errors.Is(err, session.ErrProviderHasPeople), errors.Is(err, session.ErrProviderNotFound),
+		errors.Is(err, session.ErrDirectoryInUse):
+	default:
+		return nil
+	}
+
+	return &refusal{reason: reason, answer: AnswerFailed, idpSubject: "", cause: err}
 }
 
 // isTarget reports whether the principal p is the person of the subject that
@@ -845,7 +914,7 @@ func (s *Service) startOrPend(
 
 	if req.Provider.Kind == session.MethodLDAP {
 		pending, beginErr := s.directorySecondFactor(ctx, e, &mfasvc.FirstFactor{
-			AuthTime: at, PersonID: person, Provider: req.Provider.ID, Generation: 0,
+			AuthTime: at, PersonID: person, Provider: req.Provider.ID, Generation: 0, Stored: req.Provider.Stored,
 			Counts: counts, SSOProviderExists: false, LocalPasswordSet: false,
 		})
 		if beginErr != nil || pending.Needed {
@@ -873,6 +942,8 @@ func (s *Service) startOrPend(
 func (s *Service) started(ctx context.Context, req *Request, idpSubject string, out *startResult) (Result, error) {
 	var none Result
 
+	unbound := bindingRefusal(out.err)
+
 	switch {
 	case out.err == nil:
 		return Result{
@@ -886,10 +957,12 @@ func (s *Service) started(ctx context.Context, req *Request, idpSubject string, 
 			req,
 			&refusal{reason: ReasonBinding, answer: AnswerFailed, idpSubject: "", cause: session.ErrRequestBinding},
 		)
-	case errors.Is(out.err, session.ErrProviderDisabled), errors.Is(out.err, session.ErrProviderNotFound):
-		// The provider was disabled or deleted after the lookup of this
-		// callback. The adapter answers as for an unknown provider.
-		return none, fmt.Errorf("start the session: %w", out.err)
+	case unbound != nil:
+		// A disable, a delete, a change or a rebind committed after the first check of
+		// this sign-in, or a restore replaced the record.
+		unbound.idpSubject = idpSubject
+
+		return none, s.refuse(ctx, req, unbound)
 	case errors.Is(out.err, session.ErrPrincipalDisabled):
 		return none, s.refuse(ctx, req, &refusal{
 			reason: ReasonDisabled, answer: AnswerRefused, idpSubject: idpSubject, cause: nil,
@@ -940,8 +1013,14 @@ func (s *Service) applyGroups(
 	e.Object = "principal:" + principalID
 	e.Outcome = audit.OutcomeSuccess
 
+	// Defense in depth: Complete compared a stored provider before it reached the
+	// person, and the write of the session compares it again. The check in the
+	// transaction of the memberships does not rely on them: after a rebind, the old
+	// directory must change no membership, because a personal token of the person
+	// uses the membership with no session.
 	res, err := s.cfg.Groups.ApplyGroupClaims(ctx, e, principal.GroupClaims{
 		PrincipalID: principalID, Source: source, SourceID: p.ID, Groups: a.Groups, Present: true,
+		SourceCheck: StoredCheck(p.Stored),
 	})
 	if err != nil {
 		return "", fmt.Errorf("apply the group claims of a sign-in: %w", err)
@@ -1022,14 +1101,20 @@ func (s *Service) recordRemovalAlertFailure(
 const noGroupMapping = "not applied: no group mapping exists"
 
 // groupsFailed returns the error of a sign-in whose group values were not
-// applied. A provider with no membership source is a refused sign-in: it
-// writes the audit entry and returns the *RefusedError. Any other error is
-// returned as it is.
+// applied. A provider with no membership source, and a stored provider that
+// changed during the sign-in, are a refused sign-in: it writes the audit entry
+// and returns the *RefusedError. Any other error is returned as it is.
 func (s *Service) groupsFailed(ctx context.Context, req *Request, idpSubject string, err error) error {
 	if errors.Is(err, ErrNoMembershipSource) {
 		return s.refuse(ctx, req, &refusal{
 			reason: ReasonProviderKind, answer: AnswerFailed, idpSubject: idpSubject, cause: err,
 		})
+	}
+
+	if r := bindingRefusal(err); r != nil {
+		r.idpSubject = idpSubject
+
+		return s.refuse(ctx, req, r)
 	}
 
 	return err

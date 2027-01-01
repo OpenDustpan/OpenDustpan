@@ -1890,6 +1890,8 @@ type SignInProvider struct {
 	HeaderSignerArn      string
 	HeaderClientID       string
 	HeaderTrustedProxies string
+	DirectoryUrl         string
+	DirectorySettings    string
 }
 
 type SourceSnapshot struct {

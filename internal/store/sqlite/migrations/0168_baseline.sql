@@ -721,7 +721,9 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth', 'cas', 'header')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '', cas_server_url TEXT NOT NULL DEFAULT '', cas_subject_attribute TEXT NOT NULL DEFAULT '', header_preset TEXT NOT NULL DEFAULT '', header_name TEXT NOT NULL DEFAULT '', header_issuer TEXT NOT NULL DEFAULT '', header_audience TEXT NOT NULL DEFAULT '', header_key_url TEXT NOT NULL DEFAULT '', header_signer_arn TEXT NOT NULL DEFAULT '', header_client_id TEXT NOT NULL DEFAULT '', header_trusted_proxies TEXT NOT NULL DEFAULT '[]',
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth', 'cas', 'header', 'ldap')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '', cas_server_url TEXT NOT NULL DEFAULT '', cas_subject_attribute TEXT NOT NULL DEFAULT '', header_preset TEXT NOT NULL DEFAULT '', header_name TEXT NOT NULL DEFAULT '', header_issuer TEXT NOT NULL DEFAULT '', header_audience TEXT NOT NULL DEFAULT '', header_key_url TEXT NOT NULL DEFAULT '', header_signer_arn TEXT NOT NULL DEFAULT '', header_client_id TEXT NOT NULL DEFAULT '', header_trusted_proxies TEXT NOT NULL DEFAULT '[]',
+    directory_url TEXT NOT NULL DEFAULT '', directory_settings TEXT NOT NULL DEFAULT '',
+    CONSTRAINT sign_in_providers_directory CHECK ((mode = 'ldap') = (directory_url <> '') AND (mode = 'ldap') = (directory_settings <> '')),
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
@@ -2717,6 +2719,7 @@ CREATE UNIQUE INDEX sessions_digest ON sessions (digest);
 
 CREATE INDEX sessions_principal ON sessions (principal_id, created_at_ms DESC, id DESC);
 
+CREATE UNIQUE INDEX sign_in_providers_directory_url ON sign_in_providers (directory_url) WHERE directory_url <> '';
 CREATE INDEX blob_purges_age ON blob_purges (purged_at_ms, tool, unit_id);
 
 CREATE INDEX principals_namespace ON principals (namespace_id, subject) WHERE deleted_at_ms IS NULL;

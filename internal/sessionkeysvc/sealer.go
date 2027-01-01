@@ -293,14 +293,17 @@ type wireRequest struct {
 
 // wirePending is a pending sign-in cookie in a sealed value.
 type wirePending struct {
-	CreatedAt   int64  `json:"createdAt,omitzero"`
-	ExpiresAt   int64  `json:"expiresAt"`
-	AuthTime    int64  `json:"authTime,omitzero"`
-	PrincipalID string `json:"principalID,omitzero"`
-	Provider    string `json:"provider,omitzero"`
-	Restriction string `json:"restriction,omitzero"`
-	Generation  uint64 `json:"generation,omitzero"`
-	RefreshKey  []byte `json:"refreshKey,omitzero"`
+	DirectoryURL     string `json:"directoryURL,omitempty"`
+	DirectorySubject string `json:"directorySubject,omitempty"`
+	DirectoryVersion int64  `json:"directoryVersion,omitempty"`
+	CreatedAt        int64  `json:"createdAt,omitzero"`
+	ExpiresAt        int64  `json:"expiresAt"`
+	AuthTime         int64  `json:"authTime,omitzero"`
+	PrincipalID      string `json:"principalID,omitzero"`
+	Provider         string `json:"provider,omitzero"`
+	Restriction      string `json:"restriction,omitzero"`
+	Generation       uint64 `json:"generation,omitzero"`
+	RefreshKey       []byte `json:"refreshKey,omitzero"`
 	// Counts holds the name and the source of each count.
 	Counts [][2]string `json:"counts,omitzero"`
 }
@@ -592,8 +595,10 @@ func (s RingStateSealer) SealPending(ctx context.Context, c session.PendingClaim
 
 	return s.r.seal(ctx, session.PendingCookie, wirePending{
 		CreatedAt: wireTime(c.CreatedAt), ExpiresAt: wireTime(c.ExpiresAt), AuthTime: wireTime(c.AuthTime),
-		PrincipalID: c.PrincipalID, Provider: c.Provider, Restriction: string(c.Restriction),
-		Generation: c.Generation, RefreshKey: bytesOf32(c.RefreshKey), Counts: c.Counts,
+		PrincipalID: c.PrincipalID, Provider: c.Provider,
+		DirectoryURL: c.DirectoryURL, DirectorySubject: c.DirectorySubject, DirectoryVersion: c.DirectoryVersion,
+		Restriction: string(c.Restriction),
+		Generation:  c.Generation, RefreshKey: bytesOf32(c.RefreshKey), Counts: c.Counts,
 	})
 }
 
@@ -619,8 +624,10 @@ func (s RingStateSealer) OpenPending(ctx context.Context, raw string, now time.T
 
 	return session.PendingClaims{
 		CreatedAt: timeOfWire(w.CreatedAt), ExpiresAt: expires, AuthTime: timeOfWire(w.AuthTime),
-		PrincipalID: w.PrincipalID, Provider: w.Provider, Restriction: session.Restriction(w.Restriction),
-		Generation: w.Generation, RefreshKey: refresh, Counts: w.Counts,
+		PrincipalID: w.PrincipalID, Provider: w.Provider,
+		DirectoryURL: w.DirectoryURL, DirectorySubject: w.DirectorySubject, DirectoryVersion: w.DirectoryVersion,
+		Restriction: session.Restriction(w.Restriction),
+		Generation:  w.Generation, RefreshKey: refresh, Counts: w.Counts,
 	}, nil
 }
 

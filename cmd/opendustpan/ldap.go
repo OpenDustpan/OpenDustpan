@@ -55,8 +55,12 @@ type ldapFlags struct {
 	groupMemberOfAttribute string
 	groupNameAttribute     string
 	subjectFailureLimit    int64
-	startTLS               bool
-	noAutoCreate           bool
+	// storedRanges and storedPasswordRefs are what the LDAP providers of the API
+	// may use of the host. They need no --ldap-url.
+	storedRanges       string
+	storedPasswordRefs string
+	startTLS           bool
+	noAutoCreate       bool
 	// subjectFailureLimitSet reports that a flag, variable or file sets the
 	// limit, so that an LDAP setting with no URL fails the start.
 	subjectFailureLimitSet bool
@@ -90,6 +94,8 @@ func (l *ldapFlags) register(fs *flag.FlagSet) error {
 		{"ldap-group-member-attribute", &l.groupMemberAttribute},
 		{"ldap-group-member-of-attribute", &l.groupMemberOfAttribute},
 		{"ldap-group-name-attribute", &l.groupNameAttribute},
+		{storedLDAPRangesFlag, &l.storedRanges},
+		{storedLDAPRefsFlag, &l.storedPasswordRefs},
 	} {
 		cli.ByFlag(s.flag).String(fs, s.into)
 	}

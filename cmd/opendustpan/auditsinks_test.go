@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
+	"opendustpan.org/opendustpan/internal/secretfile"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -230,7 +231,7 @@ func TestWebhookSecretComesFromTheVariableOrAPrivateFile(t *testing.T) {
 			name:    "file that others can read",
 			vars:    map[string]string{webhookSecretFileEnvVar: shared},
 			want:    "",
-			wantErr: errSecretFilePermissions,
+			wantErr: secretfile.ErrPermissions,
 		},
 		{name: "nothing set", vars: map[string]string{}, want: "", wantErr: errNoWebhookSecret},
 	}

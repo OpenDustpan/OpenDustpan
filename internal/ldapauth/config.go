@@ -249,9 +249,25 @@ func fieldError(field Field, reason string) error {
 // and answers a FieldError for the first one that is not valid. It needs no
 // password and no function, so a start can call it before it reads a secret.
 func CheckSettings(cfg Config) error {
-	_, err := settingsEndpoint(cfg)
+	if _, err := settingsEndpoint(cfg); err != nil {
+		return err
+	}
+
+	_, err := compile(cfg)
 
 	return err
+}
+
+// Plain reports whether a connection with the settings of cfg has no TLS and is
+// not to a loopback IP address. Such a connection needs the opt-in of the
+// installation. It also returns the address of the directory.
+func Plain(cfg Config) (string, bool) {
+	ep, err := parseURL(cfg.URL, cfg.StartTLS)
+	if err != nil {
+		return "", false
+	}
+
+	return ep.address, ep.transport == transportPlain && !plainHostAllowed(ep.host)
 }
 
 // settingsEndpoint is CheckSettings with the endpoint of the URL.
@@ -260,7 +276,7 @@ func settingsEndpoint(cfg Config) (endpoint, error) {
 		checkDNSettings, checkUserFilter, checkSubject, checkAttributes, checkGroups,
 	} {
 		if err := check(cfg); err != nil {
-			return endpoint{host: "", address: "", transport: 0}, err
+			return endpoint{}, err
 		}
 	}
 

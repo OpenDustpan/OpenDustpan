@@ -17,6 +17,8 @@ type boundProviders struct{}
 
 func (boundProviders) Bind(context.Context, string) error { return nil }
 
+func (boundProviders) CheckStored(context.Context, *session.ProviderConfig) error { return nil }
+
 // newTestSignInService returns the sign-in service over the store st, as the
 // server builds it: no group applier, and the principal records, the session
 // generations and the temporary administrators of st.

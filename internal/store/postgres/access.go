@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 var (
@@ -1810,6 +1811,12 @@ func grantFence(ns namespace.Name, fence namespace.Fence) error {
 	}
 
 	return nil
+}
+
+// CheckStoredProvider compares used with the stored provider in the transaction of a
+// membership change, for the check that a sign-in gives with its groups.
+func (r grantReads) CheckStoredProvider(ctx context.Context, used *session.ProviderConfig) error {
+	return checkStoredProvider(ctx, r.q, used)
 }
 
 func (r grantReads) lockHousekeepingPrincipal(ctx context.Context, id string) (principal.Principal, error) {

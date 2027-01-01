@@ -310,7 +310,7 @@ func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdm
 		Store: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
 		Logger:    slog.New(slog.DiscardHandler),
 		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
-		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil,
+		PublicURL: "https://dustpan.example", CASAllowed: nil, HeaderAllowed: nil, Directory: nil,
 	})
 	if err != nil {
 		tb.Fatalf("sign-in provider service: %v", err)
@@ -354,12 +354,34 @@ func coveragePasswordProvider() serverapi.PasswordProvider {
 		DisplayName:         "",
 		AutoCreate:          false,
 		SubjectFailureLimit: 0,
+		Stored:              nil,
 		LDAP: serverapi.LDAPSettings{
-			AllowedRanges: nil, URL: "", BindDN: "", BaseDN: "", UserFilter: "", UserNameAttribute: "",
-			EmailAttribute: "", NameAttribute: "", Subject: "", DisabledAttribute: "", Groups: "", GroupBaseDN: "",
-			GroupFilter: "", GroupMemberAttribute: "", GroupMemberOfAttribute: "", GroupNameAttribute: "",
-			StartTLS: false, SubjectFailureLimit: 0, SubjectFailureLimitSource: "",
-			CAFile: "", DisabledMask: "", DisabledValues: nil,
+			AllowedRanges:             nil,
+			AllowedRangesFlag:         "",
+			BindPasswordRef:           "",
+			BindPasswordSet:           false,
+			CABundle:                  "",
+			URL:                       "",
+			BindDN:                    "",
+			BaseDN:                    "",
+			UserFilter:                "",
+			UserNameAttribute:         "",
+			EmailAttribute:            "",
+			NameAttribute:             "",
+			Subject:                   "",
+			DisabledAttribute:         "",
+			Groups:                    "",
+			GroupBaseDN:               "",
+			GroupFilter:               "",
+			GroupMemberAttribute:      "",
+			GroupMemberOfAttribute:    "",
+			GroupNameAttribute:        "",
+			StartTLS:                  false,
+			SubjectFailureLimit:       0,
+			SubjectFailureLimitSource: "",
+			CAFile:                    "",
+			DisabledMask:              "",
+			DisabledValues:            nil,
 		},
 	}
 }
@@ -369,6 +391,8 @@ func coveragePasswordProvider() serverapi.PasswordProvider {
 type coverageBindings struct{}
 
 func (coverageBindings) Bind(context.Context, string) error { return nil }
+
+func (coverageBindings) CheckStored(context.Context, *session.ProviderConfig) error { return nil }
 
 // coverageSignInService returns the sign-in service over st.
 func coverageSignInService(
@@ -421,6 +445,7 @@ func coverageSignIn(
 		Sessions:            sessions,
 		Limiter:             nil,
 		Stored:              nil,
+		Directories:         nil,
 		Admin:               admin,
 		Rebind:              nil, // The caller sets it.
 		Providers:           nil,

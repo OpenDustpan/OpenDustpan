@@ -57,7 +57,7 @@ func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores
 		Scopes: nil, AutoCreate: true,
 	}}
 
-	admin, err := newProviderAdmin(cfg, wrap(st), "https://dustpan.example")
+	admin, err := newProviderAdmin(cfg, wrap(st), "https://dustpan.example", nil)
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 	_, err := f.admin.Create(ctx, adminEntry(), session.ProviderInput{
 		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta", ClientID: "dustpan",
 		ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true,
-		OAuth: session.OAuthSettings{
+		Directory: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
@@ -116,7 +116,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 	}
 
 	first, ok, err := f.lookup.Provider(ctx, "beta")
-	if err != nil || !ok || first.DisplayName != "Beta" || !first.Stored {
+	if err != nil || !ok || first.DisplayName != "Beta" || first.Stored.ID != first.ID {
 		t.Fatalf("lookup = %+v, %t, %v; want the stored provider beta", first, ok, err)
 	}
 
@@ -128,7 +128,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 	name := "Beta SSO"
 	f.update(t, session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil, AutoCreate: nil,
-		OAuth: session.OAuthChange{
+		Directory: nil, OAuth: session.OAuthChange{
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		}, CASServerURL: nil, CASSubjectAttribute: nil,
@@ -145,7 +145,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 	disabled := false
 	f.update(t, session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil, AutoCreate: nil,
-		OAuth: session.OAuthChange{
+		Directory: nil, OAuth: session.OAuthChange{
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		}, CASServerURL: nil, CASSubjectAttribute: nil,
@@ -187,8 +187,16 @@ func TestStoredProvidersPlainOAuth(t *testing.T) {
 	f := newStoredFixture(t)
 
 	_, err := f.admin.Create(ctx, adminEntry(), session.ProviderInput{
-		ID: "hub", Mode: session.ModeOAuth, Issuer: "", DisplayName: "Hub", ClientID: "dustpan",
-		ClientSecret: "secret", Scopes: []string{"read:user"}, AutoCreate: true, Enabled: true,
+		ID:           "hub",
+		Mode:         session.ModeOAuth,
+		Issuer:       "",
+		DisplayName:  "Hub",
+		ClientID:     "dustpan",
+		ClientSecret: "secret",
+		Scopes:       []string{"read:user"},
+		AutoCreate:   true,
+		Enabled:      true,
+		Directory:    nil,
 		OAuth: session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 			AuthorizationURL: "https://hub.example/login/oauth/authorize",
 			TokenURL:         "https://hub.example/login/oauth/access_token",
@@ -203,7 +211,7 @@ func TestStoredProvidersPlainOAuth(t *testing.T) {
 	}
 
 	got, ok, err := f.lookup.Provider(ctx, "hub")
-	if err != nil || !ok || !got.Stored {
+	if err != nil || !ok || got.Stored.ID != got.ID {
 		t.Fatalf("lookup = %+v, %t, %v; want the stored provider hub", got, ok, err)
 	}
 
@@ -223,7 +231,7 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 	in := session.ProviderInput{
 		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta", ClientID: "dustpan",
 		ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true,
-		OAuth: session.OAuthSettings{
+		Directory: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
@@ -311,7 +319,7 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 		p := session.ProviderConfig{
 			CreatedAt: time.Now(), UpdatedAt: time.Now(), ID: "beta", Mode: mode, Issuer: "https://beta.example",
 			DisplayName: "Beta", ClientID: "dustpan", SealedSecret: nil, Scopes: nil, AutoCreate: true,
-			Enabled: true, Version: 1, OAuth: session.OAuthSettings{
+			Enabled: true, Version: 1, Directory: nil, OAuth: session.OAuthSettings{
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
 			}, CASServerURL: "", CASSubjectAttribute: "",
@@ -336,30 +344,47 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 	f := newStoredFixture(t)
 
 	_, err := f.admin.Create(ctx, adminEntry(), session.ProviderInput{
-		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta", ClientID: "dustpan",
-		ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true, OAuth: session.OAuthSettings{
+		ID:           "beta",
+		Mode:         session.ModeOIDC,
+		Issuer:       "https://beta.example",
+		DisplayName:  "Beta",
+		ClientID:     "dustpan",
+		ClientSecret: "secret",
+		Scopes:       nil,
+		AutoCreate:   true,
+		Enabled:      true,
+		Directory:    nil,
+		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, CASServerURL: "", CASSubjectAttribute: "",
-		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
-		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		},
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil,
 	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
-	if on, err := f.lookup.enabled("beta")(ctx); !on || err != nil {
+	if on, err := enabledOf(f.admin, "beta")(ctx); !on || err != nil {
 		t.Fatalf("switch of an enabled provider = %v, %v, want on", on, err)
 	}
 
-	if on, err := f.lookup.enabled("gone")(ctx); on || err != nil {
+	if on, err := enabledOf(f.admin, "gone")(ctx); on || err != nil {
 		t.Fatalf("switch of an unknown provider = %v, %v, want off", on, err)
 	}
 
 	off := false
 	f.update(t, session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil, AutoCreate: nil,
-		OAuth: session.OAuthChange{
+		Directory: nil, OAuth: session.OAuthChange{
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		}, CASServerURL: nil, CASSubjectAttribute: nil,
@@ -368,7 +393,7 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 		Enabled: &off, Version: 1,
 	})
 
-	if on, err := f.lookup.enabled("beta")(ctx); on || err != nil {
+	if on, err := enabledOf(f.admin, "beta")(ctx); on || err != nil {
 		t.Fatalf("switch of a disabled provider = %v, %v, want off", on, err)
 	}
 }

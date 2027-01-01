@@ -5,16 +5,17 @@
 package dirrebind
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"net/netip"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/directoryconf"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -27,12 +28,30 @@ var (
 	// ErrNotDirectory reports a rebind of a provider ID that is not, or may
 	// not be, the ID of an LDAP provider.
 	ErrNotDirectory = errors.New("the sign-in provider is not an LDAP provider")
+	// ErrSubjectFixed reports a rebind that names another subject attribute
+	// than the record. Each person would get a new account.
+	ErrSubjectFixed = errors.New(
+		"a rebind cannot change the subject attribute of a sign-in provider, so leave it out, " +
+			"or make a new provider with a new ID",
+	)
+	// ErrSubjectMissing reports a rebind with no subject attribute for a provider
+	// whose record does not hold one.
+	ErrSubjectMissing = errors.New("the record of the sign-in provider is lost, so the rebind needs the subject " +
+		"attribute that the provider had: entryUUID or objectGUID")
 	// ErrReason reports a rebind with no reason.
 	ErrReason = errors.New("a rebind needs a reason")
 )
 
-// AuditKeyDirectoryURL is the key of the audit change of a rebind.
-const AuditKeyDirectoryURL = "directoryURL"
+// Keys of the audit changes of a rebind.
+const (
+	AuditKeyDirectoryURL = "directoryURL"
+	// AuditKeyRefusedURL is the key of the directory URL in the entry of a refused
+	// create, change or rebind.
+	AuditKeyRefusedURL = "refusedURL"
+	// AuditKeySubject is the key of the subject attribute, which a rebind
+	// writes only for a lost record.
+	AuditKeySubject = "subjectAttribute"
+)
 
 // Principals counts the principals whose subject has the prefix of one
 // provider ID. A deleted principal counts too.
@@ -55,16 +74,18 @@ type Rebind struct {
 	at      time.Time
 	id      string
 	url     string
-	binding string
+	subject string
 	reason  string
 }
 
 // New returns the rebind of the provider id to the directory
-// URL rawURL at the time at. It returns session.ErrInvalidProvider for an ID that is
+// URL rawURL at the time at. subject is the subject attribute of the provider, or
+// empty: the record gives it, and only a lost record needs it. New returns
+// session.ErrDirectorySubject for another attribute. It returns session.ErrInvalidProvider for an ID that is
 // not valid, session.ErrDirectoryURL for a URL that session.NormalizeDirectoryURL refuses,
 // ErrReason for no reason, and audit.ErrInvalidReason for a reason that
 // the audit log refuses. No error holds the URL.
-func New(id, rawURL, reason string, at time.Time) (Rebind, error) {
+func New(id, rawURL, subject, reason string, at time.Time) (Rebind, error) {
 	if !session.ValidProviderID(id) {
 		return Rebind{}, fmt.Errorf("%w: the provider ID is not valid", session.ErrInvalidProvider)
 	}
@@ -74,9 +95,13 @@ func New(id, rawURL, reason string, at time.Time) (Rebind, error) {
 		return Rebind{}, err
 	}
 
-	if !validDirectoryHost(u) {
+	if !session.ValidDirectoryHost(u) {
 		return Rebind{}, fmt.Errorf("%w: the host must be an IP address or a DNS name of ASCII letters, digits, "+
 			"hyphens and underscores, for example the xn-- form of an international name", session.ErrDirectoryURL)
+	}
+
+	if subject != "" && !session.ValidDirectorySubject(subject) {
+		return Rebind{}, session.ErrDirectorySubject
 	}
 
 	if strings.TrimSpace(reason) == "" {
@@ -88,53 +113,7 @@ func New(id, rawURL, reason string, at time.Time) (Rebind, error) {
 		return Rebind{}, fmt.Errorf("the reason of the rebind: %w", err)
 	}
 
-	binding, err := session.DirectoryBinding(u)
-	if err != nil {
-		return Rebind{}, fmt.Errorf("the binding of the directory: %w", err)
-	}
-
-	return Rebind{at: at.UTC(), id: id, url: u, binding: binding, reason: reason}, nil
-}
-
-// The limits of a DNS name and of one label of it, in bytes.
-const (
-	maxHostName  = 253
-	maxHostLabel = 63
-)
-
-// validDirectoryHost reports whether the host of the normalized directory URL
-// rawURL is an IP address with no zone or a DNS name in ASCII. The host goes
-// into the record, the audit entry and the alert.
-func validDirectoryHost(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-
-	host := u.Hostname()
-	if addr, addrErr := netip.ParseAddr(host); addrErr == nil {
-		return addr.Zone() == ""
-	}
-
-	if len(host) > maxHostName {
-		return false
-	}
-
-	for label := range strings.SplitSeq(host, ".") {
-		if label == "" || len(label) > maxHostLabel || strings.ContainsFunc(label, notHostRune) ||
-			strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return false
-		}
-	}
-
-	return true
-}
-
-// notHostRune reports whether c is outside the allowlist of a DNS label.
-func notHostRune(c rune) bool {
-	letter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-
-	return !letter && (c < '0' || c > '9') && c != '-' && c != '_'
+	return Rebind{at: at.UTC(), id: id, url: u, subject: subject, reason: reason}, nil
 }
 
 // ID returns the provider ID.
@@ -143,8 +122,28 @@ func (r Rebind) ID() string { return r.id }
 // At returns the time of the rebind.
 func (r Rebind) At() time.Time { return r.at }
 
-// Binding returns the record of the new directory.
-func (r Rebind) Binding() string { return r.binding }
+// URL returns the URL of the new directory in its normal form.
+func (r Rebind) URL() string { return r.url }
+
+// Binding returns the record of the new directory for the record rec that it
+// replaces. The subject attribute comes from the record, or from the stored
+// provider when the record holds none, or else from r.
+// It returns the errors of Allow.
+func (r Rebind) Binding(rec Record) (string, error) {
+	// Defense in depth: a store asks Allow before it writes. This check stays
+	// so that a new store cannot write a record that Allow refuses. It does not
+	// rely on the store.
+	if err := r.Allow(rec); err != nil {
+		return "", err
+	}
+
+	binding, err := session.DirectoryBinding(r.url, r.subjectOf(rec))
+	if err != nil {
+		return "", fmt.Errorf("the binding of the directory: %w", err)
+	}
+
+	return binding, nil
+}
 
 // Record is what a store holds for a provider ID before a rebind.
 type Record struct {
@@ -153,16 +152,28 @@ type Record struct {
 	// StoredMode is the mode of the stored provider with the ID, or empty when
 	// no stored provider has it.
 	StoredMode session.ProviderMode
+	// StoredSubject is the subject attribute of the stored LDAP provider with the
+	// ID, or empty when no stored provider has it.
+	StoredSubject string
+	// StoredDirectory holds the settings of the stored LDAP provider, or nil for an ID
+	// with none.
+	StoredDirectory json.RawMessage
 	// Principals counts the principals of the ID.
 	Principals Principals
+	// Memberships counts the memberships that sign-ins through the ID gave and that
+	// did not end, also the suspended ones.
+	Memberships int64
 }
 
 // Allow decides whether r may replace rec. It returns ErrNotDirectory when the
 // record or the stored provider is of another kind, and for a lost record when
 // the principals do not show that the ID was an LDAP provider: a directory
 // would otherwise take the persons of another identity provider. It returns
-// session.ErrProviderNotFound for an ID with no record and no principal. The zero
-// Rebind is ErrInvalidProvider.
+// session.ErrProviderNotFound for an ID with no record and no principal,
+// ErrSubjectFixed for another subject attribute than the one of the record or of
+// the stored provider, also when these two differ, and
+// ErrSubjectMissing when neither rec nor r has one. The zero Rebind is
+// ErrInvalidProvider.
 func (r Rebind) Allow(rec Record) error {
 	// Defense in depth: New never returns a zero value with no
 	// error. This check stays so that a caller that ignores the error cannot
@@ -180,18 +191,10 @@ func (r Rebind) Allow(rec Record) error {
 			return fmt.Errorf("%w: the record of %q names another kind of provider", ErrNotDirectory, r.id)
 		}
 
-		return nil
+		return r.allowSubject(rec)
 	}
 
-	switch p := rec.Principals; {
-	case p.Total == 0:
-		return fmt.Errorf("%w: %s", session.ErrProviderNotFound, r.id)
-	case p.Directory == 0 || p.Other > 0:
-		return fmt.Errorf("%w: %q has no record, and its principals do not all come from an LDAP sign-in",
-			ErrNotDirectory, r.id)
-	default:
-		return nil
-	}
+	return r.allowLost(rec)
 }
 
 // Result is the effect of a rebind.
@@ -201,11 +204,24 @@ type Result struct {
 	OldURL string
 	// NewURL is the recorded directory URL.
 	NewURL string
+	// Subject is the subject attribute of the provider.
+	Subject string
+	// SubjectWritten is true when the rebind wrote the subject attribute,
+	// because the record held none.
+	SubjectWritten bool
 	// SessionsEnded is the number of console sessions that the rebind ended.
 	SessionsEnded int64
 	// Principals is the number of principals that sign in through the new
 	// directory from now on.
 	Principals int64
+	// KeptMemberships is the number of the group memberships that sign-ins through
+	// the provider gave and that stay. The next sign-in of a person that returns
+	// groups computes the memberships of this person again.
+	KeptMemberships int64
+	// OldTransport and NewTransport tell how the bind password of the stored provider
+	// goes to the old and to the new directory. They are empty for an ID with no
+	// stored provider, because the operator has these settings.
+	OldTransport, NewTransport string
 }
 
 // Effect returns the effect of r on rec with ended sessions.
@@ -215,7 +231,12 @@ func (r Rebind) Effect(rec Record, ended int64) Result {
 		old, _ = session.RecordedDirectory(rec.Binding)
 	}
 
-	return Result{OldURL: old, NewURL: r.url, SessionsEnded: ended, Principals: rec.Principals.Total}
+	return Result{
+		OldTransport: rec.transport(""), NewTransport: rec.transport(r.url),
+		OldURL: old, NewURL: r.url, Subject: r.subjectOf(rec),
+		SubjectWritten: session.RecordedDirectorySubject(rec.Binding) == "",
+		SessionsEnded:  ended, Principals: rec.Principals.Total, KeptMemberships: rec.Memberships,
+	}
 }
 
 // Entry completes the audit entry e of the caller with the reason and the
@@ -234,6 +255,19 @@ func (r Rebind) Entry(e audit.Entry, res Result) audit.Entry {
 	e.Outcome = audit.OutcomeSuccess
 	e.Object = session.ProviderRef(r.id)
 	e.Changes = append(slices.Clone(e.Changes), change)
+
+	if res.SubjectWritten {
+		e.Changes = append(e.Changes, audit.Change{
+			Key: AuditKeySubject, Old: nil, New: res.Subject, Layer: "", TakesEffect: "",
+		})
+	}
+
+	if res.OldTransport != res.NewTransport {
+		e.Changes = append(e.Changes, audit.Change{
+			Key: directoryconf.TransportKey, Old: &res.OldTransport, New: res.NewTransport, Layer: "", TakesEffect: "",
+		})
+	}
+
 	e.Reason = r.reason
 
 	return session.WithSessionsEnded(e, res.SessionsEnded)
@@ -242,6 +276,22 @@ func (r Rebind) Entry(e audit.Entry, res Result) audit.Entry {
 // Alert returns the notification of r for the administrators of the
 // installation. subject is the subject of the caller.
 func (r Rebind) Alert(subject string, res Result) notify.Notification {
+	summary := fmt.Sprintf("%s changed the directory of the sign-in provider %s to %s. %d principals now sign in "+
+		"through this directory.", subject, r.id, res.NewURL, res.Principals)
+	attributes := map[string]string{
+		"provider": r.id, "caller": subject, "old-url": res.OldURL, "new-url": res.NewURL,
+		"sessions-ended": strconv.FormatInt(res.SessionsEnded, 10),
+		"principals":     strconv.FormatInt(res.Principals, 10),
+	}
+
+	if res.SubjectWritten {
+		// The record was lost. A wrong attribute gives each person a new account,
+		// so the administrators see the attribute before the next sign-in.
+		summary += fmt.Sprintf(" The rebind set the subject attribute %s. Check that the provider had this attribute.",
+			res.Subject)
+		attributes["subject-attribute"] = res.Subject
+	}
+
 	n := notify.Notification{
 		ID:    ident.NewID(notify.IDPrefix),
 		Type:  notify.SignInProviderRebound,
@@ -249,18 +299,13 @@ func (r Rebind) Alert(subject string, res Result) notify.Notification {
 		Object: notify.NotificationsObject(
 			notify.ServerScope(),
 		),
-		ObjectID: "",
-		Subject:  history.ServerSubject,
-		Agent:    "",
-		Severity: notify.SeverityCritical,
-		Summary: fmt.Sprintf("%s changed the directory of the sign-in provider %s to %s. %d principals now sign in "+
-			"through this directory.", subject, r.id, res.NewURL, res.Principals),
-		Links: nil,
-		Attributes: map[string]string{
-			"provider": r.id, "caller": subject, "old-url": res.OldURL, "new-url": res.NewURL,
-			"sessions-ended": strconv.FormatInt(res.SessionsEnded, 10),
-			"principals":     strconv.FormatInt(res.Principals, 10),
-		},
+		ObjectID:   "",
+		Subject:    history.ServerSubject,
+		Agent:      "",
+		Severity:   notify.SeverityCritical,
+		Summary:    summary,
+		Links:      nil,
+		Attributes: attributes,
 		Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},
 		DedupeKey:  "",
 		At:         r.at,
@@ -270,11 +315,66 @@ func (r Rebind) Alert(subject string, res Result) notify.Notification {
 	return n.Fit()
 }
 
-// Check decides whether the caller of a rebind may act for each principal and
-// for each group with the IDs principals and groups: together they give the
-// people of the provider their reach. A store runs it in the transaction of the
-// rebind, with the reads of that transaction. An error refuses the rebind.
-type Check func(ctx context.Context, r principal.GroupReads, principals, groups []string) error
+// transport returns how the bind password of the stored provider of rec goes to the
+// directory at url, or to its stored directory for an empty url. An ID with no stored
+// provider has an empty text.
+func (rec Record) transport(url string) string {
+	s, err := directoryconf.Parse(rec.StoredDirectory)
+	if err != nil {
+		return ""
+	}
+
+	return s.PasswordTransport(cmp.Or(url, s.URL))
+}
+
+// subjectOf returns the subject attribute of the provider of rec.
+func (r Rebind) subjectOf(rec Record) string {
+	return cmp.Or(session.RecordedDirectorySubject(rec.Binding), rec.StoredSubject, r.subject)
+}
+
+// allowLost is Allow for the lost record of rec.
+func (r Rebind) allowLost(rec Record) error {
+	switch p := rec.Principals; {
+	case rec.StoredMode == session.ModeLDAP && p.Other == 0:
+		// The stored provider shows that the ID is an LDAP provider.
+		return r.allowSubject(rec)
+	case p.Total == 0:
+		return fmt.Errorf("%w: %s", session.ErrProviderNotFound, r.id)
+	case p.Directory == 0 || p.Other > 0:
+		return fmt.Errorf("%w: %q has no record, and its principals do not all come from an LDAP sign-in",
+			ErrNotDirectory, r.id)
+	default:
+		return r.allowSubject(rec)
+	}
+}
+
+// allowSubject checks the subject attribute of r against rec. A sign-in uses the
+// attribute of the stored provider, and the people of the ID have the subjects of
+// the recorded one. So a rebind cannot repair a record that names another
+// attribute than the stored provider.
+func (r Rebind) allowSubject(rec Record) error {
+	recorded := session.RecordedDirectorySubject(rec.Binding)
+	fixed := cmp.Or(recorded, rec.StoredSubject)
+
+	switch {
+	case recorded != "" && rec.StoredSubject != "" && rec.StoredSubject != recorded:
+		return fmt.Errorf("%w: the record of the provider has %s, and its settings have %s, so restore a backup",
+			ErrSubjectFixed, recorded, rec.StoredSubject)
+	case fixed == "" && r.subject == "":
+		return ErrSubjectMissing
+	case fixed != "" && r.subject != "" && r.subject != fixed:
+		return fmt.Errorf("%w: the provider has %s", ErrSubjectFixed, fixed)
+	default:
+		return nil
+	}
+}
+
+// Check decides whether the caller of a rebind, or of a change that needs the same
+// reach, may act for each principal and for each group with the IDs principals and
+// groups: together they give the people of the provider their reach. A store runs it
+// in the transaction of the change, with the reads of that transaction. An error
+// refuses the change.
+type Check = func(ctx context.Context, r principal.GroupReads, principals, groups []string) error
 
 // Store replaces the record of the directory of an LDAP provider.
 type Store interface {
@@ -298,6 +398,9 @@ type Input struct {
 	ProviderID string
 	// URL is the URL of the new directory.
 	URL string
+	// Subject is the subject attribute of the provider. Only a provider whose
+	// record was lost needs it.
+	Subject string
 	// Reason is the reason of the caller. It is required.
 	Reason string
 }
@@ -327,7 +430,7 @@ func NewService(store Store, now func() time.Time) (*Service, error) {
 func (s *Service) Rebind(
 	ctx context.Context, e audit.Entry, in Input, check Check,
 ) (Result, error) {
-	r, err := New(in.ProviderID, in.URL, in.Reason, s.now())
+	r, err := New(in.ProviderID, in.URL, in.Subject, in.Reason, s.now())
 	if err != nil {
 		return Result{}, err
 	}
