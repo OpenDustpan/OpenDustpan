@@ -54,4 +54,35 @@ func TestPortableRestoreClearsTheClientEncryptionBit(t *testing.T) {
 	if sv.ClientEncrypted != workspace.ClientEncryptedUnknown {
 		t.Fatalf("client-encryption bit after the restore = %d, want the unknown bit", sv.ClientEncrypted)
 	}
+
+	owner, err := s.GetNamespace(ctx, fence.Namespace)
+	if err != nil {
+		t.Fatalf("GetNamespace = %v", err)
+	}
+
+	live := owner.Fence()
+
+	var bit workspace.ClientEncrypted
+
+	err = s.WithClaims(ctx, sv.Workspace, live, func(tx workspace.ClaimTx) error {
+		var readErr error
+		_, bit, readErr = tx.CurrentVersion(ctx)
+
+		return readErr
+	})
+	if err != nil || bit != workspace.ClientEncryptedUnknown {
+		t.Fatalf("current bit before the record = %d, %v; want unknown", bit, err)
+	}
+
+	storetest.CheckRecordClientEncrypted(t, s, sv.ID, fence.Namespace)
+
+	err = s.WithClaims(ctx, sv.Workspace, live, func(tx workspace.ClaimTx) error {
+		var readErr error
+		_, bit, readErr = tx.CurrentVersion(ctx)
+
+		return readErr
+	})
+	if err != nil || bit != workspace.ClientEncryptedYes {
+		t.Fatalf("current bit after the record = %d, %v; want encrypted", bit, err)
+	}
 }

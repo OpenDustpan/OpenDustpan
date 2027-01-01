@@ -132,6 +132,13 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 		deleted = d
 	}
 
+	// The take of a job and the leases must use one clock, so a store that cannot read
+	// the clock of its database gets no registry.
+	clock, ok := store.(blob.DatabaseClock)
+	if !ok {
+		return nil, fmt.Errorf("%w: the claim store cannot read the clock of the database", ErrMissingOption)
+	}
+
 	// Without a job store the server issues no job token, so no job registers a
 	// claim. The registry then refuses each claim of a job token.
 	var checkApplyJob func(context.Context, string, workspace.ID) error
@@ -147,6 +154,7 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 		Plans:         nil,
 		CheckApplyJob: checkApplyJob,
 		Store:         store,
+		Clock:         clock,
 		Now:           cfg.now,
 		Lease:         cfg.claimTiming.lease,
 	}
@@ -394,6 +402,52 @@ func wireRemainingResources(cfg *settings, svc services, claimer job.Claimer) er
 	return nil
 }
 
+// wireEncryptionFinder gives the claimer the read of the stored state that fills a
+// missing encryption record.
+func wireEncryptionFinder(claimer job.Claimer, workspaces *workspace.Service) error {
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok {
+		return errClaimerNoApplyGate
+	}
+
+	if err := dc.UseEncryptionFinder(encryptionFinder(workspaces)); err != nil {
+		return fmt.Errorf("give the claimer its encryption finder: %w", err)
+	}
+
+	return nil
+}
+
+// clientEncryptionReader fills a missing encryption record from the stored state.
+// workspace.Service implements it.
+type clientEncryptionReader interface {
+	FindClientEncryption(ctx context.Context, id workspace.ID, fence namespace.Fence) error
+}
+
+// encryptionFinder returns the read of the stored state of a workspace. Only a workspace
+// has an encryption record, so a unit of another tool ends the claim, and so does a state
+// that cannot give the answer.
+func encryptionFinder(
+	workspaces clientEncryptionReader,
+) func(ctx context.Context, unit identity.Object, fence namespace.Fence) error {
+	return func(ctx context.Context, unit identity.Object, fence namespace.Fence) error {
+		if unit.Tool() != opentofuTool {
+			return fmt.Errorf("%w: a unit of the tool %q has no encryption record",
+				job.ErrStateEncryptionUnknown, unit.Tool())
+		}
+
+		err := workspaces.FindClientEncryption(ctx, workspace.ID(unit.UnitID()), fence)
+		if errors.Is(err, workspace.ErrContentUnusable) {
+			return fmt.Errorf("%w: %w", job.ErrStateEncryptionUnknown, err)
+		}
+
+		if err != nil {
+			return fmt.Errorf("read the stored state of the workspace: %w", err)
+		}
+
+		return nil
+	}
+}
+
 // newJobClaimer builds the claimer of runner jobs with its apply gate, and
 // returns it as the blocker of the job of a refused claim too. A server with
 // no claimer function returns nil for both. A server that keeps claims refuses
@@ -438,6 +492,10 @@ func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry)
 
 	if err := wireRemainingResources(cfg, svc, claimer); err != nil {
 		return none, fmt.Errorf("runner api: %w", err)
+	}
+
+	if findErr := wireEncryptionFinder(claimer, svc.workspaces); findErr != nil {
+		return none, fmt.Errorf("runner api: %w", findErr)
 	}
 
 	return jobClaiming{claimer: claimer, blocker: blocker}, nil

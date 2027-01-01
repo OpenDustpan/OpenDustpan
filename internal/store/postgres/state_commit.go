@@ -192,7 +192,7 @@ func checkClaimLive(
 	c workspace.ClaimFinalize,
 ) (db.GetLiveClaimOfStateVersionRow, error) {
 	live, err := q.GetLiveClaimOfStateVersion(ctx, db.GetLiveClaimOfStateVersionParams{
-		ClaimID: c.ClaimID, VersionID: versionID, NowMs: codec.Millis(c.Now),
+		ClaimID: c.ClaimID, VersionID: versionID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.GetLiveClaimOfStateVersionRow{}, fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)

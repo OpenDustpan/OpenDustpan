@@ -586,6 +586,11 @@ func (fakeStates) SaveSensitiveMarks(
 	return nil
 }
 
+// RecordClientEncrypted implements workspace.StateStore.
+func (fakeStates) RecordClientEncrypted(context.Context, workspace.StateVersion, namespace.Fence) error {
+	return nil
+}
+
 func (fakeStates) DiscardStateVersion(context.Context, workspace.StateVersionID, namespace.Fence) error {
 	return nil
 }

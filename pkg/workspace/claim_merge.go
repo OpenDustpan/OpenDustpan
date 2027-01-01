@@ -63,6 +63,21 @@ type claimMerge struct {
 	claim      Claim
 }
 
+// leaseTime reads the clock only when there is a lease to check. A job
+// normally has no lease. A local wrapper has one, and a damaged job claim
+// can have one too. A failed clock read must not turn either into a live claim.
+func (s *Service) leaseTime(ctx context.Context, claims ...Claim) (time.Time, error) {
+	for i := range claims {
+		if claims[i].State == ClaimAccepted && !claims[i].LeaseEndsAt.IsZero() {
+			if s.registry == nil {
+				return time.Time{}, fmt.Errorf("%w: claim registry", ErrMissingDependency)
+			}
+			return s.registry.readClock(ctx)
+		}
+	}
+	return time.Time{}, nil
+}
+
 // claimEnded reports whether the claim c is ended at now: its state is ended,
 // or it is accepted and its lease ended at or before now, as acceptedClaim
 // reads it.
@@ -112,13 +127,16 @@ func (s *Service) acceptedClaim(ctx context.Context, ws ID, jobID string) (Claim
 	if err != nil {
 		return none, false, fmt.Errorf("list claims of %s: %w", ws, err)
 	}
-	now := s.clock()
+	now, err := s.leaseTime(ctx, claims...)
+	if err != nil {
+		return none, false, err
+	}
 	for i := range claims {
 		c := &claims[i]
 		if c.JobID != jobID || c.State != ClaimAccepted {
 			continue
 		}
-		if !c.LeaseEndsAt.IsZero() && !c.LeaseEndsAt.After(now) {
+		if c.LeaseEnded(now) {
 			return none, false, fmt.Errorf("%w: claim %s", ErrClaimEnded, c.ID)
 		}
 		return *c, true, nil
@@ -934,8 +952,12 @@ func (s *Service) wrapperHoldsLock(ctx context.Context, wsID ID) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("list claims of %s: %w", wsID, err)
 	}
+	now, err := s.leaseTime(ctx, claims...)
+	if err != nil {
+		return false, err
+	}
 	for i := range claims {
-		if claims[i].JobID == "" && claims[i].State == ClaimAccepted {
+		if claims[i].JobID == "" && claims[i].State == ClaimAccepted && !claims[i].LeaseEnded(now) {
 			return true, nil
 		}
 	}
@@ -954,7 +976,10 @@ func (s *Service) refuseLocalRunDuringApply(ctx context.Context, sv StateVersion
 	if err != nil {
 		return fmt.Errorf("list claims of %s: %w", sv.Workspace, err)
 	}
-	now := s.clock()
+	now, err := s.leaseTime(ctx, claims...)
+	if err != nil {
+		return err
+	}
 	for i := range claims {
 		c := &claims[i]
 		if c.JobID == "" || c.WorkspaceID != sv.Workspace || c.State != ClaimAccepted || claimEnded(c, now) {
@@ -1004,7 +1029,11 @@ func (s *Service) checkMergePreconditions(
 	sv StateVersion,
 	claim Claim,
 ) error {
-	if claimEnded(&claim, s.clock()) {
+	now, err := s.leaseTime(ctx, claim)
+	if err != nil {
+		return err
+	}
+	if claimEnded(&claim, now) {
 		return fmt.Errorf("%w: claim %s", ErrClaimEnded, claim.ID)
 	}
 	held, heldErr := s.wrapperHoldsLock(ctx, sv.Workspace)
@@ -1031,7 +1060,11 @@ func (s *Service) loadResolutionBase(
 		}
 		return none, claimMerge{}, baseErr
 	}
-	cm, cmErr := newClaimMerge(claim, base, &sv, s.clock())
+	now, err := s.leaseTime(ctx, claim)
+	if err != nil {
+		return none, claimMerge{}, err
+	}
+	cm, cmErr := newClaimMerge(claim, base, &sv, now)
 	if cmErr != nil {
 		return none, claimMerge{}, cmErr
 	}
@@ -1052,7 +1085,11 @@ func (s *Service) checkMergeLiveness(
 	if !liveFound {
 		return false, nil
 	}
-	if claimEnded(&live, s.clock()) {
+	now, err := s.leaseTime(ctx, live)
+	if err != nil {
+		return false, err
+	}
+	if claimEnded(&live, now) {
 		return false, fmt.Errorf("%w: claim %s", ErrClaimEnded, live.ID)
 	}
 	return true, nil
@@ -1319,8 +1356,12 @@ func (s *Service) commitForClaim(ctx context.Context, in *claimCommit) (StateVer
 	// with an older base is then refused at its registration, before its apply
 	// changes a resource. An upload that changes nothing after the last version of
 	// the attempt has no touch: the touch of that version names the addresses.
+	now, err := s.registry.readClock(ctx)
+	if err != nil {
+		return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, in.workspace, sv.Content))
+	}
 	commit := ClaimFinalize{
-		Expect: in.expect, ClaimID: in.claim.ID, Now: s.clock(),
+		Expect: in.expect, ClaimID: in.claim.ID, Now: now,
 		Addresses: nil, AllAddresses: in.claim.StrictCase != StrictNone,
 	}
 	if !commit.AllAddresses {

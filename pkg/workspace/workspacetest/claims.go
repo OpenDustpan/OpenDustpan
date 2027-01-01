@@ -212,6 +212,7 @@ func newClaimWorld(t *testing.T, b ClaimBackend) *claimWorld {
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         b,
+		Clock:         nil,
 		Now:           w.now,
 		Lease:         0,
 	})
@@ -1934,6 +1935,7 @@ func (w *claimWorld) registryOver(
 		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         st,
+		Clock:         nil,
 		Now:           w.now,
 		Lease:         0,
 	})

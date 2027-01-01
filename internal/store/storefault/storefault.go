@@ -1022,6 +1022,15 @@ func (s *Store) SaveSensitiveMarks(
 	return s.inner.SaveSensitiveMarks(ctx, id, marks, fence)
 }
 
+// RecordClientEncrypted records the bit of sv, unless a fault fires first.
+func (s *Store) RecordClientEncrypted(ctx context.Context, sv workspace.StateVersion, fence namespace.Fence) error {
+	if err := s.before(ctx, "RecordClientEncrypted"); err != nil {
+		return err
+	}
+
+	return s.inner.RecordClientEncrypted(ctx, sv, fence)
+}
+
 // DiscardStateVersion discards the pending version, unless a fault fires first.
 func (s *Store) DiscardStateVersion(ctx context.Context, id workspace.StateVersionID, fence namespace.Fence) error {
 	if err := s.before(ctx, "DiscardStateVersion"); err != nil {

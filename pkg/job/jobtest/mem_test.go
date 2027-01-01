@@ -887,7 +887,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 		next.Wait = c.Wait
 	}
 
-	if job.SetsReason(from, to, c.Event) {
+	if job.SetsReason(from, to, c.Event) || c.SetsReason(to, next.Phases, next.Current) && from != job.StateCanceling {
 		next.Reason = c.Reason
 	}
 }
@@ -2000,6 +2000,7 @@ func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 var changes = map[job.Event]func(next *job.Job, c *job.Change, now time.Time) error{
 	job.EventClaim:         claimChange,
 	job.EventHold:          holdChange,
+	job.EventDefer:         deferChange,
 	job.EventReplan:        replanChange,
 	job.EventPhaseDone:     finishChange,
 	job.EventLastPhaseDone: finishChange,
@@ -2023,6 +2024,9 @@ func claimChange(next *job.Job, c *job.Change, now time.Time) error {
 
 	return nil
 }
+
+// deferChange checks the wait of the current phase for its next try.
+func deferChange(next *job.Job, c *job.Change, _ time.Time) error { return c.ValidateDefer(next) }
 
 // holdChange sends the phase that changes back to its dispatch.
 func holdChange(next *job.Job, c *job.Change, _ time.Time) error {

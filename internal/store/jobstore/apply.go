@@ -422,7 +422,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, updated time
 		next.Wait = c.Wait
 	}
 
-	if job.SetsReason(from, to, c.Event) {
+	if job.SetsReason(from, to, c.Event) || c.SetsReason(to, next.Phases, next.Current) && from != job.StateCanceling {
 		next.Reason = c.Reason
 	}
 }
