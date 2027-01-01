@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -40,7 +41,7 @@ func (w *treeWriter) Unpack(set *stepchild.FileSet, tar io.ReadSeeker, root *os.
 
 	raw, err := io.ReadAll(tar)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the tar file: %w", err)
 	}
 
 	w.tar = string(raw)
@@ -68,7 +69,7 @@ func partFiles(t *testing.T) map[uintptr]*os.File {
 			t.Fatalf("write %s: %v", body, err)
 		}
 
-		f, err := os.Open(name)
+		f, err := os.OpenInRoot(filepath.Dir(name), body)
 		if err != nil {
 			t.Fatalf("open %s: %v", body, err)
 		}
@@ -237,14 +238,20 @@ func TestWriteFilesRefuses(t *testing.T) {
 				t.Errorf("WriteFiles = %v, want %q", err, tc.reason)
 			}
 
-			if got := names(t, dir); got != tc.left {
-				t.Errorf("the checkout has %q, want %q", got, tc.left)
-			}
-
-			if got := names(t, filepath.Dir(dir)); got != "checkout" {
-				t.Errorf("the work directory has %q, want the checkout only", got)
-			}
+			checkRefusedCheckout(t, dir, tc.left)
 		})
+	}
+}
+
+func checkRefusedCheckout(t *testing.T, dir, left string) {
+	t.Helper()
+
+	if got := names(t, dir); got != left {
+		t.Errorf("the checkout has %q, want %q", got, left)
+	}
+
+	if got := names(t, filepath.Dir(dir)); got != "checkout" {
+		t.Errorf("the work directory has %q, want the checkout only", got)
 	}
 }
 
@@ -385,35 +392,41 @@ func TestFilesInput(t *testing.T) {
 			f := &fake{unpacker: w, hardened: 0, umasks: nil, kills: nil, killErr: nil, files: partFiles(t)}
 			got := call(f, nil, tc.input(filesInput(dir)), "files")
 
-			if tc.reason == "" {
-				if got.code != 0 || got.out != `{"result":"ok"}` || names(t, dir) != "main.tf" ||
-					len(f.umasks) != 1 || f.umasks[0] != 0o077 {
-					t.Errorf("files = %+v with the umasks %v, want the files", got, f.umasks)
-				}
-
-				return
-			}
-
-			if got.code != 1 || !strings.Contains(got.stderr, tc.reason) || got.out != "" || w.got != nil {
-				t.Errorf("files = %+v, want the code 1 with %q and no unpack", got, tc.reason)
-			}
+			checkFilesResult(t, got, f, w, dir, tc.reason)
 		})
 	}
 }
+
+func checkFilesResult(t *testing.T, got result, f *fake, w *treeWriter, dir, reason string) {
+	t.Helper()
+
+	if reason == "" {
+		if got.code != 0 || got.out != `{"result":"ok"}` || names(t, dir) != "main.tf" ||
+			len(f.umasks) != 1 || f.umasks[0] != 0o077 {
+			t.Errorf("files = %+v with the umasks %v, want the files", got, f.umasks)
+		}
+
+		return
+	}
+
+	if got.code != 1 || !strings.Contains(got.stderr, reason) || got.out != "" || w.got != nil {
+		t.Errorf("files = %+v, want the code 1 with %q and no unpack", got, reason)
+	}
+}
+
+var errBadEntry = errors.New("entry 3 is bad")
 
 // TestFilesAnswer proves what the child answers for a file set that it refuses.
 func TestFilesAnswer(t *testing.T) {
 	t.Parallel()
 
-	refused := errors.New("entry 3 is bad")
-
 	for _, tc := range []struct {
 		name, result string
 		err          error
 	}{
-		{"content", stepchild.CheckoutCorrupt, &stepchild.FileSetError{TooLarge: false, Err: refused}},
-		{"limit", stepchild.CheckoutTooLarge, &stepchild.FileSetError{TooLarge: true, Err: refused}},
-		{"another error", stepchild.CheckoutFailed, refused},
+		{"content", stepchild.CheckoutCorrupt, &stepchild.FileSetError{TooLarge: false, Err: errBadEntry}},
+		{"limit", stepchild.CheckoutTooLarge, &stepchild.FileSetError{TooLarge: true, Err: errBadEntry}},
+		{"another error", stepchild.CheckoutFailed, errBadEntry},
 	} {
 		w := newTree(nil)
 		w.err = tc.err

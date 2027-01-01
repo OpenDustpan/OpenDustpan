@@ -31,7 +31,7 @@ func uploadLimits() protocol.FileSetLimits {
 
 // upload returns the manifest and the tar file of a file set with entries. A name that
 // ends with * is a program, and a content that starts with -> is a link.
-func upload(tb testing.TB, entries map[string]string) (manifest, content []byte) {
+func upload(tb testing.TB, entries map[string]string) ([]byte, []byte) {
 	tb.Helper()
 
 	var archive, out bytes.Buffer
@@ -115,15 +115,6 @@ func newFilesServer(tb testing.TB) *filesServer {
 	return s
 }
 
-// give makes manifest and content the file set of the job.
-func (s *filesServer) give(manifest, content []byte) {
-	s.manifest, s.tar = manifest, content
-	s.assignment.FileSet = &protocol.FileSet{
-		Digest: "sha256:" + sum(string(manifest)), ManifestSize: int64(len(manifest)), TarSize: int64(len(content)),
-		Limits: uploadLimits(),
-	}
-}
-
 // Download implements session.Downloader.
 func (s *filesServer) Download(
 	ctx context.Context, req *session.Request, w io.Writer, limit int64,
@@ -138,19 +129,7 @@ func (s *filesServer) Download(
 		body = s.tar
 
 		if len(s.answers) != 0 {
-			next := s.answers[0]
-			s.answers = s.answers[1:]
-
-			if resp, ok := next.(*session.Response); ok {
-				return &session.Download{Response: *resp, Header: noHeader, Written: 0}, nil
-			}
-
-			// A connection that breaks after the first bytes.
-			if _, err := w.Write(body[:3]); err != nil {
-				return nil, fmt.Errorf("write: %w", err)
-			}
-
-			return nil, errBroken
+			return s.failDownload(w)
 		}
 
 		if s.during != nil {
@@ -174,6 +153,31 @@ func (s *filesServer) Download(
 	return &session.Download{
 		Response: session.Response{Status: 200, Body: nil, RetryAfter: 0}, Header: noHeader, Written: written,
 	}, nil
+}
+
+// give makes manifest and content the file set of the job.
+func (s *filesServer) give(manifest, content []byte) {
+	s.manifest, s.tar = manifest, content
+	s.assignment.FileSet = &protocol.FileSet{
+		Digest: "sha256:" + sum(string(manifest)), ManifestSize: int64(len(manifest)), TarSize: int64(len(content)),
+		Limits: uploadLimits(),
+	}
+}
+
+func (s *filesServer) failDownload(w io.Writer) (*session.Download, error) {
+	next := s.answers[0]
+	s.answers = s.answers[1:]
+
+	if resp, ok := next.(*session.Response); ok {
+		return &session.Download{Response: *resp, Header: noHeader, Written: 0}, nil
+	}
+
+	// A connection that breaks after the first bytes.
+	if _, err := w.Write(s.tar[:3]); err != nil {
+		return nil, fmt.Errorf("write: %w", err)
+	}
+
+	return nil, errBroken
 }
 
 // filesRun returns the config of a run that gets its file set from s.
@@ -227,29 +231,35 @@ func TestFileSetPhase(t *testing.T) {
 			rc := filesRun(t, s, user)
 			wantExit(t, rc, launcher.ExitOK)
 
-			if got := s.log("show"); !strings.Contains(got, "the uploaded code\nthe uploaded code\nit runs\n") {
-				t.Errorf("log = %q, want the files of the upload", got)
-			}
-
-			if strings.Contains(s.log("show"), "the job has no code") {
-				t.Error("the log says that the job has no code")
-			}
-
-			if s.finish == nil || !s.finish.Succeeded {
-				t.Errorf("finish = %+v, want a success", s.finish)
-			}
-
-			if _, err := os.Lstat(filepath.Join(rc.workDir, stepchild.StagingName)); !os.IsNotExist(err) {
-				t.Errorf("the staging directory = %v, want none", err)
-			}
-
-			want := []string{
-				protocol.PathSessionFilesManifest, protocol.PathSessionFilesTar, protocol.PathSessionFilesTar,
-			}
-			if strings.Join(s.calls, " ") != strings.Join(want, " ") {
-				t.Errorf("calls = %q, want %q", s.calls, want)
-			}
+			checkFileSetPhase(t, s, rc)
 		})
+	}
+}
+
+func checkFileSetPhase(t *testing.T, s *filesServer, rc runConfig) {
+	t.Helper()
+
+	if got := s.log("show"); !strings.Contains(got, "the uploaded code\nthe uploaded code\nit runs\n") {
+		t.Errorf("log = %q, want the files of the upload", got)
+	}
+
+	if strings.Contains(s.log("show"), "the job has no code") {
+		t.Error("the log says that the job has no code")
+	}
+
+	if s.finish == nil || !s.finish.Succeeded {
+		t.Errorf("finish = %+v, want a success", s.finish)
+	}
+
+	if _, err := os.Lstat(filepath.Join(rc.workDir, stepchild.StagingName)); !os.IsNotExist(err) {
+		t.Errorf("the staging directory = %v, want none", err)
+	}
+
+	want := []string{
+		protocol.PathSessionFilesManifest, protocol.PathSessionFilesTar, protocol.PathSessionFilesTar,
+	}
+	if strings.Join(s.calls, " ") != strings.Join(want, " ") {
+		t.Errorf("calls = %q, want %q", s.calls, want)
 	}
 }
 
