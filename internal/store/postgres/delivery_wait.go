@@ -61,8 +61,8 @@ func (t triggers) waitInTx(ctx context.Context, q *db.Queries, d triggerstore.De
 	locked := deliveryClaimRow(current)
 	// Defense in depth: repeat the proof check against the locked row.
 	// The check before the transaction only excludes invalid callers.
-	if err := t.s.checkDeliveryReceipt(d.Proof, d.Claim, namespace.ID(ns), locked, now); err != nil {
-		return err
+	if proofErr := t.s.checkDeliveryReceipt(d.Proof, d.Claim, namespace.ID(ns), locked, now); proofErr != nil {
+		return proofErr
 	}
 	next, err := d.Claim.RetryAtMS(namespace.ID(ns), locked, now)
 	if err != nil {
