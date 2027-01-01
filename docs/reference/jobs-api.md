@@ -885,8 +885,10 @@ runs each tick. The schedule does these steps in this order:
    exist. A restore of a backup makes jobs of the second kind. A `dispatched`
    job or a `running` job ends `failed`. A `canceling` job ends `canceled`,
    unless a step that changes resources, a direct push or the open of a review request began. Then it ends `failed`.
-   The `reason` of a job that a restore left is `restored`. A `canceling` job that
-   ends `canceled` keeps the reason of its cancel.
+   A direct push does not count when the server recorded that it made no commit.
+   When none of these began, the `reason` of a job of the second kind says that a
+   restore ended the job and what to examine. Another `canceling` job that ends
+   `canceled` keeps the reason of its cancel.
 2. It ends each job that stays too long in one state, with the state `expired`
    and a `reason` that names the state and the time. A job does not start again
    after this. The limits are 7 days for `queued`, 1 day for `dispatched` and
@@ -1017,6 +1019,7 @@ launcher gets an error and can send the end of the phase again.
 | `verification` | Whether the state version came from a commit with the change of a write-back job: `pending`, `verified`, `unverified` or `unknown`, after the job closed. See [The verification of a write-back](#the-verification-of-a-write-back). |
 | `verifiedBy` | For a `verified` job, the rule that answered: `delivered-commit`, `merge-commit` or `content` |
 | `verificationReason` | For a `pending`, `unverified` or `unknown` job, the reason |
+| `restored` | The mark of a restore on a job that had not ended in the backup. `restore` is the ID of the restore and `at` is its time. `stateInBackup` is the state of the job in the backup. `restore` is not there when the restore has no record. The field stays on a job that goes on after the restore, so it does not say that the restore ended the job. See [backup and restore](../guides/backup-restore-upgrade.md). |
 | `version` | A number that grows with each change of the job record |
 | `createdAt`, `updatedAt` | Times in RFC 3339 format |
 

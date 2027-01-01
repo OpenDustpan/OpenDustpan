@@ -129,3 +129,58 @@ func TestAfterRestoreOfAWriteBack(t *testing.T) {
 		}
 	}
 }
+
+// A job that waits for a runner did not start its apply, so a restore ends it
+// canceled. A recorded step that the job does not have can have changed
+// resources, so the job ends failed.
+func TestAfterRestoreCountsAnUnknownStep(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		steps []job.StepRecord
+		want  job.State
+	}{
+		{"no recorded step", nil, job.StateCanceled},
+		{
+			"an unknown step",
+			[]job.StepRecord{{
+				Name: "gone", Token: 0, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{},
+				Log: nil, Earlier: nil, CleanupMode: "", RunAs: nil,
+			}},
+			job.StateFailed,
+		},
+	} {
+		var j job.Job
+		j.State = job.StateQueued
+
+		var phase job.Phase
+		phase.Kind = job.PhaseApply
+		phase.Steps = tc.steps
+		j.Phases = []job.Phase{phase}
+
+		if got, reason := j.AfterRestore(); got != tc.want {
+			t.Errorf("%s: AfterRestore() = %s (%s), want %s", tc.name, got, reason, tc.want)
+		}
+	}
+}
+
+func TestRestoreChangeStepSkipsDelivery(t *testing.T) {
+	t.Parallel()
+
+	var push, apply job.Phase
+	push.Kind, apply.Kind = job.PhaseDeliver, job.PhaseApply
+	push.Steps, apply.Steps = make([]job.StepRecord, 1), make([]job.StepRecord, 1)
+	push.Steps[0].Name, apply.Steps[0].Name = "push", "change"
+
+	var j job.Job
+	j.Phases = []job.Phase{push}
+	if name, began := j.RestoreChangeStep(); began || name != "" {
+		t.Fatalf("delivery only: got %q, %t", name, began)
+	}
+
+	j.Phases = append(j.Phases, apply)
+	if name, began := j.RestoreChangeStep(); !began || name != "change" {
+		t.Fatalf("delivery then apply: got %q, %t", name, began)
+	}
+}

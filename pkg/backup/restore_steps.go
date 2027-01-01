@@ -273,8 +273,8 @@ func liveDataError(op durable.Operation) error {
 // StoppedRestoreEnd returns the error text and the report of the row of a
 // restore whose operation op ended with no end write, for FailEndedRestores.
 // After the swap both name the live data, so that the row does not tell the
-// operator to start the restore again. The report then also has the runners
-// that the swap changed. It is nil when the text has no error code.
+// operator to start the restore again. The report then also has the jobs and
+// the runners that the swap changed. It is nil when the text has no error code.
 func StoppedRestoreEnd(op durable.Operation) (string, *DevStripReport) {
 	text, ended, err := EndedRestoreText(op)
 	if err != nil || !ended {

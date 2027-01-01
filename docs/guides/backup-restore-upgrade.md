@@ -175,6 +175,13 @@ still `checking`. Use the same key-encryption key and the same schema version as
 source. The database may differ: a backup of SQLite restores into PostgreSQL
 and a backup of PostgreSQL restores into SQLite.
 
+> **Warning:** Do not restore a backup of a test copy into the installation
+> that the copy came from. If a stack or a workspace was purged in the copy, the
+> server deletes all its stored content here too. It does this 24 hours after the
+> purge in the copy, so it can start directly after the restore. The restore does
+> not tell you about it. If you restored such a backup, restore the automatic
+> backup that the server made before the restore.
+
 **Before you restore a copy into a second installation:** the copy has the Git
 host connections of the first installation, so it can clean up after the
 write-backs of the first installation. It then closes a good review request that
