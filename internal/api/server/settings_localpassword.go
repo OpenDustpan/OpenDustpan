@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
+	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
 // passwordSignInOff is the value of the password sign-in setting that turns
@@ -123,12 +126,23 @@ func isSettingsLockout(err error) bool {
 
 // errProviderNoSignInPath refuses a disable or a delete of the last enabled
 // identity provider while the password sign-in is set to "false". The text
-// names the setting and the recovery steps.
+// names the setting and the recovery steps. It does not name the value "true":
+// beside an identity provider, the server refuses each password sign-in.
 var errProviderNoSignInPath = &codedError{
 	status: http.StatusConflict, code: errcode.LocalUserNoSignInPath, args: nil,
 	message: "the change removes the last identity provider while " + localuser.SettingEnabled +
 		" is \"false\", so nobody could sign in to the console: add another identity provider first, or set " +
 		localuser.SettingEnabled + " to null",
+}
+
+// errProviderOnlyDamagedLeft refuses a change that removes the last sound
+// identity provider while an enabled one with damage stays. No value of the
+// setting helps, so the text names none.
+var errProviderOnlyDamagedLeft = &codedError{
+	status: http.StatusConflict, code: errcode.LocalUserNoSignInPath, args: nil,
+	message: "the change removes the last identity provider that can sign a person in, and an enabled provider with " +
+		"damaged settings stays. Beside it, the password sign-in is off, so nobody could sign in with a provider or a " +
+		"password: first repair, disable or delete the damaged provider, or add another identity provider",
 }
 
 // errLastAdministratorSignIn refuses a change of the ways to sign in that would
@@ -144,16 +158,19 @@ var errLastAdministratorSignIn = &codedError{
 }
 
 // checkProviderRemovalLockout refuses a change that disables or deletes the
-// stored provider id when no other identity provider stays enabled and the
-// password sign-in is set to "false". It fails closed: when the server cannot
-// read the providers or the setting, it refuses the change. The change writes
-// nothing.
+// stored provider id, the last one that can sign a person in, while the password
+// sign-in is set to "false" or an enabled provider with damage stays.
+// onlyDamaged is the refusal of the second rule, and nil for the disable of a
+// temporary administrator, which that rule does not stop. It fails closed: when
+// the server cannot read the providers or the setting, it refuses the change. The
+// change writes nothing.
 //
 // Defense in depth: the settings change refuses to set the password sign-in
-// to "false" with no identity provider. This check stays so that the other
-// order of the two changes cannot put the installation in that state. It does
-// not rely on the settings check or on the fresh step of the provider change.
-func (h *Handler) checkProviderRemovalLockout(ctx context.Context, id string) error {
+// to "false" with no identity provider, and the transaction of the store applies
+// both rules again. This check stays so that the other order of the two changes
+// cannot put the installation in that state. It does not rely on the settings
+// check, on the store or on the fresh step of the provider change.
+func (h *Handler) checkProviderRemovalLockout(ctx context.Context, id string, onlyDamaged error) error {
 	if h.signIn == nil || len(h.signIn.providers) > 0 || len(h.signIn.passwordProviders) > 0 {
 		return nil
 	}
@@ -169,6 +186,10 @@ func (h *Handler) checkProviderRemovalLockout(ctx context.Context, id string) er
 
 	if !removesLastProvider(stored, id) {
 		return nil
+	}
+
+	if onlyDamaged != nil && keepsDamagedProvider(stored, id) {
+		return onlyDamaged
 	}
 
 	off, err := h.localPasswordOff(ctx)
@@ -206,6 +227,37 @@ func removesLastProvider(stored []session.ProviderConfig, id string) bool {
 	return removes
 }
 
+// keepsDamagedProvider reports whether an enabled stored provider other than id
+// has damage.
+func keepsDamagedProvider(stored []session.ProviderConfig, id string) bool {
+	return slices.ContainsFunc(stored, func(p session.ProviderConfig) bool {
+		return p.ID != id && p.Enabled && !p.CanSignIn()
+	})
+}
+
+// recoveryDisable reports whether the change of a provider only disables it and
+// caller is a temporary administrator that did not end. The transaction of the
+// store checks the caller, its token and its role again. It is false when the
+// server keeps no temporary administrators.
+func (h *Handler) recoveryDisable(
+	ctx context.Context, caller identity.Principal, req providerChangeRequest,
+) (bool, error) {
+	if h.tempAdmins == nil || !req.onlyDisables() {
+		return false, nil
+	}
+
+	record, err := h.tempAdmins.GetTempAdminBySubject(ctx, caller.Subject)
+
+	switch {
+	case errors.Is(err, tempadmin.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, errSignInPathUnknown
+	default:
+		return record.EndedAt.IsZero() && record.ActiveAt(h.now()), nil
+	}
+}
+
 // localPasswordOff reports whether the effective value of the password
 // sign-in setting is "false". With no settings service, or with no
 // declaration of the setting, the value is empty: the password sign-in is
@@ -235,7 +287,7 @@ func (h *Handler) localPasswordOff(ctx context.Context) (bool, error) {
 // error.
 func providerLockoutReason(err error) string {
 	switch {
-	case errors.Is(err, errProviderNoSignInPath):
+	case errors.Is(err, errProviderNoSignInPath), errors.Is(err, errProviderOnlyDamagedLeft):
 		return errcode.LocalUserNoSignInPath
 	case errors.Is(err, errLastAdministratorSignIn):
 		return errcode.AccessLastSiteAdministrator

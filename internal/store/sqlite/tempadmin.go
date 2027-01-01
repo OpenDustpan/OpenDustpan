@@ -11,7 +11,6 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
@@ -89,14 +88,23 @@ func (s *Store) ListLastSiteAdministratorExpiries(
 
 	facts := s.facts()
 
-	rows, err := s.queries.ListLastSiteAdministratorExpiries(ctx, db.ListLastSiteAdministratorExpiriesParams{
-		NowMs:               codec.Millis(now),
-		UntilMs:             codec.Millis(until),
-		ConfiguredProviders: facts.ConfiguredProviders(),
-		StaticPassword:      facts.StaticPasswordSignIn(),
-		ServerScope:         serverScopeID,
-		PasswordSetting:     localuser.SettingEnabled,
-		Role:                access.RoleSiteAdministrator,
+	var rows []db.TempAdmin
+
+	// The providers, the setting and the records come from one snapshot.
+	err := s.inReadTx(ctx, func(q *db.Queries) error {
+		able, err := signInAdministrators(ctx, facts, q)
+		if err != nil {
+			return err
+		}
+
+		rows, err = q.ListLastSiteAdministratorExpiries(ctx, db.ListLastSiteAdministratorExpiriesParams{
+			NowMs: codec.Millis(now), UntilMs: codec.Millis(until), CanSignIn: able, Role: access.RoleSiteAdministrator,
+		})
+		if err != nil {
+			return fmt.Errorf("select the records: %w", err)
+		}
+
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the last site administrators that expire: %w", err)

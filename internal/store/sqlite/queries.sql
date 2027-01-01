@@ -3297,18 +3297,10 @@ WHERE role = ? AND object_kind IN ('namespace', 'collection', 'unit') AND revoke
 -- counts: a service principal can hold the role, but every route that makes a
 -- site administrator needs a fresh console session, which only a person has.
 --
--- lasting counts the holders that can sign in and whose role has no end:
---   - no temporary administrator, and a grant with no end and no condition;
---   - a break-glass account needs a passkey that is not suspended;
---   - another local user needs such a passkey, or a password while the
---     password sign-in is on and no identity provider exists: beside a
---     provider, the server refuses each password sign-in. The demo user never
---     counts;
---   - each other person needs an identity provider with the ID in front of the
---     colon of the subject: an enabled stored one, or one of the configuration.
--- @configured_providers holds the IDs of the providers of the configuration,
--- each between two line feeds. @static_password is the static value of the
--- password sign-in, or empty: it wins over the stored value.
+-- lasting counts the holders that can sign in and whose role has no end: no
+-- temporary administrator, and a grant with no end and no condition.
+-- @can_sign_in holds the IDs that ListSiteAdministratorsWithSignIn answers, each
+-- between two line feeds.
 SELECT
   COUNT(*) AS holders,
   CAST(COALESCE(SUM(
@@ -3323,22 +3315,7 @@ SELECT
             WHERE m.group_id = g.subject_id AND m.principal_id = p.id
               AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
     )
-    AND (
-      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
-        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
-      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
-        AND CAST(@configured_providers AS TEXT) = ''
-        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
-        AND CASE WHEN CAST(@static_password AS TEXT) <> '' THEN CAST(@static_password AS TEXT) <> 'false'
-          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(@server_scope AS TEXT) AND st.key = CAST(@password_setting AS TEXT) AND st.value = 'false') END)
-      OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
-        AND instr(p.subject, ':') > 1
-        AND (instr(CAST(@configured_providers AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
-          OR EXISTS (
-            SELECT 1 FROM sign_in_providers sp
-            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
-          )))
-    )
+    AND instr(CAST(@can_sign_in AS TEXT), char(10) || p.id || char(10)) > 0
   ), 0) AS INTEGER) AS lasting
 FROM principals p
 WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
@@ -3351,6 +3328,42 @@ WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS
           JOIN principal_groups pg ON pg.id = m.group_id
           WHERE m.group_id = g.subject_id AND m.principal_id = p.id
             AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL))));
+
+-- name: ListSiteAdministratorsWithSignIn :many
+-- The one rule for which holder of the role @role can sign in. The count of
+-- CountSiteAdministrators and the warning of ListLastSiteAdministratorExpiries
+-- take the answer of this query, so they cannot differ:
+--   - a break-glass account needs a passkey that is not suspended;
+--   - another local user needs such a passkey, or a password while
+--     @password_sign_in is true. The demo user never counts;
+--   - each other person needs an identity provider with the ID in front of the
+--     colon of the subject in @providers.
+-- @providers holds the IDs of the providers that can sign a person in, each
+-- between two line feeds. SQL cannot tell a damaged provider from a sound one, so
+-- the caller gives both values from the providers that it read in the same
+-- transaction.
+SELECT p.id
+FROM principals p
+WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.role = CAST(@role AS TEXT) AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+      AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+        OR (g.subject_kind = 'group' AND EXISTS (
+          SELECT 1 FROM group_members m
+          JOIN principal_groups pg ON pg.id = m.group_id
+          WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+            AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL))))
+  AND (
+    (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+      AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
+    OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
+      AND CAST(@password_sign_in AS INTEGER) = 1)
+    OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+      AND instr(p.subject, ':') > 1
+      AND instr(CAST(@providers AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0)
+  )
+ORDER BY p.id;
 
 -- name: CountRoleGrantsOnPrincipal :one
 SELECT COUNT(*) FROM grants WHERE role = ? AND object_kind = 'principal' AND revoked_at_ms IS NULL;
@@ -4374,29 +4387,14 @@ WHERE p.subject = CAST(sqlc.arg('subject') AS TEXT) AND p.deleted_at_ms IS NULL 
 -- rule for who is a site administrator. A person does not count after the
 -- expiry of the record when the own temporary record of the person ended or ends
 -- by then, when the grant of the person ends by then or has a condition, or when
--- the person cannot sign in. can_sign_in is the sign-in part of lasting in
--- CountSiteAdministrators: change both together. A temporary administrator needs
--- no sign-in, because the host command gives it a token. The query does not read
--- the token: a temporary administrator with a revoked token still counts, and its
--- own expiry gives a warning later.
+-- the person cannot sign in. @can_sign_in holds the IDs that
+-- ListSiteAdministratorsWithSignIn answers, each between two line feeds. A
+-- temporary administrator needs no sign-in, because the host command gives it a
+-- token. The query does not read the token: a temporary administrator with a
+-- revoked token still counts, and its own expiry gives a warning later.
 WITH admins AS (
   SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms, g.condition IS NOT NULL AS conditional,
-    (
-      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
-        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
-      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
-        AND CAST(@configured_providers AS TEXT) = ''
-        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
-        AND CASE WHEN CAST(@static_password AS TEXT) <> '' THEN CAST(@static_password AS TEXT) <> 'false'
-          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(@server_scope AS TEXT) AND st.key = CAST(@password_setting AS TEXT) AND st.value = 'false') END)
-      OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
-        AND instr(p.subject, ':') > 1
-        AND (instr(CAST(@configured_providers AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
-          OR EXISTS (
-            SELECT 1 FROM sign_in_providers sp
-            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
-          )))
-    ) AS can_sign_in
+    instr(CAST(@can_sign_in AS TEXT), char(10) || p.id || char(10)) > 0 AS can_sign_in
   FROM principals p
   JOIN grants g ON g.role = sqlc.arg('role') AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
     AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
