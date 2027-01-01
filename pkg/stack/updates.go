@@ -123,7 +123,8 @@ type UpdateStore interface {
 	// It keeps the CreatedBy and RestoredFrom of u.
 	//
 	// It does not check the job that started u, because the caller is not the
-	// holder of the lease: a person cancels an update whose job ended with it.
+	// holder of the lease: a person cancels an update whose job ended with it,
+	// or the server closes its own failed import.
 	// A change that the holder of the lease asks for uses SaveLeasedUpdate.
 	SaveUpdate(ctx context.Context, u Update, fence namespace.Fence) error
 	LeaseStore
@@ -1156,6 +1157,9 @@ func (s *Updates) AppendJournal(ctx context.Context, ref Ref, id UpdateID, tok t
 		Content:   content,
 		Version:   int(u.JournalVersion),
 		StartedAt: s.clock(),
+		beforeCommit: func(ctx context.Context) error {
+			return refuseJobWrite(ctx, s.jobWrites, s.stacks, ref, u.JobID)
+		},
 	}
 
 	if err := s.journal.Append(ctx, batch, ns.Fence()); err != nil {
@@ -1202,16 +1206,21 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 		return Update{}, errors.Join(err, cancelErr)
 	}
 
-	status := StatusSucceeded
+	err = s.SaveCheckpoint(ctx, ref, u.ID, started.Token, in)
+	if err == nil {
+		var done Update
 
-	saveErr := s.SaveCheckpoint(ctx, ref, u.ID, started.Token, in)
-	if saveErr != nil {
-		status = StatusFailed
+		done, err = s.Complete(closing, ref, u.ID, started.Token, StatusSucceeded)
+		if !errors.Is(err, ErrJobWrite) && !errors.Is(err, ErrJobClaimEnded) {
+			return done, err
+		}
 	}
 
-	done, err := s.Complete(closing, ref, u.ID, started.Token, status)
+	// The job can also end after the save. Keep that checkpoint, but
+	// release the stack and return the original refusal to the caller.
+	done, endErr := s.failImport(closing, ref, u.ID, started.Token)
 
-	return done, errors.Join(saveErr, err)
+	return done, errors.Join(err, endErr)
 }
 
 // Restore copies the checkpoint of version into a new update of kind
@@ -1429,7 +1438,8 @@ func (s *Updates) Get(ctx context.Context, ref Ref, id UpdateID) (Update, error)
 // complete retry does. It ignores the expiry and the status: the digest stays
 // after the update ends, so the check only proves that the caller holds the
 // token of this update. It writes nothing. An unknown update returns the same
-// error that Get returns.
+// error that Get returns. It does not ask whether the job of the update may still
+// use the lease: each method that uses the lease asks that itself.
 func (s *Updates) CheckLease(ctx context.Context, ref Ref, id UpdateID, tok token.Token) (string, error) {
 	u, err := s.Get(ctx, ref, id)
 	if err != nil {
@@ -1584,6 +1594,11 @@ func (s *Updates) leaseGet(ctx context.Context, ref Ref, id UpdateID, tok token.
 		return Update{}, fmt.Errorf("job of update %s of %s: %w", id, ref, err)
 	}
 
+	// Only a holder of the original phase claim can reach the job policy check.
+	if err := refuseJobLease(ctx, s.jobWrites, s.stacks, u); err != nil {
+		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
+	}
+
 	return u, nil
 }
 
@@ -1613,6 +1628,14 @@ func (s *Updates) storeNewCheckpoint(ctx context.Context, save checkpointSave) e
 		op: "save checkpoint", ref: save.ref, id: save.id, blobs: save.blobs, stackID: save.stackID,
 		key: save.key, deployment: save.in.Deployment,
 		commit: func(ctx context.Context, size int64, sum [md5.Size]byte, started time.Time) (bool, error) {
+			// The write of the blob can take long, and the job can end in this time. So
+			// the commit asks about the job again. The update of an import and of a
+			// restore names no job, so the context names it.
+			err := refuseJobWrite(ctx, s.jobWrites, s.stacks, save.ref, cmp.Or(save.origin.Job, JobFrom(ctx)))
+			if err != nil {
+				return false, fmt.Errorf("save checkpoint of update %s: %w", save.id, err)
+			}
+
 			return s.commitCheckpoint(ctx, save, size, sum, started)
 		},
 	})
@@ -2438,6 +2461,22 @@ func (s *Updates) completeJournaled(
 
 	return s.leaseTransition(ctx, ref, id, tok, func(u Update) (Update, error) {
 		return u.complete(tok, status)
+	})
+}
+
+// failImport releases the stack after the save failed or the job lost its lease.
+// This is server cleanup. The job can no longer use its lease when it ends,
+// but the server must still close the import. The only possible change is
+// to mark this import failed. A successful import still uses Complete.
+func (s *Updates) failImport(ctx context.Context, ref Ref, id UpdateID, tok token.Token) (Update, error) {
+	return s.transition(ctx, ref, id, func(u Update) (Update, error) {
+		// Defense in depth: check the stored update and the private lease
+		// even though Import creates the update and keeps its token.
+		if u.Kind != KindImport || u.JobID != JobFrom(ctx) || u.ID != id || u.Ref != ref || u.JournalVersion != 0 {
+			return Update{}, ErrWrongUpdateState
+		}
+
+		return u.complete(tok, StatusFailed)
 	})
 }
 

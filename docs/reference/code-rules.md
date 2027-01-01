@@ -502,6 +502,14 @@ records `unit:write` with outcome `denied` in the audit log.
   answers 403 with the code `access.denied`, or
   `gate.denied` for a state write of a plan phase, and writes an audit entry with
   the outcome `denied`. A write under the lock of another caller gets 409 or 423.
+<!-- code-rule: stack.ErrJobWrite -->
+- The lease of a Pulumi update that a job started works only while the job is live
+  and holds the stack. It ends when the job ends, at the latest 12 minutes after
+  the cancel. For an update that changes the stack, the phase also needs the apply
+  decision. The reason: a lease needs no job token, so a stopped job could renew
+  it and write state without an end. An ended phase claim gives 401. With a
+  live claim, a job that fails this rule gets 403 with the code `access.denied`.
+  Both refusals write an audit entry with the outcome `denied`.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. For an approval with an access token, `allowSelf` has no
