@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -566,7 +567,7 @@ func handoffOfJob(t *testing.T, h Harness, jobID string) handoff {
 
 	tok, secret := handoffToken(t, c, r.ID, now)
 
-	if _, err = h.Sessions.IssueHandoffToken(t.Context(), tok, c); err != nil {
+	if err = issueHandoff(t, h, tok, c, f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -746,7 +747,7 @@ func testHandoffTokenClaim(t *testing.T, h Harness) {
 
 	tok, _ := handoffToken(t, sweep, r.ID, now)
 
-	_, err = h.Sessions.IssueHandoffToken(t.Context(), tok, sweep)
+	err = issueHandoff(t, h, tok, sweep, f.fence)
 	wantErr(t, "IssueHandoffToken for a kind of the other purpose", err, runner.ErrInvalid)
 
 	c, err := h.Domain.ClaimLease(t.Context(), job.RunnerKind(f.pool.ID), r.ID, longLease)
@@ -760,7 +761,7 @@ func testHandoffTokenClaim(t *testing.T, h Harness) {
 
 	tok.Operation, tok.Token = string(c.Operation), c.Token
 
-	_, err = h.Sessions.IssueHandoffToken(t.Context(), tok, c)
+	err = issueHandoff(t, h, tok, c, f.fence)
 	wantErr(t, "IssueHandoffToken for a claim that a takeover replaced", err, runner.ErrClaimLost)
 }
 
@@ -816,7 +817,7 @@ func bothSessions(t *testing.T, h Harness, l *handoff) claimSessions {
 	tok := l.tok
 	tok.Kind, tok.SHA256 = runner.SessionKindProxy, hash(secret)
 
-	if _, err := h.Sessions.IssueHandoffToken(t.Context(), tok, l.c); err != nil {
+	if err := issueHandoff(t, h, tok, l.c, l.f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken of kind proxy: %v", err)
 	}
 
@@ -969,7 +970,7 @@ func testRejoinNeedsOffline(t *testing.T, h Harness) {
 
 	tok, _ := handoffToken(t, c, first.ID, offline)
 
-	_, err = h.Sessions.IssueHandoffToken(t.Context(), tok, c)
+	err = issueHandoff(t, h, tok, c, f.fence)
 	wantErr(t, "IssueHandoffToken for a claim of the old key", err, runner.ErrClaimLost)
 }
 
@@ -1014,7 +1015,7 @@ func testHandoffTokenOwner(t *testing.T, h Harness) {
 
 	stolen, _ := handoffToken(t, c, other.ID, now)
 
-	_, err = h.Sessions.IssueHandoffToken(t.Context(), stolen, c)
+	err = issueHandoff(t, h, stolen, c, f.fence)
 	if !errors.Is(err, runner.ErrClaimLost) && !errors.Is(err, runner.ErrNotFound) {
 		t.Fatalf("IssueHandoffToken for the claim of another runner = %v, want ErrClaimLost or ErrNotFound", err)
 	}
@@ -1022,7 +1023,7 @@ func testHandoffTokenOwner(t *testing.T, h Harness) {
 	asOwner := c
 	asOwner.Owner = other.ID
 
-	_, err = h.Sessions.IssueHandoffToken(t.Context(), stolen, asOwner)
+	err = issueHandoff(t, h, stolen, asOwner, f.fence)
 	if !errors.Is(err, runner.ErrClaimLost) && !errors.Is(err, runner.ErrNotFound) {
 		t.Fatalf("IssueHandoffToken with a claim that names another owner = %v, want ErrClaimLost or ErrNotFound", err)
 	}
@@ -1040,23 +1041,31 @@ func testHandoffTokenReplace(t *testing.T, h Harness) {
 	t.Helper()
 
 	l := handoffSetUp(t, h)
-	c := durable.Claim{
-		Operation: durable.ID(l.tok.Operation),
-		Owner:     l.r.ID,
-		Token:     l.tok.Token,
-		ExpiresAt: time.Time{},
-	}
+	f, c := l.f, l.c
 
 	replace := func(old, next runner.HandoffToken, want runner.HandoffTokenState) {
 		t.Helper()
 
-		got, err := h.Sessions.IssueHandoffToken(t.Context(), next, c)
+		var got []runner.HandoffReplacement
+
+		before := auditCount(t, f)
+
+		err := h.Sessions.IssueHandoffToken(t.Context(), next, c, f.fence,
+			func(replaced runner.HandoffReplacement) []audit.Entry {
+				got = append(got, replaced)
+
+				return entries(f.fence)
+			})
 		if err != nil {
 			t.Fatalf("IssueHandoffToken again: %v", err)
 		}
 
-		if got.State != want || !got.ExpiresAt.Equal(old.ExpiresAt) {
-			t.Fatalf("replacement = %+v, want the state %q and the expiry %v", got, want, old.ExpiresAt)
+		if len(got) != 1 || got[0].State != want || !got[0].ExpiresAt.Equal(old.ExpiresAt) {
+			t.Fatalf("replacements = %+v, want one with the state %q and the expiry %v", got, want, old.ExpiresAt)
+		}
+
+		if n := auditCount(t, f); n != before+1 {
+			t.Fatalf("audit entries after the replacement = %d, want %d", n, before+1)
 		}
 	}
 
@@ -1093,8 +1102,85 @@ func testHandoffTokenReplace(t *testing.T, h Harness) {
 	late := next
 	late.SHA256 = hash(runner.HandoffTokenPrefix + randomHex(t))
 
-	_, err = h.Sessions.IssueHandoffToken(t.Context(), late, c)
+	err = issueHandoff(t, h, late, c, f.fence)
 	wantErr(t, "IssueHandoffToken for a claim with a session", err, runner.ErrConflict)
+}
+
+// testHandoffTokenReplaceRefused checks the replacements that the store refuses:
+// an entry that it cannot append, a stale fence and the fence of another
+// namespace. The first token then still opens a session, the new one opens
+// nothing, and no entry is stored.
+func testHandoffTokenReplaceRefused(t *testing.T, h Harness) {
+	t.Helper()
+
+	l := handoffSetUp(t, h)
+	f := l.f
+
+	other, err := h.Domain.CreateNamespace(t.Context(), "globex")
+	if err != nil {
+		t.Fatalf("CreateNamespace: %v", err)
+	}
+
+	stale := f.fence
+	stale.FailoverVersion--
+
+	badEntry := entries(f.fence)
+	badEntry[0].Action = ""
+
+	for _, tc := range []struct {
+		name  string
+		fence namespace.Fence
+		entry []audit.Entry
+		want  error
+	}{
+		{"an entry that is not valid", f.fence, badEntry, audit.ErrInvalidEntry},
+		{"an entry of another namespace", f.fence, entries(other), audit.ErrInvalidEntry},
+		{"a stale fence", stale, entries(stale), namespace.ErrFenced},
+		{"the fence of another namespace", other, entries(other), runner.ErrNotFound},
+	} {
+		before, secret := auditCount(t, f), runner.HandoffTokenPrefix+randomHex(t)
+		next := l.tok
+		next.SHA256 = hash(secret)
+
+		err = h.Sessions.IssueHandoffToken(t.Context(), next, l.c, tc.fence,
+			func(runner.HandoffReplacement) []audit.Entry { return tc.entry })
+		wantErr(t, "IssueHandoffToken with "+tc.name, err, tc.want)
+
+		if n := auditCount(t, f); n != before {
+			t.Fatalf("audit entries after %s = %d, want %d", tc.name, n, before)
+		}
+
+		_, err = h.Sessions.OpenSession(t.Context(), hash(secret),
+			runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil}, now)
+		wantErr(t, "OpenSession with the refused token", err, runner.ErrNotFound)
+	}
+
+	_, err = h.Sessions.OpenSession(t.Context(), hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil}, now)
+	if err != nil {
+		t.Fatalf("OpenSession with the first token after the refused replacements: %v", err)
+	}
+}
+
+// auditCount returns the number of audit entries of the namespace of f.
+func auditCount(t *testing.T, f fixture) int {
+	t.Helper()
+
+	e, err := f.h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
+	if err != nil {
+		t.Fatalf("AuditEntries: %v", err)
+	}
+
+	return len(e)
+}
+
+// issueHandoff stores the handoff token tok for the claim c, with the entry of
+// a replacement.
+func issueHandoff(t *testing.T, h Harness, tok runner.HandoffToken, c durable.Claim, fence namespace.Fence) error {
+	t.Helper()
+
+	return h.Sessions.IssueHandoffToken(t.Context(), tok, c, fence,
+		func(runner.HandoffReplacement) []audit.Entry { return entries(fence) })
 }
 
 // testSessionKindOwn checks that a token opens only a session of its own kind,
@@ -1116,7 +1202,7 @@ func testSessionKindOwn(t *testing.T, h Harness) {
 	proxy.Kind = runner.SessionKindProxy
 	proxy.SHA256 = hash(proxySecret)
 
-	if _, err := h.Sessions.IssueHandoffToken(t.Context(), proxy, c); err != nil {
+	if err := issueHandoff(t, h, proxy, c, l.f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken of kind proxy for a claim with a launcher token: %v", err)
 	}
 
@@ -1193,7 +1279,7 @@ func testSessionKindOnePerKind(t *testing.T, h Harness) {
 	proxy.Kind = runner.SessionKindProxy
 	proxy.SHA256 = hash(proxySecret)
 
-	if _, err = h.Sessions.IssueHandoffToken(t.Context(), proxy, c); err != nil {
+	if err = issueHandoff(t, h, proxy, c, l.f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken of kind proxy for a claim with a launcher session: %v", err)
 	}
 
@@ -1210,7 +1296,7 @@ func testSessionKindOnePerKind(t *testing.T, h Harness) {
 	again := proxy
 	again.SHA256 = hash(runner.HandoffTokenPrefix + randomHex(t))
 
-	_, err = h.Sessions.IssueHandoffToken(t.Context(), again, c)
+	err = issueHandoff(t, h, again, c, l.f.fence)
 	wantErr(t, "IssueHandoffToken of kind proxy for a claim with a proxy session", err, runner.ErrConflict)
 
 	_, err = h.Sessions.OpenSession(
@@ -1335,7 +1421,7 @@ func testRejoinKeepsSessions(t *testing.T, h Harness) {
 	}
 
 	tok, _ := handoffToken(t, waiting, r.ID, now)
-	if _, err = h.Sessions.IssueHandoffToken(t.Context(), tok, waiting); err != nil {
+	if err = issueHandoff(t, h, tok, waiting, f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1390,7 +1476,7 @@ func testRunnerRenew(t *testing.T, h Harness) {
 	}
 
 	late, _ := handoffToken(t, c, r.ID, now.Add(runner.MaxSessionWait-time.Minute))
-	if _, err = h.Sessions.IssueHandoffToken(t.Context(), late, c); err != nil {
+	if err = issueHandoff(t, h, late, c, f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken near the session wait limit: %v", err)
 	}
 
@@ -1439,7 +1525,7 @@ func testRunnerRenew(t *testing.T, h Harness) {
 	}
 
 	tok, _ := handoffToken(t, renewed, r.ID, start.Add(runner.MaxSessionWait-time.Minute))
-	if _, err = h.Sessions.IssueHandoffToken(t.Context(), tok, renewed); err != nil {
+	if err = issueHandoff(t, h, tok, renewed, f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1760,7 +1846,7 @@ func testSessionNearWaitLimit(t *testing.T, h Harness) {
 	limit := now.Add(runner.MaxSessionWait)
 
 	tok, _ := handoffToken(t, c, r.ID, limit.Add(-time.Minute))
-	if _, err := h.Sessions.IssueHandoffToken(t.Context(), tok, c); err != nil {
+	if err := issueHandoff(t, h, tok, c, f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1787,12 +1873,12 @@ func testSessionNearWaitLimit(t *testing.T, h Harness) {
 	}
 
 	first, _ := handoffToken(t, slow, r.ID, now)
-	if _, err = h.Sessions.IssueHandoffToken(t.Context(), first, slow); err != nil {
+	if err = issueHandoff(t, h, first, slow, f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
 	next, _ := handoffToken(t, slow, r.ID, limit.Add(-time.Minute))
-	if _, err = h.Sessions.IssueHandoffToken(t.Context(), next, slow); err != nil {
+	if err = issueHandoff(t, h, next, slow, f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken again: %v", err)
 	}
 
@@ -1855,12 +1941,13 @@ func testRecordClaim(t *testing.T, h Harness) {
 			w.hi)
 	}
 
-	recordClaimIsOnce(t, h, recordedClaim{runner: r, claim: c, record: rec, hi: w.hi})
+	recordClaimIsOnce(t, h, &recordedClaim{fence: f.fence, runner: r, claim: c, record: rec, hi: w.hi})
 }
 
 // recordedClaim is a claim of a runner with its record and the end of the
 // window of its claim time.
 type recordedClaim struct {
+	fence  namespace.Fence
 	runner runner.Runner
 	claim  durable.Claim
 	record runner.ClaimRecord
@@ -1870,7 +1957,7 @@ type recordedClaim struct {
 // recordClaimIsOnce proves that a second RecordClaim and a session change
 // nothing of the record rec of the claim c, and that a claim of another owner
 // has no record.
-func recordClaimIsOnce(t *testing.T, h Harness, in recordedClaim) {
+func recordClaimIsOnce(t *testing.T, h Harness, in *recordedClaim) {
 	t.Helper()
 
 	r, c, rec, hi := in.runner, in.claim, &in.record, in.hi
@@ -1880,7 +1967,7 @@ func recordClaimIsOnce(t *testing.T, h Harness, in recordedClaim) {
 	}
 
 	tok, secret := handoffToken(t, c, r.ID, hi)
-	if _, err := h.Sessions.IssueHandoffToken(t.Context(), tok, c); err != nil {
+	if err := issueHandoff(t, h, tok, c, in.fence); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1969,7 +2056,7 @@ func testClaimLeasePasses(t *testing.T, h Harness) {
 	at := bracket(t, h, waiting, "job-1", 0).hi
 
 	tok, secret := handoffToken(t, waiting, r.ID, at)
-	if _, err = h.Sessions.IssueHandoffToken(t.Context(), tok, waiting); err != nil {
+	if err = issueHandoff(t, h, tok, waiting, f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -1981,7 +2068,7 @@ func testClaimLeasePasses(t *testing.T, h Harness) {
 	bracket(t, h, withSession, "job-2", 0)
 
 	open, openSecret := handoffToken(t, withSession, r.ID, at)
-	if _, err = h.Sessions.IssueHandoffToken(t.Context(), open, withSession); err != nil {
+	if err = issueHandoff(t, h, open, withSession, f.fence); err != nil {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
@@ -2004,7 +2091,7 @@ func testClaimLeasePasses(t *testing.T, h Harness) {
 
 	late, _ := handoffToken(t, waiting, r.ID, time.Now())
 
-	_, err = h.Sessions.IssueHandoffToken(t.Context(), late, waiting)
+	err = issueHandoff(t, h, late, waiting, f.fence)
 	wantErr(t, "IssueHandoffToken after the lease passed", err, runner.ErrClaimLost)
 
 	_, err = h.Sessions.OpenSession(
@@ -2131,9 +2218,9 @@ func testCreatePoolNamespaceMismatch(t *testing.T, h Harness) {
 		}
 	}
 
-	audit, err := h.Domain.AuditEntries(t.Context(), "globex")
-	if err != nil || len(audit) != 0 {
-		t.Fatalf("AuditEntries of globex = %d, %v, want none", len(audit), err)
+	written, err := h.Domain.AuditEntries(t.Context(), "globex")
+	if err != nil || len(written) != 0 {
+		t.Fatalf("AuditEntries of globex = %d, %v, want none", len(written), err)
 	}
 }
 
@@ -2250,9 +2337,9 @@ func checkCrossNamespaceWriteChangedNothing(t *testing.T, h Harness, want runner
 		t.Fatalf("Pool after the refused write = %+v, %v, want it unchanged", got, err)
 	}
 
-	audit, err := h.Domain.AuditEntries(t.Context(), "globex")
-	if err != nil || len(audit) != 0 {
-		t.Fatalf("AuditEntries of the other namespace = %d, %v, want none", len(audit), err)
+	written, err := h.Domain.AuditEntries(t.Context(), "globex")
+	if err != nil || len(written) != 0 {
+		t.Fatalf("AuditEntries of the other namespace = %d, %v, want none", len(written), err)
 	}
 }
 

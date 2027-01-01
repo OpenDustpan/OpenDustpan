@@ -8598,6 +8598,7 @@ type pkg/runner.FieldError struct{}
 type pkg/runner.GitCredentialMode string
 type pkg/runner.GitCredentials struct{Mode pkg/runner.GitCredentialMode; Helper string}
 type pkg/runner.Handoff string
+type pkg/runner.HandoffAudit func(replaced pkg/runner.HandoffReplacement) []pkg/audit.Entry
 type pkg/runner.HandoffReason string
 type pkg/runner.HandoffRefusal struct{Reason pkg/runner.HandoffReason; Runner string; Verified bool}
 type pkg/runner.HandoffReplacement struct{State pkg/runner.HandoffTokenState; ExpiresAt time.Time}
@@ -8639,7 +8640,7 @@ type pkg/runner.SessionCancel struct{Requested bool; At time.Time}
 type pkg/runner.SessionKind string
 type pkg/runner.SessionOpen struct{Kind pkg/runner.SessionKind; Key pkg/runner.Key; StepUser *pkg/runner.StepUser}
 type pkg/runner.SessionReader interface{EndedSession(ctx context.Context, id string) (pkg/runner.EndedSession, error); LateProxySession(ctx context.Context, id string) (pkg/runner.LateSession, error); Session(ctx context.Context, id string) (pkg/runner.Session, error)}
-type pkg/runner.SessionStore interface{IssueHandoffToken(ctx context.Context, t pkg/runner.HandoffToken, c pkg/durable.Claim) (pkg/runner.HandoffReplacement, error); LookupClaim(ctx context.Context, c pkg/durable.Claim) (pkg/runner.ClaimRecord, error); OpenSession(ctx context.Context, sha256 string, open pkg/runner.SessionOpen, now time.Time) (pkg/runner.Session, error); RecordClaim(ctx context.Context, c pkg/durable.Claim, job string, phase int) error; RunnerRenew(ctx context.Context, c pkg/durable.Claim, fence pkg/namespace.Fence, d time.Duration, now time.Time) (pkg/durable.Claim, error); SessionRenew(ctx context.Context, id string, fence pkg/namespace.Fence, d time.Duration) (pkg/durable.Claim, error); UseNonce(ctx context.Context, subject string, nonce string, expires time.Time) error; pkg/runner.SessionReader}
+type pkg/runner.SessionStore interface{IssueHandoffToken(ctx context.Context, t pkg/runner.HandoffToken, c pkg/durable.Claim, fence pkg/namespace.Fence, audited pkg/runner.HandoffAudit) error; LookupClaim(ctx context.Context, c pkg/durable.Claim) (pkg/runner.ClaimRecord, error); OpenSession(ctx context.Context, sha256 string, open pkg/runner.SessionOpen, now time.Time) (pkg/runner.Session, error); RecordClaim(ctx context.Context, c pkg/durable.Claim, job string, phase int) error; RunnerRenew(ctx context.Context, c pkg/durable.Claim, fence pkg/namespace.Fence, d time.Duration, now time.Time) (pkg/durable.Claim, error); SessionRenew(ctx context.Context, id string, fence pkg/namespace.Fence, d time.Duration) (pkg/durable.Claim, error); UseNonce(ctx context.Context, subject string, nonce string, expires time.Time) error; pkg/runner.SessionReader}
 type pkg/runner.Signed struct{Method string; PathQuery string; BodySHA256 []byte}
 type pkg/runner.Status string
 type pkg/runner.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}

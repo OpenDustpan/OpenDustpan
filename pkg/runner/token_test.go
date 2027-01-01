@@ -346,3 +346,37 @@ func TestRejoinArgsReadTheTokenFromStdin(t *testing.T) {
 		t.Fatalf("RejoinArgs = %q, want %q", got, want)
 	}
 }
+
+// TestHandoffTokenReplacedBy gives the state of an earlier token for each case,
+// also of a token that is used and expired.
+func TestHandoffTokenReplacedBy(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name   string
+		usedAt time.Time
+		now    time.Time
+		want   runner.HandoffTokenState
+	}{
+		{"good", time.Time{}, at, runner.HandoffTokenGood},
+		{"expired", time.Time{}, at.Add(runner.HandoffTokenTTL), runner.HandoffTokenExpired},
+		{"used", at, at.Add(time.Second), runner.HandoffTokenUsed},
+		{"used and expired", at, at.Add(runner.HandoffTokenTTL), runner.HandoffTokenUsed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tok := runner.HandoffToken{
+				SHA256: "", Kind: runner.SessionKindLauncher, Operation: "op-1", Token: 1, Runner: "rn-1",
+				IssuedAt: at, ExpiresAt: at.Add(runner.HandoffTokenTTL), UsedAt: tc.usedAt,
+			}
+
+			want := runner.HandoffReplacement{State: tc.want, ExpiresAt: tok.ExpiresAt}
+			if got := tok.ReplacedBy(tc.now); got != want {
+				t.Fatalf("ReplacedBy = %+v, want %+v", got, want)
+			}
+		})
+	}
+}

@@ -235,12 +235,14 @@ func (t *HandoffToken) ReplacedBy(now time.Time) HandoffReplacement {
 	var state HandoffTokenState
 
 	switch err := t.CheckUse(now); {
+	case err == nil:
+		state = HandoffTokenGood
 	case errors.Is(err, ErrTokenUsed):
 		state = HandoffTokenUsed
-	case errors.Is(err, ErrTokenExpired):
-		state = HandoffTokenExpired
 	default:
-		state = HandoffTokenGood
+		// CheckUse refuses a token as used or as expired. A token that it
+		// refuses is never good.
+		state = HandoffTokenExpired
 	}
 
 	return HandoffReplacement{State: state, ExpiresAt: t.ExpiresAt}

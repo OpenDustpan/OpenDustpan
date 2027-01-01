@@ -212,18 +212,29 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 		return h.refuseRequest(r, requestRefusedKeyExpired, rn.ID, runner.ErrKeyExpired)
 	}
 
-	if rt.Path == protocol.PathPoll {
-		if err = h.pollNonce(r, proof); err != nil {
-			return h.refuseNonce(r, rn.ID, fmt.Errorf("poll nonce: %w", err))
-		}
-	} else if protocol.NeedsNonce(rt.Path) {
-		err = h.handoffs.UseNonce(ctx, proof.Subject, proof.Nonce, runner.NonceExpiry(proof))
-		if err != nil {
-			return h.refuseNonce(r, rn.ID, fmt.Errorf("keep nonce: %w", err))
-		}
+	if err = h.keepNonce(r, rt, proof); err != nil {
+		return h.refuseNonce(r, rn.ID, fmt.Errorf("keep nonce: %w", err))
 	}
 
 	c.runner, c.signer, c.proof = rn, signer, proof
+
+	return nil
+}
+
+// keepNonce keeps the nonce of the proof of a route that accepts a proof one
+// time only. Any error refuses the request.
+func (h *Handler) keepNonce(r *http.Request, rt Route, proof runner.Proof) error {
+	if rt.Path == protocol.PathPoll {
+		return h.pollNonce(r, proof)
+	}
+
+	if !protocol.NeedsNonce(rt.Path) {
+		return nil
+	}
+
+	if err := h.handoffs.UseNonce(r.Context(), proof.Subject, proof.Nonce, runner.NonceExpiry(proof)); err != nil {
+		return fmt.Errorf("use nonce: %w", err)
+	}
 
 	return nil
 }
