@@ -203,8 +203,8 @@ func WriteFiles(ctx context.Context, input *FilesInput, unpacker FileSetUnpacker
 		return err
 	}
 
-	if err = checkEmpty(input.Directory); err != nil {
-		return err
+	if emptyErr := checkEmpty(input.Directory); emptyErr != nil {
+		return emptyErr
 	}
 
 	parent, closeParent, err := openParent(filepath.Dir(input.Directory))

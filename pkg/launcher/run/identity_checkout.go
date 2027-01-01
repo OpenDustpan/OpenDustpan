@@ -53,8 +53,8 @@ func (a *answer) Write(p []byte) (int, error) {
 func (s stepIdentity) writeCheckout(
 	ctx context.Context, in *stepchild.CheckoutInput, pack, spool *os.File,
 ) ([]string, error) {
-	millis, err := checkoutTime(ctx)
-	if err = errors.Join(err, checkReadOnly(pack)); err != nil {
+	millis, timeErr := checkoutTime(ctx)
+	if err := errors.Join(timeErr, checkReadOnly(pack)); err != nil {
 		return nil, err
 	}
 
@@ -82,13 +82,13 @@ func (s stepIdentity) writeCheckout(
 func (s stepIdentity) writeFiles(
 	ctx context.Context, in *stepchild.FilesInput, unpacker stepchild.FileSetUnpacker, manifest, tar *os.File,
 ) error {
-	millis, err := checkoutTime(ctx)
-	if err = errors.Join(err, checkReadOnly(manifest), checkReadOnly(tar)); err != nil {
+	millis, timeErr := checkoutTime(ctx)
+	if err := errors.Join(timeErr, checkReadOnly(manifest), checkReadOnly(tar)); err != nil {
 		return err
 	}
 
 	if s.user == nil {
-		if err = stepchild.WriteFiles(ctx, in, unpacker, manifest, tar); err != nil {
+		if err := stepchild.WriteFiles(ctx, in, unpacker, manifest, tar); err != nil {
 			if refusal, ok := errors.AsType[*stepchild.FileSetError](err); ok && refusal.TooLarge {
 				return fmt.Errorf("%w: too-large: %w", errCheckout, err)
 			}

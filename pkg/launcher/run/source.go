@@ -79,7 +79,7 @@ func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitC
 // kind of the code. It keeps the message for the result after a lost claim, when the claim
 // was live at the failure.
 func (r *phaseRun) codeFailed(ctx context.Context, what string, err error) protocol.Finish {
-	r.log.WarnContext(ctx, "get the "+what, slog.Any("error", err))
+	r.log.WarnContext(ctx, "get the code", slog.String("kind", what), slog.Any("error", err))
 
 	message := what + ": " + stepchild.OneReason(r.sourceReason(err))
 	if !r.isLost() {

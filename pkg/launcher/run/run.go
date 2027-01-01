@@ -819,6 +819,13 @@ func unsupportedInput(a *protocol.Assignment, files stepchild.FileSetUnpacker) (
 		// Defense in depth: the server starts no apply for uploaded files; this check stays
 		// so that a server with a fault cannot start a change with them.
 		return "the assignment has a file set outside a plan phase", launcher.ExitSource
+	default:
+		return unsupportedSource(a)
+	}
+}
+
+func unsupportedSource(a *protocol.Assignment) (string, launcher.ExitCode) {
+	switch {
 	case a.Source == nil && job.PhaseKind(a.Phase).Changes():
 		// Defense in depth: the server refuses such a job before a runner claims it; this
 		// check stays so that a server with a fault cannot start a change with no code.

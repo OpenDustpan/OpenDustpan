@@ -378,9 +378,28 @@ func teachMask(t *testing.T, mask *run.LogMask, log *slog.Logger, token string) 
 		Client: &session.Client{
 			Server: "https://dustpan.example.com", Transport: noServer{}, Release: "0.0.1", Now: nil, StepUser: nil,
 		},
-		Handoff: "", WorkDir: workDir, Path: "", Logger: log, LogMask: mask, Stop: nil, Grace: nil, RenewEvery: 0,
-		ChunkSize: 0, FlushEvery: 0, Retry: time.Millisecond, Sleep: nil, Clock: nil, StepState: store,
-		Audit: logAudit{log: log}, StepUser: nil, SecretsDir: memDir, Capabilities: run.ReadCapabilities, MarkPlan: nil,
+		Handoff:    "",
+		WorkDir:    workDir,
+		Path:       "",
+		Logger:     log,
+		LogMask:    mask,
+		Stop:       nil,
+		Grace:      nil,
+		RenewEvery: 0,
+		ChunkSize:  0,
+		FlushEvery: 0,
+		Retry:      time.Millisecond,
+		Sleep:      nil,
+		Clock:      nil,
+		StepState:  store,
+		Audit: logAudit{
+			log: log,
+		},
+		StepUser:     nil,
+		SecretsDir:   memDir,
+		Capabilities: run.ReadCapabilities,
+		MarkPlan:     nil,
+		FileSets:     nil,
 	}
 	cfg.Handoff = token
 
