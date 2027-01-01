@@ -762,7 +762,30 @@ func NewEnvWithClientCert(ctx context.Context, tb testing.TB, store Store) *Env 
 	return newInprocessEnvWithAuth(ctx, in, tls.RequestClientCert)
 }
 
+// A shard runs 16 scenarios at once to cover the CLI matrix. Opening that many
+// stores and starting their workers together can starve the first API calls
+// on a four-core runner. Limit setup through the namespace and placement
+// requests, then let the scenarios and their workers run in parallel.
+const maxInprocessStarts = 2
+
+//nolint:gochecknoglobals // All in-process environments in a shard share the startup slots.
+var inprocessStarts = make(chan struct{}, maxInprocessStarts)
+
 func newInprocessEnvWithAuth(ctx context.Context, in envInput, clientAuth tls.ClientAuthType) *Env {
+	tb := in.tb
+	tb.Helper()
+
+	select {
+	case inprocessStarts <- struct{}{}:
+		defer func() { <-inprocessStarts }()
+	case <-ctx.Done():
+		tb.Fatalf("wait to start the in-process server: %v", ctx.Err())
+	}
+
+	return bootstrapInprocessEnv(ctx, in, clientAuth)
+}
+
+func bootstrapInprocessEnv(ctx context.Context, in envInput, clientAuth tls.ClientAuthType) *Env {
 	tb := in.tb
 	tb.Helper()
 
