@@ -200,27 +200,8 @@ func CheckClaim(c Claim, t Trigger, next, now time.Time) (time.Time, error) {
 		return time.Time{}, err
 	}
 
-	if t.Unit.Namespace != c.Namespace || t.ID != c.Trigger {
-		return time.Time{}, fmt.Errorf("%w: the trigger is not the one that the claim names", ErrInvalid)
-	}
-
-	if err := t.Validate(); err != nil {
+	if err := c.checkTrigger(t); err != nil {
 		return time.Time{}, err
-	}
-
-	if t.Kind != KindSchedule {
-		return time.Time{}, fmt.Errorf("%w: only a schedule trigger has slots", ErrInvalid)
-	}
-
-	// Defense in depth: a save can replace the principal after the tick
-	// reads the trigger and keep the same next slot. Check the binding
-	// under the namespace lock before the claim can consume that slot.
-	if c.RunAsID != t.RunAsID {
-		return time.Time{}, ErrNotDue
-	}
-
-	if !t.Enabled {
-		return time.Time{}, ErrDisabled
 	}
 
 	// An enabled schedule trigger always has a next slot: Put sets it, and the
@@ -252,6 +233,34 @@ func CheckClaim(c Claim, t Trigger, next, now time.Time) (time.Time, error) {
 	}
 
 	return NextSlot(t, c.Slot)
+}
+
+// checkTrigger compares the claim with the trigger in the transaction.
+func (c Claim) checkTrigger(t Trigger) error {
+	if t.Unit.Namespace != c.Namespace || t.ID != c.Trigger {
+		return fmt.Errorf("%w: the trigger is not the one that the claim names", ErrInvalid)
+	}
+
+	if err := t.Validate(); err != nil {
+		return err
+	}
+
+	if t.Kind != KindSchedule {
+		return fmt.Errorf("%w: only a schedule trigger has slots", ErrInvalid)
+	}
+
+	// Defense in depth: a save can replace the principal after the tick
+	// reads the trigger and keep the same next slot. Check the binding
+	// under the namespace lock before the claim can consume that slot.
+	if c.RunAsID != t.RunAsID {
+		return ErrNotDue
+	}
+
+	if !t.Enabled {
+		return ErrDisabled
+	}
+
+	return nil
 }
 
 // PutSlot returns the next slot that a Put of t at the time at records. It is
