@@ -147,7 +147,7 @@ func newJobSourceWorld(
 	t.Helper()
 
 	fake := e2e.NewGitHostFakeWithWorker(t)
-	env := e2e.NewEnvWithGitHostAndCLI(t.Context(), t, parts.cli, store, fake)
+	env := newGitWorkerEnv(t, parts.cli, store, fake)
 	parts.pool = realRunSetup(t, env)
 	createJobsWorkspace(t, env)
 
