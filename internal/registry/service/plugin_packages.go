@@ -119,7 +119,12 @@ func (s *Service) ListPluginPackages(ctx context.Context, c *Caller, req PluginP
 	return s.issuePluginPage(ctx, c, found, req.Limit)
 }
 
-func (s *Service) issuePluginPage(ctx context.Context, c *Caller, found []readableRelease, limit int) (PluginPackagePage, error) {
+func (s *Service) issuePluginPage(
+	ctx context.Context,
+	c *Caller,
+	found []readableRelease,
+	limit int,
+) (PluginPackagePage, error) {
 	none := PluginPackagePage{Packages: nil, Next: ""}
 	page := PluginPackagePage{Packages: make([]PluginPackage, 0, len(found)), Next: ""}
 
