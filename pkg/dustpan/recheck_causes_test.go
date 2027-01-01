@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 )
 
 // errPortDown is a failure of a port of an embedder.
@@ -682,4 +683,62 @@ func newListedServer(t *testing.T) recheckServer {
 
 	return recheckServerOn(t, st, blobs, authn,
 		dustpan.WithIPAllowlists(true), dustpan.WithIPAllowlistStore(st))
+}
+
+// TestListsEnabledDuringTheBody checks that a restricted token cannot write when
+// the installation turns on the lists while the body arrives.
+func TestListsEnabledDuringTheBody(t *testing.T) {
+	t.Parallel()
+
+	st, blobs, authn := serverPortsAt(t, sqlitetest.Path(t))
+	dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
+	dustpan.SeedInstallationSetting(t, st, ipallow.SettingEnabled, "true")
+	s := recheckServerOn(t, st, blobs, authn, dustpan.WithIPAllowlistStore(st))
+	setList := s.do(s.console(t, http.MethodPut, "/api/dustpan/v1/me/tokens/"+s.tokenID+"/ip-allowlist",
+		strings.NewReader(`{"cidrs":["203.0.113.0/24"]}`)))
+	if setList.Code != http.StatusOK {
+		t.Fatalf("set the list of the token = %d", setList.Code)
+	}
+	dustpan.SeedInstallationSetting(t, st, ipallow.SettingEnabled, "false")
+
+	route := recheckTokenRoutes()[2]
+	rec := route.send(t, s, func() {
+		dustpan.SeedInstallationSetting(t, st, ipallow.SettingEnabled, "true")
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("answer = %d %s, want 403", rec.Code, rec.Body)
+	}
+	if route.made(t, s) {
+		t.Error("the refused request made the stack")
+	}
+	if e := s.wantOneRefusal(t); e.Outcome != audit.OutcomeDenied ||
+		e.Reason != "the IP allowlist switch changed before the end of the request body" {
+		t.Errorf("entry = %+v, want a denial after the switch changed", e)
+	}
+}
+
+// TestBootstrapEndsDuringTheBody checks a second lookup that gives the same
+// administrator without the mark of a static token.
+func TestBootstrapEndsDuringTheBody(t *testing.T) {
+	t.Parallel()
+
+	ports := new(switchable)
+	s := newSetupServer(t, func(*identity.StaticToken) identity.Authenticator { return ports })
+	handler := startedHandler(t, s.srv)
+	req := asAdmin(t, http.MethodPost, firstAdminOffer, newSlowBody(setupOfferBody, func() {
+		ports.set(nil, func(p identity.Principal) (identity.Principal, error) {
+			var plain identity.Principal
+			plain.Subject, plain.DisplayName, plain.Admin = p.Subject, p.DisplayName, p.Admin
+			return plain, nil
+		})
+	}))
+	rec := httptest.NewRecorder()
+	before := len(s.entries(t))
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("offer = %d, want 401", rec.Code)
+	}
+	if entries := s.entries(t); len(entries) != before+1 || entries[0].Outcome != audit.OutcomeDenied {
+		t.Errorf("got %d new entries, want one denial", len(entries)-before)
+	}
 }

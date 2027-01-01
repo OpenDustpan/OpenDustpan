@@ -175,7 +175,7 @@ func runWriteBack(t *testing.T, tool writeBackTool, cli e2e.Install, store e2e.S
 
 	ctx := t.Context()
 	fake := e2e.NewWritableGitHostFake(t)
-	env := e2e.NewEnvWithGitHostAndCLI(ctx, t, cli, store, fake)
+	env := newGitWorkerEnv(t, cli, store, fake)
 
 	checkReady(ctx, t, env)
 	env.EnsureStarter(ctx, t, access.RoleNamespaceAdmin)
