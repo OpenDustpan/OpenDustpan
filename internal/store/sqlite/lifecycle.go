@@ -499,58 +499,25 @@ type purgedUnit struct {
 	id   string
 }
 
+// unitPurge is the purge of the unit of the namespace ns. rows deletes the rows
+// of the unit.
+type unitPurge struct {
+	ns   namespace.Name
+	unit purgedUnit
+	rows func(q *db.Queries) error
+}
+
 // purgeUnit runs the purge of the unit u in one fenced transaction with the
 // audit entry e (ADR 47): rows deletes the rows of the unit, then the purge
 // records the blob purge and ends the grants on the unit. The audit entry
-// carries the stable ID of the unit.
+// carries the stable ID of the unit. The tombstone of the purge commits with it.
 func (s *Store) purgeUnit(
 	ctx context.Context, fence namespace.Fence, e audit.Entry, u purgedUnit, rows func(q *db.Queries) error,
 ) error {
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		e.ObjectID = u.id
-
-		// The purge row names the unit as the delete left it. The read
-		// comes first, because rows deletes the deleted inventory entry.
-		deleted, nameErr := q.GetDeletedInventory(ctx, db.GetDeletedInventoryParams{
-			Namespace: fence.Namespace.String(), Tool: u.tool, UnitID: u.id,
-		})
-		if nameErr != nil && !errors.Is(nameErr, sql.ErrNoRows) {
-			return fmt.Errorf("select deleted inventory entry: %w", nameErr)
-		}
-
-		if err := rows(q); err != nil {
-			return err
-		}
-
-		gateErr := purgeUnitRules(ctx, q, &e, unitGate{ns: fence.Namespace, tool: u.tool, name: deleted.Name, id: u.id})
-		if gateErr != nil {
-			return gateErr
-		}
-
-		if err := deleteUnitLinks(ctx, q, fence.Namespace, u); err != nil {
-			return err
-		}
-
-		if rulesErr := deleteUnitSharingRules(ctx, q, &e, fence.Namespace, u.id); rulesErr != nil {
-			return rulesErr
-		}
-
-		if err := insertBlobPurge(ctx, q, fence.Namespace, u, e.At); err != nil {
-			return err
-		}
-
-		if revokeErr := revokeUnitGrants(ctx, q, u.id, e); revokeErr != nil {
-			return revokeErr
-		}
-
-		purged := unitChange(
-			fence.Namespace,
-			u.tool,
-			deleted.Name,
-			unitWrite{unitID: u.id, atMs: codec.Millis(e.At), kind: inventory.ChangePurged},
-		)
-
-		return appendInventoryChange(ctx, q, purged)
+	return s.inFencedAuditedTxOfEntry(ctx, fence, &e, func(q *db.Queries) error {
+		return purgeUnitRows(ctx, q, unitPurge{ns: fence.Namespace, unit: u, rows: rows}, &e)
+	}, func(q *db.Queries, written audit.Entry) error {
+		return recordPurge(ctx, q, fence.Namespace, u, written)
 	})
 }
 
@@ -571,6 +538,57 @@ func purgeUnitRules(ctx context.Context, q *db.Queries, e *audit.Entry, u unitGa
 	e.Changes = append(e.Changes, removed...)
 
 	return nil
+}
+
+// purgeUnitRows is the part of the purge of the unit u of the namespace ns that
+// a restore runs too, for a unit that was purged after the backup. It writes
+// the changes of the purge to e and does not store e.
+func purgeUnitRows(ctx context.Context, q *db.Queries, p unitPurge, e *audit.Entry) error {
+	ns, u := p.ns, p.unit
+	e.ObjectID = u.id
+
+	// The purge row names the unit as the delete left it. The read
+	// comes first, because rows deletes the deleted inventory entry.
+	deleted, nameErr := q.GetDeletedInventory(ctx, db.GetDeletedInventoryParams{
+		Namespace: ns.String(), Tool: u.tool, UnitID: u.id,
+	})
+	if nameErr != nil && !errors.Is(nameErr, sql.ErrNoRows) {
+		return fmt.Errorf("select deleted inventory entry: %w", nameErr)
+	}
+
+	if err := p.rows(q); err != nil {
+		return err
+	}
+
+	gateErr := purgeUnitRules(ctx, q, e, unitGate{ns: ns, tool: u.tool, name: deleted.Name, id: u.id})
+	if gateErr != nil {
+		return gateErr
+	}
+
+	if err := deleteUnitLinks(ctx, q, ns, u); err != nil {
+		return err
+	}
+
+	if rulesErr := deleteUnitSharingRules(ctx, q, e, ns, u.id); rulesErr != nil {
+		return rulesErr
+	}
+
+	if err := insertBlobPurge(ctx, q, ns, u, e.At); err != nil {
+		return err
+	}
+
+	if revokeErr := revokeUnitGrants(ctx, q, u.id, *e); revokeErr != nil {
+		return revokeErr
+	}
+
+	purged := unitChange(
+		ns,
+		u.tool,
+		deleted.Name,
+		unitWrite{unitID: u.id, atMs: codec.Millis(e.At), kind: inventory.ChangePurged},
+	)
+
+	return appendInventoryChange(ctx, q, purged)
 }
 
 // deleteUnitSharingRules removes the sharing rules that name the unit by its

@@ -891,6 +891,25 @@ curl -q -fsS -H @access.header -X POST "$server/api/dustpan/v1/maintenance/leave
 
 Do the same steps after a restore when the data before it was not complete, for example an old copy of the disk.
 
+### Check the keys of the OIDC issuer after a restore
+
+A key of the [OIDC issuer](oidc-issuer.md#keys) can end after the backup, for example in an emergency rotation after a leak. So a restore does not make a key of the backup active when it was not active before the restore. This is true for both kinds of restore:
+
+- A namespace that the installation held before the restore keeps its keys from before the restore, with their states. A deleted key stays deleted. The clouds do not have to read a new key set.
+- A namespace that the installation did not hold before the restore has no key after it. It gets new keys at its first token. This is also so when the server cannot read the table of the keys from before the restore.
+
+The answer of `GET /api/dustpan/v1/restores/{id}` has the counts in `issuerKeys`, and `opendustpan restore` prints them. The audit log has one entry or more in `@server` for each changed namespace, with the action `restore:keep-issuer-keys` or `restore:end-issuer-keys`. The entry names the ID and the new state of each changed key.
+
+When a namespace has no key that signs, the restore has the warning `issuer-keys-new`. Do these steps for each of these namespaces:
+
+1. Make the new keys with `POST /api/dustpan/v1/namespaces/{namespace}/issuer/keys`.
+2. When you host the issuer files yourself, copy them again. See [Host the issuer files yourself](oidc-issuer.md#host-the-issuer-files-yourself).
+3. Make sure that each cloud reads the new key set. Add the new key by hand to each relying party that needs a fixed key.
+
+This also occurs when you restore the backup of another installation and then go back to your own backup. The installation did not hold your namespaces between the two restores, so it cannot know which keys ended.
+
+**A restore into an empty installation is the exception.** The server is empty when it holds no namespace and no earlier restore replaced its data. It cannot know which key ended after the backup, so the keys of the backup sign again. The restore then has the warning `restored-issuer-keys-active`, and `activeKeys` gives the count. The audit log has the entry `restore:keep-issuer-keys-active` for each namespace, with the IDs of the keys. When a key of a namespace ended after the backup, or when you do not know it, make an [emergency rotation](oidc-issuer.md#emergency-rotation) in that namespace. The server refuses a rotation in maintenance mode, so make it immediately after the server leaves the mode. A job can get a token that an old key signs in that time. To prevent this, stop your runners before the restore and start them after the rotation.
+
 ### Check the triggers and the sharing rules after a restore
 
 A restore takes the triggers and the output sharing rules from the backup. The answer of the restore does not list them.
@@ -907,6 +926,49 @@ The routes of the triggers and the sharing rules answer 503 in maintenance mode,
 
 The [triggers API](../reference/triggers-api.md) gives the routes of the triggers.
 
+### Notifications that waited in the backup
+
+A backup can hold notifications that the server had not sent at that time. The server usually sent them after the backup, so a restore ends them. This is true for both kinds of restore. The server does not send them by itself after the restore.
+
+A person can send a skipped delivery again, see [Send a delivery again](notification-destinations.md#send-a-delivery-again). The history of the subscription shows the newest 1000 deliveries. A notification with no delivery cannot be sent again.
+
+The answer of `GET /api/dustpan/v1/restores/{id}` has the counts in `notifications`, and `opendustpan restore` prints them:
+
+- `waitingDeliveries` counts the deliveries that waited for an attempt. Their state is now `skipped`.
+- `unroutedNotifications` counts the notifications that had no delivery yet. They get none. The count includes notifications that match no subscription, so it can be higher than the number that receivers miss.
+
+The audit log has one entry in `@server` with the two counts. The server sends each notification that it makes after the restore.
+
+### Check the retracted profile revisions after a restore
+
+A restore takes the profiles and their revisions from the backup. This is true for both kinds of restore. A profile revision that somebody retracted after the backup stays retracted. The server brings the retraction over from the data before the restore, with the reason, the person and the time.
+
+The replacement of a retraction can change. When the backup does not hold the old replacement, or it is retracted, the replacement is the newest earlier revision that is not retracted. When there is none, it is the newest revision that is not retracted. When each revision of the profile is retracted, the retraction has no replacement.
+
+The restore moves no tag, because a move can change where secrets go. The server refuses each tag that names a retracted revision until a person moves it.
+
+After an earlier restore, a document can have another number in the backup. The server compares the documents of the profile too, so it retracts the revision with the retracted document under its number in the backup. Then `revisionBefore` in the answer has the number from before the restore. A revision with the same number and the same document on both sides stays open when it was open before the restore. This is so also when another revision with that document is retracted.
+
+The number of a retracted revision can name another document in the backup. Then the server does not retract that document. The answer of the restore names the revision. Read the revision, and retract it when it must not open.
+
+The answer of `GET /api/dustpan/v1/restores/{id}` has these fields in `retractions`, and `opendustpan restore` prints them:
+
+- `kept` counts the revisions that stay retracted. `changedReplacements` counts the ones of them with another replacement or with none.
+- `refusedTags` counts the tags that the server refuses now.
+- `otherDocuments` counts the revisions that are not retracted now, because the document differs.
+- `revisions` names the first 100 revisions, with the replacement before and after the restore and with the refused tags. The revisions that are not retracted come first.
+
+The audit log has one entry in `@server` for each revision. The actions are `restore:keep-revision-retracted` and `restore:leave-revision-open`. Do these steps for each revision that stays retracted:
+
+1. When `newest` is true, each open of the profile fails. Roll back to the replacement. When there is no replacement, save a new revision.
+2. Move each refused tag to a revision that is not retracted.
+
+This is step 2, for the tag `stable` and the revision 4. Set the variable `profile_id` to the value of `profile` in the answer. The file `access.header` and the variable `server` are the ones of [Check the runners after a restore](#check-the-runners-after-a-restore):
+
+```sh
+curl -q -fsS -H @access.header -X PUT -d '{"revision": 4}' "$server/api/dustpan/v1/namespaces/acme/profiles/$profile_id/tags/stable"
+```
+
 ### What else comes back after a restore
 
 A restore also takes these records from the backup. When somebody deleted or changed one after the backup, the older record works again. The answer of the restore does not list them.
@@ -914,18 +976,52 @@ A restore also takes these records from the backup. When somebody deleted or cha
 The server uses these records without an action of a person:
 
 - **Notification sinks and subscriptions.** The server sends new notifications to the address and with the secret of the backup.
-- **Notification deliveries that waited at the time of the backup.** The server can send them a second time.
-- **Keys of the OIDC issuer.** A key that you deleted can sign tokens again.
+- **Settings of a namespace.** Check these after a restore: the switches for forced and unlocked writes, the output sharing default and the source filter.
 
 These records work again when a person or a job uses them:
 
 - **The registry.** A release that you revoked is published again, and a key that you deleted is trusted again.
-- **Redacted and deleted content.** Content that somebody redacted or destroyed after the backup can be readable again.
 - **Connections to a Git host.** A job can read the repositories of a deleted connection again.
-- **Profile revisions.** A person can use a retracted revision again. When it was the newest revision at the time of the backup, each open of the profile reads it.
+- **Profiles.** A profile that somebody deleted after the backup is back. When the server had already deleted its data for good, a revision that was retracted after the backup can be used again. This also happens after two restores, when the first backup does not hold the retracted revision and the second one holds it open. Each restore reads only the data directly before it.
 - **The proxy credential of a runner pool and the AI connection.** The old secret is back, and the new one is gone.
 
 Make a list of the changes after the backup before you start the restore, and make each change again after it. When a secret leaked, revoke it also at the service that accepts it. A restore cannot bring it back there.
+
+### Purged and redacted content after a restore
+
+A backup from before a purge or a redaction still holds the content. The server keeps a record of each purge and each redaction. A restore keeps these records and applies them to the restored data before it ends the swap:
+
+- A stack or a workspace that was purged after the backup is purged again. The state, the history and the secrets are gone. The retention expiry deletes its blobs again, 24 hours or more after the restore.
+- A stack or a workspace that was made and purged after the backup stays gone. The retention expiry still deletes its blobs.
+- A file set, plan or log version that was redacted after the backup is redacted again. Nobody can read it.
+- When a clean copy replaced a log after the backup, the backup holds only the old version. After the restore the whole log of that step is unreadable.
+
+The audit log has one entry in `@server` for each of them. The actions are `restore:purge-again` and `restore:redact-again`. The answer of `GET /api/dustpan/v1/restores/{id}` has the counts in `shreds`, and `opendustpan restore` prints them.
+
+The restore can copy the blobs of this content back into the live blob store. So after a restore the target `@live` of each record is `pending` again, also when it was `done` before.
+
+A backup is a file from outside, so the server checks the records that it holds:
+
+- A record that is not valid stops the restore before it changes the live data. This is also so for a record that names the content of another stack, workspace, plan or log. It is also so for a redaction of an item whose key still works in the backup. The error names the record.
+- A record can name content that nobody purged or redacted here. For example, a backup of another installation can hold the purge of a stack that is live here. It can also hold the redaction of a log that you can read here. It can also name a namespace or a key that the restored data does not hold. The record stays, but the server deletes nothing for it. So you can go back to the backup from before the restore, and the content is readable again.
+
+This protects only content that was live here immediately before the restore. The server compares a record with the data that it replaces, and not with older data. When the content was not live at that time, the server cannot tell whose record it is. Then it applies the record. This can occur in these cases:
+
+- A new, empty server gets the backup of another installation first, and then its own backup.
+- A server gets a backup without the content, then the backup of another installation, and then its own backup.
+
+Then the last restore purges or redacts the content again. To get the content back, restore your own backup into a new, empty installation.
+
+The answer counts these records in `stoppedRecords`. It also counts each record that had no effect in the backup already. The audit log has one entry for each, with the action `restore:stop-shred`. The entry names the record, and the unit, the plan or the log version that the record is about. A later restore that brings such content back writes the entry again. When nobody may have the content, purge it or redact it. The new record takes the place of the old one.
+
+A backup from before this version of the server does not restore on this version. Make a new backup after the upgrade.
+
+The restore cannot apply a record that it does not find:
+
+- **A purge from before this version of the server** has no record. The restore brings the unit back. When the backup holds such a purge, the restore does not take over the delete of its blobs. The blobs that are still there can stay. Look for them in the blob store by the ID of the unit. Find these units in the audit log before you start the restore: look for the entries of `unit:purge` after the start of the backup. After the restore, delete and purge each of them again.
+- **A restore into another installation** finds no record of a later purge or redaction. It keeps the records that the backup holds. Look in the audit log of the old server for the entries of `unit:purge` and `unit:redact` after the start of the backup, and make each change again.
+
+The content stays in the backups themselves. No purge and no redaction changes a backup. Delete each backup from before the change when nobody may have the content.
 
 ### Cancel a restore
 

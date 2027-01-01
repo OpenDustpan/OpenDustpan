@@ -65,10 +65,18 @@ func (s *Store) AppendRedaction(
 
 // insertRedactionTx stores row and the shred targets of r in the transaction of
 // q. When the item of r has a record, it stores nothing and returns that record
-// with history.ErrRedacted.
+// with history.ErrRedacted. A record that a restore stopped does not count: r
+// takes its place.
 func insertRedactionTx(
 	ctx context.Context, q *db.Queries, row jobstore.RedactionRow, r history.Redaction,
 ) (history.Redaction, error) {
+	err := q.DeleteStoppedRedaction(ctx, db.DeleteStoppedRedactionParams{
+		Namespace: row.Namespace, Tool: row.Tool, UnitID: row.UnitID, Kind: row.Kind, ItemID: row.ItemID,
+	})
+	if err != nil {
+		return history.Redaction{}, fmt.Errorf("delete the stopped redaction: %w", err)
+	}
+
 	n, err := q.InsertRedaction(ctx, db.InsertRedactionParams(row))
 	if err != nil {
 		return history.Redaction{}, fmt.Errorf("insert redaction: %w", err)
@@ -315,7 +323,7 @@ func (s *Store) FinishShred(
 func (s *Store) NoteShredFailure(
 	ctx context.Context, f historyshredsvc.Failure, e audit.Entry, fence namespace.Fence,
 ) error {
-	if err := f.Validate(); err != nil {
+	if err := jobstore.CheckShredFailure(f); err != nil {
 		return err
 	}
 

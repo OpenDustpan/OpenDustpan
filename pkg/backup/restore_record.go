@@ -142,6 +142,16 @@ type KeepAccessResult struct {
 	// Runners is what the swap changed in the runners and the join tokens of
 	// the backup.
 	Runners RunnerChanges
+	// Shreds is what the swap purged and redacted again.
+	Shreds ShredChanges
+	// IssuerKeys is what the swap did with the signing keys of the OIDC issuer.
+	IssuerKeys IssuerKeyChanges
+	// Notifications counts the notifications of the backup that waited and that
+	// the swap ended.
+	Notifications EndedNotifications
+	// Retractions says what the swap did with the profile revisions that
+	// somebody retracted after the backup.
+	Retractions RetractionChanges
 }
 
 // MaxHeldUnits bounds the held units that the result of a restore names.

@@ -29,7 +29,7 @@ func sqliteImportBackupTables() []sqliteBackupTable {
 		},
 		{
 			table:   "imports_purged",
-			columns: []string{backupColNamespaceID, "id", "purged_at_ms"},
+			columns: []string{backupColNamespaceID, "id", backupColPurgedAtMs},
 		},
 		{
 			table: "import_units",

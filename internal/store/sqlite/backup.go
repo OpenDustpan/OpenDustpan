@@ -1685,6 +1685,16 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 		return err
 	}
 
+	return checkStagedShredsAndForgeLinks(ctx, conn)
+}
+
+// checkStagedShredsAndForgeLinks checks the staged records of the purges and
+// the redactions, and the staged links to a Git host.
+func checkStagedShredsAndForgeLinks(ctx context.Context, conn *sql.DB) error {
+	if err := checkStagedShreds(ctx, conn); err != nil {
+		return err
+	}
+
 	return checkStagedForgeLinks(ctx, conn)
 }
 

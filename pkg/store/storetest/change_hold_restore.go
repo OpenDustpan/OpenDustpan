@@ -55,26 +55,13 @@ func restoreHoldRow(unitID, jobID, end string) string {
 func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRestoreWorld, ChangeHoldRestoreWorld)) {
 	t.Helper()
 
-	t.Run("opening records survive a swap and its retry", func(t *testing.T) {
-		t.Parallel()
-		src, dst := newPair(t)
-		testRestoreOpenings(t, src, dst)
-	})
-	t.Run("deleted stack with journals", func(t *testing.T) {
-		t.Parallel()
-		src, dst := newPair(t)
-		checkDeletedJournals(t, src, dst)
-	})
-	t.Run("deleted stack with history", func(t *testing.T) {
-		t.Parallel()
-		src, dst := newPair(t)
-		checkHistoricalStackRelease(t, src, dst)
-	})
-	t.Run("an accepted result follows its own attempt through the merge", func(t *testing.T) {
-		t.Parallel()
-		src, dst := newPair(t)
-		testHoldResultMerge(t, src, dst)
-	})
+	for name, test := range holdRestoreCases() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			src, dst := newPair(t)
+			test(t, src, dst)
+		})
+	}
 
 	t.Run("a swap that replaces the access tables merges the holds", func(t *testing.T) {
 		t.Parallel()
@@ -418,5 +405,14 @@ func testHoldResultMerge(t *testing.T, src, dst ChangeHoldRestoreWorld) {
 		if readErr != nil || got.Reason != tc.code || got.AcceptedOutcome != tc.outcome {
 			t.Errorf("restored %s = %+v, %v, want %s and %q", tc.name, got, readErr, tc.code, tc.outcome)
 		}
+	}
+}
+
+func holdRestoreCases() map[string]func(*testing.T, ChangeHoldRestoreWorld, ChangeHoldRestoreWorld) {
+	return map[string]func(*testing.T, ChangeHoldRestoreWorld, ChangeHoldRestoreWorld){
+		"opening records survive a swap and its retry":                 testRestoreOpenings,
+		"deleted stack with journals":                                  checkDeletedJournals,
+		"deleted stack with history":                                   checkHistoricalStackRelease,
+		"an accepted result follows its own attempt through the merge": testHoldResultMerge,
 	}
 }

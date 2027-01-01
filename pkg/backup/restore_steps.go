@@ -754,9 +754,13 @@ func auditLostReport(op durable.Operation, ended *DevStripReport) *DevStripRepor
 	return &report
 }
 
-// addSwapChanges reports the held units and changes to jobs, runners and join
-// tokens when a restore fails after its swap. The restored data is already live.
-// A swap record that does not decode does not stop the end of the restore.
+// addSwapChanges adds to end what the swap of op purged and redacted again,
+// what it did with the signing keys of the OIDC issuer, what it changed in the
+// jobs, the runners, the join tokens and the notifications, and what it did
+// with the retracted profile revisions, for a restore that fails after its
+// swap: the restored data is live, so an operator must see what is gone and
+// which runners are active again. A swap record that does not decode does not
+// stop the end of the restore.
 func (s *RestoreService) addSwapChanges(
 	ctx context.Context, op durable.Operation, in restoreInput, end *RestoreEnd,
 ) {
@@ -770,13 +774,14 @@ func (s *RestoreService) addSwapChanges(
 
 	report, err := withSwapChanges(report, op)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "the changes of a failed restore could not be read",
+		s.logger.ErrorContext(ctx, "the swap changes of a failed restore could not be read",
 			slog.String("restore_id", in.ID.String()), slog.String("error", durable.ErrorClass(err)))
 
 		return
 	}
 
-	if report.Jobs != nil || report.Runners != nil || len(report.HeldUnits) > 0 {
+	if report.Jobs != nil || report.Runners != nil || report.Shreds != nil || report.IssuerKeys != nil ||
+		report.Notifications != nil || report.Retractions != nil || len(report.HeldUnits) > 0 {
 		end.DevReport = &report
 	}
 }
@@ -2073,6 +2078,10 @@ func (s *RestoreService) afterApplyEntries(
 		entries = append(entries, s.restoreAuditEntry(in, endedJobsAuditObject(in, kept.Jobs)))
 	}
 
+	if !kept.Notifications.Empty() {
+		entries = append(entries, s.restoreAuditEntry(in, endedNotificationsAuditObject(in, kept.Notifications)))
+	}
+
 	for _, object := range devAuditObjects(in.ID, in.BackupID, st.Report) {
 		entries = append(entries, s.restoreAuditEntry(in, object))
 	}
@@ -2409,9 +2418,11 @@ func withPreBackupFindings(report DevStripReport, op durable.Operation) DevStrip
 	return report
 }
 
-// withSwapChanges adds the held units and changes to jobs, runners and join
-// tokens to report. It warns when an empty installation got active runners
-// or open join tokens back from the backup.
+// withSwapChanges returns report with what the swap of op purged and redacted
+// again, what it did with the signing keys of the OIDC issuer, what it changed
+// in the jobs, runners, join tokens, held units and notifications of the
+// backup, what it did with the retracted profile revisions, and the warnings of
+// the changes that need a person.
 func withSwapChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
 	kept, err := swapCountsOf(op)
 	if err != nil {
@@ -2424,6 +2435,23 @@ func withSwapChanges(report DevStripReport, op durable.Operation) (DevStripRepor
 
 	if !kept.Jobs.Empty() {
 		report.Jobs = &kept.Jobs
+	}
+
+	if !kept.Shreds.Empty() {
+		report.Shreds = &kept.Shreds
+	}
+
+	if !kept.IssuerKeys.Empty() {
+		report.IssuerKeys = &kept.IssuerKeys
+		report.Warnings = append(slices.Clone(report.Warnings), kept.IssuerKeys.warnings()...)
+	}
+
+	if !kept.Notifications.Empty() {
+		report.Notifications = &kept.Notifications
+	}
+
+	if !kept.Retractions.Empty() {
+		report.Retractions = &kept.Retractions
 	}
 
 	if kept.Runners.Empty() {

@@ -437,8 +437,11 @@ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/audit/ent
   blob store, and in each backup that holds them.
 - A person who can read the blob store or a backup, and who has the
   key-encryption key, can still open the old log version.
-- A restore of a backup from before the redaction brings the old text back, and
-  the server shows it again. Redact the log again after such a restore.
+- A restore of a backup from before the redaction redacts the log version again.
+  See [Purged and redacted content after a restore](backup-restore-upgrade.md#purged-and-redacted-content-after-a-restore).
+- The sealed blobs and the wrapped key stay in each backup from before the
+  redaction until you delete that backup. A person who has the backup and the
+  key-encryption key can read the old text.
 - The text can stay in a place that the server does not control, for example
   in a copy that a runner or a person made.
 - Rotate each secret that was in the log.

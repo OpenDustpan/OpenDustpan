@@ -37,6 +37,13 @@ func TestRestorePrintsTheRunners(t *testing.T) {
 			more: `,"runners":{"retiredRunners":0,"keptRunnerKeys":0,"drainingRunners":0,` +
 				`"endedJoinTokens":0,"activeRunners":4,"openJoinTokens":5}`,
 		},
+		{
+			name: "notifications", not: []string{"join tokens"},
+			want: []string{
+				"not sent again: 2 deliveries and 3 notifications with no delivery that waited in the backup",
+			},
+			more: `,"notifications":{"waitingDeliveries":2,"unroutedNotifications":3}`,
+		},
 	}
 
 	for _, tc := range cases {

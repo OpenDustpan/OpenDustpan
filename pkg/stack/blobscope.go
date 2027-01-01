@@ -432,3 +432,21 @@ func checkAttemptKey(where attemptKeyScope, key blob.Key) error {
 
 	return nil
 }
+
+// BlobPrefix returns the prefix of every stack blob of the stack id in the namespace
+// with the ID ns. It returns blob.ErrInvalidKey for an ID that is not one
+// segment of a key, so that the prefix never reaches another unit.
+func BlobPrefix(ns namespace.ID, id ID) (string, error) {
+	dir, err := blob.NamespacePrefix(ns)
+	if err != nil {
+		return "", fmt.Errorf("prefix of the stack blobs: %w", err)
+	}
+
+	dir += pulumiDir + id.String()
+
+	if _, err := blob.ParseKey(dir); err != nil || strings.Contains(id.String(), "/") {
+		return "", fmt.Errorf("prefix of the stack blobs: %w: the ID is not one segment of a key", blob.ErrInvalidKey)
+	}
+
+	return dir + "/", nil
+}

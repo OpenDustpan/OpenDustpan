@@ -105,7 +105,7 @@ func read(ctx context.Context, db Database, s Schemas, nowMs int64) (Input, erro
 		return Input{}, fmt.Errorf("read the restored join tokens: %w", err)
 	}
 
-	in.Fresh, err = fresh(ctx, db, s)
+	in.Fresh, err = Fresh(ctx, db, s)
 	if err != nil {
 		return Input{}, err
 	}
@@ -113,8 +113,9 @@ func read(ctx context.Context, db Database, s Schemas, nowMs int64) (Input, erro
 	return in, nil
 }
 
-// fresh reports whether the installation before the swap never held a
-// namespace: it holds none, and no earlier restore swapped its data. The
+// Fresh reports whether the installation before the swap never held a
+// namespace: it holds none, and no earlier restore swapped its data. Each step
+// of a swap that treats an empty installation in its own way uses this rule. The
 // second condition covers a restore of a backup with no namespace, which would
 // make an installation with a history look empty.
 //
@@ -127,7 +128,7 @@ func read(ctx context.Context, db Database, s Schemas, nowMs int64) (Input, erro
 //
 // A restore that tried its swap and whose operation is missing has no readable
 // mark. It counts as a swap.
-func fresh(ctx context.Context, db Database, s Schemas) (bool, error) {
+func Fresh(ctx context.Context, db Database, s Schemas) (bool, error) {
 	var held int64
 
 	operations := " FROM " + s.Before + ".durable_operations o"
