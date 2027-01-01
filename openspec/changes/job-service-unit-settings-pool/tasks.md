@@ -6,7 +6,7 @@
 
 - [x] 1.1 Check the manual start route with `TestStartResolvesFromSettings` in `pkg/dustpan/jobservice_internal_test.go` (#5681). A start uses the stored location and pool. Unauthorized overrides return 403 and a missing location returns 422. Neither creates a job. A manual lock returns 201 and queues the job with wait reason `locked` and no dispatch (ADR 213, decision 10).
   - [ ] Test the manual plan with a profile, stored steps on the unit and scheduled starts separately.
-    - [ ] Check the profile ID, revision, digest, plan steps and time limit on the saved job. Check that a missing profile stops the next start.
+    - [x] `TestStartSnapshotsProfileSteps` checks the profile ID, revision, digest, plan steps and time limit on the saved job. After profile removal the next manual start returns 409 and creates no job or dispatch.
     - [ ] Check steps stored directly on the unit without a profile.
     - [ ] Check that a scheduled start uses the stored inputs.
 - [x] 1.2 Extend `pkg/trigger/readcheck_test.go` to check the next read after grant or run-as principal loss. `TestTriggerOutputReadDeniesAfterGrantLoss` removes each manual caller and saver grant separately. `TestFollowsReadLosesRunAs` checks the bound service with `CheckFollowsGrants` only. Neither test starts a job. Both pass with the existing guards and fail when the corresponding guards are removed. Check: `go test -p 2 ./pkg/trigger -run '^(TestTriggerOutputReadDeniesAfterGrantLoss|TestFollowsReadLosesRunAs)$'`.

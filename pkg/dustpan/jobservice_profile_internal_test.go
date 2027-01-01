@@ -37,6 +37,9 @@ func TestStartSnapshotsProfileSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The store reserves zero milliseconds for a live profile.
+	now := ns.CreatedAt
+	env.cfg.now = func() time.Time { return now }
 	handler := settingsStartHandler(t, &env, unit, "stored")
 	start := func() *httptest.ResponseRecorder {
 		const body = `{"unit":{"tool":"opentofu","name":"net"},"operation":"plan"}`
@@ -52,10 +55,11 @@ func TestStartSnapshotsProfileSteps(t *testing.T) {
 		t.Fatalf("plan status = %d", rec.Code)
 	}
 
+	now = now.Add(time.Second)
 	anchor := profile.Anchor{Namespace: ns.Name, ID: id, Latest: 1}
-	deletion := profile.Deletion{Anchor: anchor, PurgeAfter: ns.CreatedAt.Add(time.Hour)}
-	entries := []audit.Entry{nsChange(ns.CreatedAt, ns.Name, "profile")}
-	if err := env.cfg.profiles.store.Delete(ctx, deletion, ns.Fence(), entries); err != nil {
+	deletion := profile.Deletion{Anchor: anchor, PurgeAfter: now.Add(time.Hour)}
+	entries := []audit.Entry{nsChange(now, ns.Name, "profile")}
+	if err = env.cfg.profiles.store.Delete(ctx, deletion, ns.Fence(), entries); err != nil {
 		t.Fatal(err)
 	}
 	before := len(scheduleEntries(t, &env))
@@ -67,9 +71,15 @@ func TestStartSnapshotsProfileSteps(t *testing.T) {
 		t.Error("want one denial after profile removal")
 	}
 	checkStartRows(t, &env, unit, pool, "stored")
+	checkSavedPlanProfile(t, &env, id)
+}
+
+func checkSavedPlanProfile(t *testing.T, env *artifactEnv, id string) {
+	t.Helper()
+
 	var filter job.Filter
-	filter.Namespace = ns.Name
-	page, err := env.store.Jobs().List(ctx, filter)
+	filter.Namespace = env.ns.Name
+	page, err := env.store.Jobs().List(t.Context(), filter)
 	if err != nil || len(page.Jobs) != 1 {
 		t.Fatal("want only the original plan")
 	}
@@ -77,10 +87,12 @@ func TestStartSnapshotsProfileSteps(t *testing.T) {
 	evidence := spec.Execution()
 	origin := evidence.StepsOrigin()
 	if origin.Source != job.SourceProfile || origin.ProfileID != id || origin.Revision != 1 || origin.Digest == "" ||
-		evidence.TimeoutsOrigin() != origin || evidence.Timeout(job.PhasePlan) != time.Hour ||
-		len(spec.Steps) != 1 || spec.Steps[0].Name != "inspect" ||
+		evidence.TimeoutsOrigin() != origin || evidence.Timeout(job.PhasePlan) != time.Hour {
+		t.Error("the saved plan lost its profile or time limit")
+	}
+	if len(spec.Steps) != 1 || spec.Steps[0].Name != "inspect" ||
 		!slices.Equal(spec.Steps[0].Args, []string{"tofu", "plan"}) {
-		t.Error("the saved plan lost its profile, steps or time limit")
+		t.Error("the saved plan lost its commands")
 	}
 }
 
