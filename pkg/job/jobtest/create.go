@@ -278,15 +278,29 @@ func testCreateDispatch(t *testing.T, h Harness) {
 	}
 }
 
+func testUnexpectedAssignmentVersion(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := newJob(f.unit, job.OperationPlan, "")
+	d := dispatchOf(j)
+	d.Version = job.FileSetAssignmentVersion
+
+	if _, _, err := h.Jobs.Create(t.Context(), *j, d, f.fence, nil); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("ordinary job at the file set version = %v, want invalid", err)
+	}
+}
+
 func testDispatchVersionConflict(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
 	j := newJob(f.unit, job.OperationPlan, "")
-	j.Spec.Location = job.Location{}
+	j.Spec.Location = job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""}
 	j.Spec.LocationSource = ""
+	const manifestBytes, tarBytes = 60, 1024
 	files := &protocol.FileSet{
-		Digest: "sha256:" + strings.Repeat("a", 64), ManifestSize: 60, TarSize: 1024,
+		Digest: suiteDigest, ManifestSize: manifestBytes, TarSize: tarBytes,
 		Limits: protocol.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
 	}
 

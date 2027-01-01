@@ -69,14 +69,16 @@ func TestAssignmentVersionFields(t *testing.T) {
 }
 
 type assignmentCase struct {
-	name    string
-	files   *protocol.FileSet
-	names   []string
-	version int
+	name      string
+	files     *protocol.FileSet
+	names     []string
+	requested int
+	timed     bool
+	version   int
 }
 
 // TestAssignmentDispatch follows the stored phase through a real claim and
-// handoff. The caller of Create always supplies version 2, even for version 3.
+// handoff. An older caller can ask for more or less than the phase needs.
 func TestAssignmentDispatch(t *testing.T) {
 	t.Parallel()
 	files := &protocol.FileSet{
@@ -85,11 +87,12 @@ func TestAssignmentDispatch(t *testing.T) {
 	}
 	for _, b := range backends() {
 		for _, tc := range []assignmentCase{
-			{"ordinary", nil, nil, 1},
-			{"time limit", nil, nil, 2},
-			{"files", files, nil, runner.FileSetAssignmentVersion},
-			{"variables", nil, []string{"region"}, runner.FileSetAssignmentVersion},
-			{"both", files, []string{"region"}, runner.FileSetAssignmentVersion},
+			{"ordinary", nil, nil, 1, false, 1},
+			{"queued untimed", nil, nil, 2, false, 2},
+			{"time limit", nil, nil, 1, true, 2},
+			{"files", files, nil, 2, false, runner.FileSetAssignmentVersion},
+			{"variables", nil, []string{"region"}, 2, false, runner.FileSetAssignmentVersion},
+			{"both", files, []string{"region"}, 2, false, runner.FileSetAssignmentVersion},
 		} {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) { t.Parallel(); tc.claim(t, b) })
 		}
@@ -115,11 +118,11 @@ func (tc assignmentCase) claim(t *testing.T, b backend) {
 		t.Fatalf("join = %d", status)
 	}
 	spec := dispatchSpec{pool: pool, unit: unitOf(t, e.store, e.fence, "network"), operation: job.OperationPlan}
-	j := dispatchWithInputs(t, e, "job-inputs", spec, func(s *job.Spec) {
-		if tc.version != 2 {
+	j := dispatchWithInputs(t, e, "job-inputs", spec, tc.requested, func(s *job.Spec) {
+		if !tc.timed {
 			*s = s.WithExecution(job.Execution{})
 		}
-		s.Location = job.Location{}
+		s.Location = job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""}
 		s.LocationSource = ""
 		var err error
 		*s, err = s.WithRunInputs(tc.files, tc.names)
@@ -155,7 +158,7 @@ func (tc assignmentCase) exchange(t *testing.T, s *sessionEnv, id job.ID) {
 	if resp.AssignmentVersion != tc.version || !reflect.DeepEqual(a.FileSet, tc.files) ||
 		a.Variables != (len(tc.names) > 0) ||
 		a.Source != nil ||
-		(a.TimeLimit != 0) != (tc.version == 2) {
+		(a.TimeLimit != 0) != tc.timed {
 		t.Fatalf(
 			"session version %d, files %t, variables %t, time limit %v",
 			resp.AssignmentVersion,
@@ -164,9 +167,15 @@ func (tc assignmentCase) exchange(t *testing.T, s *sessionEnv, id job.ID) {
 			a.TimeLimit,
 		)
 	}
-	if tc.version != 1 {
-		return
+	if tc.version == 1 {
+		l := &launcher{e: s, id: resp.Session, pub: x.pub, priv: x.priv}
+		finishOrdinaryPlan(t, s, l, id)
 	}
+}
+
+func finishOrdinaryPlan(t *testing.T, s *sessionEnv, l *launcher, id job.ID) {
+	t.Helper()
+
 	records, ok := s.store.jobs.(job.RecordStore)
 	if !ok {
 		t.Fatal("the job store cannot record steps")
@@ -175,11 +184,15 @@ func (tc assignmentCase) exchange(t *testing.T, s *sessionEnv, id job.ID) {
 	if err := records.BeginStep(t.Context(), pc, "plan"); err != nil {
 		t.Fatal(err)
 	}
-	if err := records.EndStep(t.Context(), pc, "plan", job.StepEndRecord{}); err != nil {
+	if err := records.EndStep(
+		t.Context(),
+		pc,
+		"plan",
+		job.StepEndRecord{Exit: 0, Closing: nil, CleanupMode: "", RunAs: nil},
+	); err != nil {
 		t.Fatal(err)
 	}
 
-	l := &launcher{e: s, id: resp.Session, pub: x.pub, priv: x.priv}
 	finish := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil}
 	l.expect(t, "finish", l.post(protocol.PathSessionFinish, finish), http.StatusNoContent, "")
 	stored, err := s.store.jobs.Get(t.Context(), id)

@@ -1045,13 +1045,9 @@ func (s *service) persist(
 	}
 
 	entries := []audit.Entry{e}
-	// No approval exists yet, so the policy counts no signature.
-	closedPolicy := gate.ApproverPolicy{Production: true, IsDev: nil}
-	// No approval exists here, so the setting changes nothing. true is the closed choice.
-	open := len(j.Phases) > 0 && GatesStatus(j.Phases[0].Gates, nil, j.StartedBy, closedPolicy, true) == GateOpen
 
 	var dispatch *durable.StartRequest
-	if open {
+	if firstGateOpen(j) {
 		var err error
 		dispatch, err = dispatchOf(j)
 		if err != nil {
@@ -1098,6 +1094,14 @@ func (s *service) persist(
 	}
 
 	return Job{}, false, s.recordFrozen(ctx, fence, e, fmt.Errorf("create job: %w", err))
+}
+
+// firstGateOpen reports whether the first phase can start without an approval.
+func firstGateOpen(j *Job) bool {
+	// No approval exists yet, so the policy counts no signature.
+	closedPolicy := gate.ApproverPolicy{Production: true, IsDev: nil}
+	// No approval exists here, so the setting changes nothing. true is the closed choice.
+	return len(j.Phases) > 0 && GatesStatus(j.Phases[0].Gates, nil, j.StartedBy, closedPolicy, true) == GateOpen
 }
 
 // refusedStartReason returns the reason of the audit entry of a start that the

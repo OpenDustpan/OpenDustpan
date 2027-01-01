@@ -263,6 +263,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a key with another spec conflicts", testCreateKeyConflict},
 		{"a key with other required labels conflicts", testCreateKeyOtherLabels},
 		{"create with a dispatch starts the durable operation", testCreateDispatch},
+		{"dispatch refuses an unexpected assignment version", testUnexpectedAssignmentVersion},
 		{"dispatch refuses an older operation for a file set", testDispatchVersionConflict},
 		{"create with a dispatch obeys the one-change rule", testCreateUnitBusy},
 		{"a create with an invalid entry stores no job and no entry", testCreateInvalidEntryStoresNothing},

@@ -62,7 +62,12 @@ func startDispatch(ctx context.Context, tx Tx, j *job.Job, d *durable.StartReque
 	if err != nil {
 		return err
 	}
-	start.Version = version
+	// An older server may request version 2 even without a time limit.
+	// Keep its claim restriction when the assignment fits that version.
+	start.Version = max(start.Version, version)
+	if !job.AssignmentMatches(start.Version, version) {
+		return fmt.Errorf("%w: the assignment version does not match the phase", job.ErrInvalid)
+	}
 
 	op, err := tx.StartOperation(ctx, &start)
 	if err != nil {

@@ -1220,6 +1220,7 @@ const pkg/job.ExecutionStoredSteps untyped string = "stored-steps"
 const pkg/job.ExecutorRunner pkg/job.ExecutorKind = "runner"
 const pkg/job.ExecutorWriteBack pkg/job.ExecutorKind = "write-back"
 const pkg/job.FailedSourceStartWindow time.Duration = 60000000000
+const pkg/job.FileSetAssignmentVersion untyped int = 3
 const pkg/job.GateApproval pkg/job.GateType = "approval"
 const pkg/job.GateConfirmation pkg/job.GateType = "confirmation"
 const pkg/job.GateOpen pkg/job.GateStatus = "open"
@@ -2391,6 +2392,7 @@ const pkg/runner.StatusOffline pkg/runner.Status = "offline"
 const pkg/runner.StatusOnline pkg/runner.Status = "online"
 const pkg/runner.StatusRetired pkg/runner.Status = "retired"
 const pkg/runner.StepUserOK pkg/runner.StepUserReason = ""
+const pkg/runner.SweepAssignmentVersion untyped int = 1
 const pkg/runner.SweepKindPrefix untyped string = "unmanaged.sweep."
 const pkg/runner.VersionAheadLimit time.Duration = 900000000000
 const pkg/runner/protocol.CleanupPID1 pkg/runner/protocol.CleanupMode = "pid1"
@@ -3401,12 +3403,14 @@ func (*pkg/job.SourceLimitError).Error() string
 func (*pkg/job.SourceLimitError).Unwrap() error
 func (*pkg/job.SourceUnavailableError).Error() string
 func (*pkg/job.SourceUnavailableError).Unwrap() error
+func (*pkg/job.Spec).AssignmentVersion(kind pkg/job.PhaseKind) (int, error)
 func (*pkg/job.Spec).Changes() bool
 func (*pkg/job.Spec).ChangesResources() bool
 func (*pkg/job.Spec).Execution() pkg/job.Execution
 func (*pkg/job.Spec).MissingLabels(runners []map[string]string) map[string]string
 func (*pkg/job.Spec).RequiredLabels() map[string]string
 func (*pkg/job.Spec).RevisionSource() pkg/job.RevisionSource
+func (*pkg/job.Spec).RunInputs() (*pkg/runner/protocol.FileSet, []string)
 func (*pkg/job.Spec).WithExecution(e pkg/job.Execution) pkg/job.Spec
 func (*pkg/job.Spec).WithRequiredLabels(labels map[string]string) (pkg/job.Spec, error)
 func (*pkg/job.Spec).WithRevisionSource(r pkg/job.RevisionSource) (pkg/job.Spec, error)
@@ -4499,6 +4503,7 @@ func (pkg/job.ReleaseReason).Valid() bool
 func (pkg/job.RevisionSource).Resolved() bool
 func (pkg/job.RevisionSource).Valid() bool
 func (pkg/job.SourceKind).Valid() bool
+func (pkg/job.Spec).WithRunInputs(files *pkg/runner/protocol.FileSet, names []string) (pkg/job.Spec, error)
 func (pkg/job.State).HoldsUnit() bool
 func (pkg/job.State).Terminal() bool
 func (pkg/job.Verification).Valid() bool
@@ -5586,6 +5591,7 @@ func pkg/job.AllowsEnd(ev pkg/job.Event) bool
 func pkg/job.ApprovesAsMachine(p pkg/identity.Principal) bool
 func pkg/job.ApprovesAsPerson(p pkg/identity.Principal) bool
 func pkg/job.ArtifactBlobFamily() internal/scopeaudit.Family
+func pkg/job.AssignmentMatches(stored int, required int) bool
 func pkg/job.BeginCommitRecord(j *pkg/job.Job, k pkg/job.StepKey, in pkg/job.DeliveryIntent, now time.Time) (bool, error)
 func pkg/job.BeginStepRecord(j *pkg/job.Job, k pkg/job.StepKey, now time.Time) (bool, error)
 func pkg/job.BlockCaseReason(blockerClaimID string, strictCase string) string
@@ -6274,6 +6280,7 @@ func pkg/runner/protocol.FromStd(d time.Duration) pkg/runner/protocol.Duration
 func pkg/runner/protocol.GitRefusedReasons() []pkg/runner/protocol.GitRefusedReason
 func pkg/runner/protocol.HelperDeniedReasons() []pkg/runner/protocol.HelperDeniedReason
 func pkg/runner/protocol.NeedsNonce(p string) bool
+func pkg/runner/protocol.PlanArgument(args []string) int
 func pkg/runner/runneronly/sandboxroute.Probe(ctx context.Context, addr string, limit time.Duration) (pkg/runner/runneronly/sandboxroute.Result, error)
 func pkg/runner/runneronly/sandboxroute.ProxyEnv(spec pkg/runner.SandboxSpec) ([]string, error)
 func pkg/runner/runneronly/sandboxroute.Refuse(iso pkg/runner.Isolation, unit string) error

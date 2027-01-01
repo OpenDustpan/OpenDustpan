@@ -49,10 +49,12 @@ func (s *Spec) checkInputs(kind PhaseKind) error {
 	if s.inputs == nil {
 		return nil
 	}
+	var noLocation Location
+
 	switch {
 	case s.Executor != ExecutorRunner:
 		return fmt.Errorf("%w: only a runner job takes run inputs", ErrInvalid)
-	case s.inputs.files != nil && s.Location != (Location{}):
+	case s.inputs.files != nil && s.Location != noLocation:
 		return fmt.Errorf("%w: a job cannot have both a code location and a file set", ErrInvalid)
 	case len(s.inputs.variables) == 0:
 		return nil
