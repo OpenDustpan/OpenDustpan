@@ -443,13 +443,7 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 			}
 
 			checkRefusedEntry(t, w, tc.reason, "corp", tc.kind)
-			want := ""
-			if tc.reason == signinsvc.ReasonDirectoryAddress {
-				want = p.AddressSetting
-			}
-			if got := changeOf(&w.entries[0], "setting"); got != want {
-				t.Errorf("setting = %q, want %q", got, want)
-			}
+			checkRefusalSetting(t, &w.entries[0], tc.reason, p.AddressSetting)
 
 			if tc.reason == signinsvc.ReasonOpenIDAnswer && tc.kind != session.MethodOIDC {
 				t.Fatal("ID token was refused for a method that is not OpenID Connect")
@@ -459,6 +453,19 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 				t.Fatalf("a method error reached the principal service: %+v", w.signInInputs)
 			}
 		})
+	}
+}
+
+// checkRefusalSetting checks that only a refused directory address names its setting.
+func checkRefusalSetting(t *testing.T, entry *audit.Entry, reason, setting string) {
+	t.Helper()
+
+	want := ""
+	if reason == signinsvc.ReasonDirectoryAddress {
+		want = setting
+	}
+	if got := changeOf(entry, "setting"); got != want {
+		t.Errorf("setting = %q, want %q", got, want)
 	}
 }
 
@@ -699,7 +706,6 @@ func TestCompleteProviderGone(t *testing.T) {
 		if w.entries[0].IDPSubject != "sub-1" {
 			t.Error("the refusal lost the subject")
 		}
-
 	}
 }
 
