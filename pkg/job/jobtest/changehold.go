@@ -372,6 +372,25 @@ func RunHeldUnit(
 		testExpiryDuringCancelHolds(t, newHarness(t))
 	})
 
+	t.Run("interrupted change blocks the next changing step", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		f := setUp(t, h.Harness)
+		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
+		a := claim(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
+		runSteps(t, h.RecorderHarness, &a, noEnd)
+		mustBegin(t, h.RecorderHarness, &a, stepApply)
+		before := jobOf(t, h.Harness, j.ID)
+		if err := h.Recorder.BeginStep(t.Context(), a.Claim, stepSettle); !errors.Is(err, job.ErrConflict) {
+			t.Fatalf("second change before the first ended = %v, want conflict", err)
+		}
+		if after := jobOf(t, h.Harness, j.ID); after.Version != before.Version {
+			t.Fatal("the refused step changed the job")
+		}
+		mustEnd(t, h.RecorderHarness, &a, stepApply, 0)
+		mustBegin(t, h.RecorderHarness, &a, stepSettle)
+	})
+
 	testNextStepOnHold(t, newHarness)
 	runOpeningCases(t, newHarness)
 

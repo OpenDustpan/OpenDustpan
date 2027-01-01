@@ -378,6 +378,10 @@ for a file that does not exist.
 
 ### Release a change hold
 
+If a step that can change resources has no end record, the server refuses
+a second changing step in the same phase. A retry of the first start
+request does not create a second record.
+
 Leave the hold in place until the process has stopped and you have
 accounted for its effects. Neither `tofu force-unlock` nor `pulumi cancel`
 clears the hold. Do not edit the database or retry outside the server.

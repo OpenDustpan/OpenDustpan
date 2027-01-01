@@ -150,7 +150,8 @@ type RecordStore interface {
 	// with the time of the store. It returns ErrCanceled while a cancel is
 	// requested, durable.ErrStepDone when the claim recorded the end of the
 	// step, and ErrInvalid for a name that the phase has no step for. A second
-	// begin of an open step changes nothing.
+	// begin of an open step changes nothing. A different changing step
+	// returns ErrConflict while a changing step has no end.
 	BeginStep(ctx context.Context, pc PhaseClaim, name string) error
 	// BeginCommit records the begin of WriteBackStepCommit with the rules of
 	// BeginStep, and stores in as the intent of the job in the same transaction.
@@ -304,6 +305,18 @@ func beginStep(j *Job, k StepKey, now time.Time) (bool, error) {
 		}
 
 		return false, nil
+	}
+
+	// A live claim can own the hold even after the process disappeared.
+	// Only a retry of the same begin above can reuse an unfinished change.
+	if next, ok := stepNamed(j.Spec.Steps, k.Name); ok && next.ChangesResources {
+		for i := range p.Steps {
+			r := &p.Steps[i]
+			prior, found := stepNamed(j.Spec.Steps, r.Name)
+			if found && prior.ChangesResources && r.FinishedAt.IsZero() {
+				return false, fmt.Errorf("%w: changing step %q has no end", ErrConflict, r.Name)
+			}
+		}
 	}
 
 	p.Steps = append(p.Steps, StepRecord{

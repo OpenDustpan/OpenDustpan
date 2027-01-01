@@ -1141,8 +1141,11 @@ func (h *Handler) stepBegin(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	if err = h.beginStep(ctx, &sp, name); err != nil {
-		if errors.Is(err, job.ErrCanceled) || errors.Is(err, durable.ErrCanceled) {
-			h.recordStepRefusal(r, c, &sp, name)
+		switch {
+		case errors.Is(err, job.ErrCanceled), errors.Is(err, durable.ErrCanceled):
+			h.recordStepRefusal(r, c, &sp, name, reasonCanceled)
+		case errors.Is(err, job.ErrConflict):
+			h.recordStepRefusal(r, c, &sp, name, protocol.ErrorConflict)
 		}
 
 		h.writeError(ctx, w, err)
@@ -1169,9 +1172,9 @@ func (h *Handler) beginStep(ctx context.Context, sp *sessionPhase, name string) 
 // actionStepRefused is the action of the audit entry of a step that does not start.
 const actionStepRefused identity.Action = "runner.step.refused"
 
-// recordStepRefusal writes the audit entry of a new step that a cancel refuses,
+// recordStepRefusal writes the audit entry of a refused step start,
 // through the shared denial limiter, as recordLogRefusal does for a chunk.
-func (h *Handler) recordStepRefusal(r *http.Request, c *call, sp *sessionPhase, step string) {
+func (h *Handler) recordStepRefusal(r *http.Request, c *call, sp *sessionPhase, step, reason string) {
 	h.refusals.Record(r.Context(), r, identity.Principal{
 		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
@@ -1179,7 +1182,7 @@ func (h *Handler) recordStepRefusal(r *http.Request, c *call, sp *sessionPhase, 
 	}, refusal.Denial{
 		Action: actionStepRefused, Object: identity.NamespaceObject(sp.pool.Namespace),
 		Reason: fmt.Sprintf("step refused: reason %s; claim %s token %d; job %s; step %s",
-			reasonCanceled, c.session.Operation, c.session.Token, sp.claim.Job, step),
+			reason, c.session.Operation, c.session.Token, sp.claim.Job, step),
 		ReasonWithin: nil, Window: 0,
 	})
 }

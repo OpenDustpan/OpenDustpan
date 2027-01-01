@@ -68,6 +68,7 @@ func unstoredStateRecovery(t *testing.T, env *e2e.Env) {
 	run, issued := jobTokenOfAJob(t, env)
 	sc.run = run
 	sc.start(issued)
+	mergeLock(t, env, sc.ws, "lock", issued.Token)
 	sc.upload()
 	sc.checks()
 	sc.downloadStore()
@@ -106,7 +107,6 @@ func (s *unstoredRecoveryScenario) start(issued protocol.CredentialsResponse) {
 	s.env.PassApplyOfJob(s.t.Context(), s.t, s.run.job)
 	mergeRun{env: s.env, ws: s.ws, base: s.base.id}.register(s.t, s.run.job, issued.Token, "aws_instance.a")
 	s.env.MakeApplyClaimWhole(s.t.Context(), s.t, s.run.job)
-	mergeLock(s.t, s.env, s.ws, "lock", issued.Token)
 	s.step = s.run.launcher.Assignment.Steps[0].Name
 }
 
