@@ -648,7 +648,7 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 	// Defense in depth: the route and service authorize before the plan
 	// and fence reads. A grant can end during those reads.
 	if ap.Gate == GateConfirmation || (ap.Verdict == VerdictApprove && j.Spec.Operation == OperationDestroy) {
-		if authErr := s.authorizeSignature(ctx, a, j, ap, as.action); authErr != nil {
+		if authErr := s.authorizeSignature(ctx, a, j, ap, as); authErr != nil {
 			return Job{}, authErr
 		}
 	}
@@ -737,10 +737,10 @@ func (s *service) authorizeSignature(
 	a Actor,
 	j *Job,
 	ap *Approval,
-	action identity.Action,
+	as recordAs,
 ) error {
 	unit := j.Spec.Unit
-	for _, check := range []identity.Action{ActionJobRead, action} {
+	for _, check := range []identity.Action{ActionJobRead, as.action} {
 		err := s.authorizer.Authorize(ctx, a.Principal, check, unit)
 		if err == nil {
 			continue
@@ -751,17 +751,41 @@ func (s *service) authorizeSignature(
 		return &DeniedError{Action: check, Object: unit, Err: err}
 	}
 
+	// Defense in depth: the store checks the proof too. The fence and
+	// authorization reads can outlast the step that Approve checked.
+	if ap.Gate != GateConfirmation && as.freshRequired {
+		return checkDestroySignature(a, ap, j.Phases[j.Current].Gates, s.now().UTC())
+	}
+
 	if ap.Gate == GateConfirmation {
 		id, err := s.starterIDOf(ctx, a)
 		if err != nil {
 			return &DeniedError{
-				Action: action,
+				Action: as.action,
 				Object: unit,
 				Err:    fmt.Errorf("%w: %w: %w", identity.ErrDenied, ErrAuthorizerFailed, err),
 			}
 		}
 		if id == "" || id != j.StartedByID {
 			return ErrNotRequester
+		}
+	}
+
+	return nil
+}
+
+// checkDestroySignature retains the exact set of gates used for the event
+// and its audit entry. If a selected gate expired, refuse the whole write.
+func checkDestroySignature(a Actor, ap *Approval, gates []Gate, now time.Time) error {
+	fresh, err := newDestroyFresh(a, now)
+	if err != nil {
+		return err
+	}
+
+	for i := range gates {
+		g := &gates[i]
+		if g.Type != GateConfirmation && slices.Contains(ap.For, g.Name) && !g.AcceptsStep(fresh.auth, fresh.at, now) {
+			return fmt.Errorf("%w: %w: authenticate again and approve again", ErrAuthStale, ErrStepWindow)
 		}
 	}
 

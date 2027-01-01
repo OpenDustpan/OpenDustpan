@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // writeRules holds what a change checks besides its own fields: the database
@@ -33,6 +34,14 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	// proof before this write, with the same policy. Check its age again on
 	// the database clock in this transaction, so that a new caller cannot
 	// skip it.
+	if rules.freshRequired && approvesDestroy(next, c.Approval) && c.Approval.Gate != job.GateConfirmation {
+		at, err := destroySignatureTime(ctx, tx, c.Approval)
+		if err != nil {
+			return err
+		}
+		rules.now = at
+	}
+
 	if err := checkApproval(next, c.Approval, rules); err != nil {
 		return err
 	}
@@ -46,6 +55,27 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	}
 
 	return changeEvent(ctx, tx, next, c, now)
+}
+
+// destroySignatureTime checks the installation window after the policy and
+// principal reads. The proof and each gate must pass at this same instant.
+// A session timestamp cannot prove a single-use step for a zero window.
+func destroySignatureTime(ctx context.Context, tx Tx, ap *job.Approval) (time.Time, error) {
+	window, err := tx.FreshWindow(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the destroy approval window: %w", err)
+	}
+
+	now, err := tx.Now(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the destroy approval time: %w", err)
+	}
+
+	if session.ValidFreshAuth(window) != nil || window == 0 || now.Sub(ap.AuthAt) > window {
+		return time.Time{}, job.ErrAuthStale
+	}
+
+	return now, nil
 }
 
 // checkApproval checks the verdict ap, or nothing for a change with none.
