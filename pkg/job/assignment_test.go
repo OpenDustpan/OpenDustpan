@@ -65,7 +65,7 @@ func TestAssignmentInputGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := filesOnly.AssignmentVersion(job.PhaseApply); !errors.Is(err, job.ErrInvalid) {
+	if _, err = filesOnly.AssignmentVersion(job.PhaseApply); !errors.Is(err, job.ErrInvalid) {
 		t.Fatal("accepted a file set without variables for an apply phase")
 	}
 	names := []string{"region"}
