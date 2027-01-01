@@ -15922,6 +15922,29 @@ func (q *Queries) GetSessionPolicy(ctx context.Context) (GetSessionPolicyRow, er
 	return i, err
 }
 
+const getSessionPolicyForShare = `-- name: GetSessionPolicyForShare :one
+SELECT idle_ms, max_length_ms, updated_at_ms, token_freshness_ms FROM session_policy WHERE id = 1 FOR SHARE
+`
+
+type GetSessionPolicyForShareRow struct {
+	IdleMs           int64
+	MaxLengthMs      int64
+	UpdatedAtMs      int64
+	TokenFreshnessMs pgtype.Int8
+}
+
+func (q *Queries) GetSessionPolicyForShare(ctx context.Context) (GetSessionPolicyForShareRow, error) {
+	row := q.db.QueryRow(ctx, getSessionPolicyForShare)
+	var i GetSessionPolicyForShareRow
+	err := row.Scan(
+		&i.IdleMs,
+		&i.MaxLengthMs,
+		&i.UpdatedAtMs,
+		&i.TokenFreshnessMs,
+	)
+	return i, err
+}
+
 const getSessionPrincipal = `-- name: GetSessionPrincipal :one
 SELECT p.kind, p.disabled_at_ms, COALESCE(g.generation, 1)::bigint AS generation
 FROM principals p LEFT JOIN principal_session_generations g ON g.principal_id = p.id

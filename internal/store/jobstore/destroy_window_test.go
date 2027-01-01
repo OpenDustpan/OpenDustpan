@@ -14,6 +14,7 @@ import (
 
 type destroyWindowTx struct {
 	kindTx
+
 	window time.Duration
 	delay  time.Duration
 	err    error
@@ -46,10 +47,11 @@ func TestDestroyWindowAtSignature(t *testing.T) {
 			j.State, j.Spec.Operation = job.StateAwaitingApproval, job.OperationDestroy
 			fake := newFakeTx(now)
 			fake.put(t, &j)
-			tx := &destroyWindowTx{kindTx: kindTx{
+			base := kindTx{
 				settingTx:  settingTx{fakeTx: fake, settings: nil, err: nil},
 				principals: map[string]identity.Kind{"ada": identity.KindPerson},
-			}, window: tc.window, delay: tc.delay, err: tc.readErr}
+			}
+			tx := &destroyWindowTx{kindTx: base, window: tc.window, delay: tc.delay, err: tc.readErr}
 			s := jobstore.New(changingRunner{tx: tx, beforeWrite: func() {}}, idempotency.JobStartRetention())
 			c := changeOf(j.ID, j.Version, job.EventApproved)
 			var ap job.Approval

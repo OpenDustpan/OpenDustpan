@@ -41,19 +41,8 @@ func checkDestroyWindowChange(t *testing.T, e *renameEnv) {
 	if err != nil || svc == nil {
 		t.Fatalf("newJobService: %v", err)
 	}
-	policies, err := newSessionPolicyService(e.cfg)
-	if err != nil || policies == nil {
-		t.Fatalf("newSessionPolicyService: %v", err)
-	}
-	window := time.Minute
-	_, err = policies.SetPolicy(
-		ctx,
-		wiringEntry(at, session.PolicyRef),
-		session.PolicyChange{Idle: nil, MaxLength: nil, FreshAuth: &window},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	narrowDestroyWindow(t, e.cfg, at)
+
 	var a job.Actor
 	a.Principal.Subject, a.Principal.Kind, a.Principal.Credential = "bo", identity.KindPerson, identity.CredentialSession
 	a.ConfirmAuth, a.AuthAt = job.ConfirmAuthMFA, at.Add(-2*time.Minute)
@@ -70,5 +59,22 @@ func checkDestroyWindowChange(t *testing.T, e *renameEnv) {
 	got, err = svc.Approve(ctx, a, j.ID, job.VerdictApprove, binding, "")
 	if err != nil || got.State != job.StateAwaitingApproval || len(got.Phases[0].Approvals) != 1 {
 		t.Fatalf("fresh retry: %v, want one signature and a waiting job", err)
+	}
+}
+
+func narrowDestroyWindow(t *testing.T, cfg *settings, at time.Time) {
+	t.Helper()
+	policies, err := newSessionPolicyService(cfg)
+	if err != nil || policies == nil {
+		t.Fatalf("newSessionPolicyService: %v", err)
+	}
+	window := time.Minute
+	_, err = policies.SetPolicy(
+		t.Context(),
+		wiringEntry(at, session.PolicyRef),
+		session.PolicyChange{Idle: nil, MaxLength: nil, FreshAuth: &window},
+	)
+	if err != nil {
+		t.Fatal(err)
 	}
 }

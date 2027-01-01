@@ -159,14 +159,16 @@ func (t *jobTx) Now(ctx context.Context) (time.Time, error) {
 	return databaseNow(ctx, t.q)
 }
 
-// FreshWindow implements jobstore.Tx.
+// FreshWindow implements jobstore.Tx. The namespace fence does not block
+// the server policy writer. Hold the row through the signature commit.
+// The policy writer takes the server audit lock and no namespace fence.
 func (t *jobTx) FreshWindow(ctx context.Context) (time.Duration, error) {
-	row, err := t.q.GetSessionPolicy(ctx)
+	row, err := t.q.GetSessionPolicyForShare(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("select session policy for approval: %w", err)
 	}
 
-	return sessionPolicyOf(row).FreshAuth, nil
+	return sessionPolicyOf(db.GetSessionPolicyRow(row)).FreshAuth, nil
 }
 
 // SettingValue implements jobstore.Tx. It reads the row of the installation
