@@ -15,9 +15,9 @@ Evidence on `main` at 72b97f2bd, with two SQLite databases over one directory of
 
 ## What changes
 
-- The server deletes a live blob only while it owns the blob store. The design gives the rule.
-- When it does not own the store, only deletes stop. Each refused delete stays pending with its reason.
-- An administrator takes the store over with one action.
+- The store must enforce an independent deployment binding before the server may delete a live blob. The design gives the rule.
+- A conflict stops deletion. Without a trusted binding, recovery is read-only. Each refused delete stays pending with its reason.
+- An administrator fences the old deployment before takeover.
 
 ## The path of the operator
 
@@ -36,16 +36,16 @@ Evidence on `main` at 72b97f2bd, with two SQLite databases over one directory of
 
 ## ADR check
 
-- **ADR 281**, "Current rule": ADR 281 with ADR 340. Decision 1 (owner): "Correctness never depends on a store capability". See the open question. Decision 2 (owner): "Conditional writes are not required." The rule uses only objects with different names. Decision 3 (owner): "One delete path". The rule extends it.
+- **ADR 281**, "Current rule": ADR 281 with ADR 340 and ADR 490. Decision 1 (owner): "Correctness never depends on a store capability". ADR 490 preserves this rule. Decision 2 (owner): "Conditional writes are not required." The rule uses only objects with different names. Decision 3 (owner): "One delete path". The rule extends it.
 - **ADR 280** decision 7 (no delete while a backup runs): the lease of the blob deletes stays. The owner check is one more layer.
 - **ADR 74** (no phone-home): the marker goes only to the blob store that the operator configured. It holds a random token.
-- **RFC 162** (draft): this change implements option A. An ADR records the answer of the owner.
+- **RFC 162** (accepted with changes): option A detects conflicts only. ADR 490 requires independent authority.
 
-One possible conflict with an owner-tagged decision: see the open question.
+**ADR 490 (owner).** Store authority comes from the deployment. Unknown markers stop deletion. A listing cannot grant permission. Conflict: none.
 
 ## Open questions
 
-1. **May this protection depend on the listing of the store? (owner)** RFC 162 has the question and the options. A yes changes ADR 281 decision 1 (owner). No code of this change starts before the answer.
+none
 
 Questions that were considered:
 

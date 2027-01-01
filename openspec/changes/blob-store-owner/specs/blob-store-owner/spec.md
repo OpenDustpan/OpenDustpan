@@ -2,7 +2,7 @@
 
 ### Requirement: Only the owner deletes live blobs
 
-The server SHALL delete a live blob only while its database owns the blob store. When it cannot read the row or the markers, it SHALL delete nothing.
+The server SHALL delete a live blob only with independent deployment authority at the store and current database and marker checks. When it cannot read the row or the markers, it SHALL delete nothing.
 
 #### Scenario: A server on an old copy
 - **WHEN** a server starts on a copy of a database whose original changed the token after the copy
@@ -18,19 +18,19 @@ The server SHALL delete a live blob only while its database owns the blob store.
 
 ### Requirement: Work continues without deletes
 
-A server that does not own the blob store SHALL still serve each read and each write. It SHALL NOT report a refused delete as done.
+A marker conflict SHALL permit otherwise authorized reads and writes to the bound target. Without a trusted binding the server SHALL allow only read-only recovery. It SHALL NOT report a refused delete as done.
 
 #### Scenario: A purge while the deletes are stopped
 - **WHEN** a person purges a stack while the deletes are stopped
-- **THEN** the stack is gone from the lists, the blob purge record stays pending with its reason, and a later run deletes the blobs
+- **THEN** the stack is gone from the lists, the blob purge record stays pending with its reason, and a later run rechecks authority, live references and backup pins before deletion
 
 #### Scenario: An update while the deletes are stopped
-- **WHEN** a person runs `pulumi up` while the deletes are stopped
+- **WHEN** a person runs `pulumi up` on a bound writable target during a marker conflict
 - **THEN** the update succeeds
 
 ### Requirement: An administrator takes the store over
 
-The server SHALL let a principal with the action `installation:take-blob-store` take the blob store over. It SHALL write an audit entry with the person, the time and the reason before it changes a marker.
+The server SHALL let a principal with the action `installation:take-blob-store` take the blob store over only after verification of the target and proof of fencing of the former deployment. It SHALL write an audit entry with the person, the time and the reason before it changes a marker.
 
 #### Scenario: The markers changed
 - **WHEN** a new unknown marker appeared after the person read the state
@@ -42,10 +42,10 @@ The server SHALL let a principal with the action `installation:take-blob-store` 
 
 ### Requirement: A pause needs no person
 
-An installation whose servers were all stopped SHALL delete again after the wait, with no action of an administrator, when no other database used the store.
+An installation whose servers were all stopped SHALL delete again after the wait, with no action of an administrator, when its independent authority remains valid and all checks pass.
 
 #### Scenario: A long pause
-- **WHEN** all servers are stopped for longer than the token period and start again
+- **WHEN** all servers are stopped for longer than the token period and start again with verified authority and no conflict
 - **THEN** deletes start after the wait
 
 ### Requirement: The state is visible
@@ -55,3 +55,15 @@ The server SHALL show the state, its reason, its time and the fixed values in th
 #### Scenario: Deletes stopped
 - **WHEN** another database uses the store
 - **THEN** the API gives the reason `unknown-marker`, the log names the command that shows the state, and the audit log has one entry for the stop
+
+### Requirement: No copy can grant itself delete access
+
+The server SHALL require a separate storage binding even when no other marker appears. A takeover SHALL recheck the binding at commit and record the actor, reason and evidence.
+
+#### Scenario: Production is offline
+- **WHEN** a copy with ordinary application credentials waits past the startup delay with no competitor in its listing
+- **THEN** the copy cannot delete or replace production state or change its lifecycle rules
+
+#### Scenario: A former writer returns
+- **WHEN** the original deployment resumes after takeover
+- **THEN** the storage layer refuses writes and deletes from that deployment

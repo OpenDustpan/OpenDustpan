@@ -1,13 +1,14 @@
 ---
 rfc: 162
 title: A copied database and the blob store of the original
-status: draft
+status: accepted
+adr: 490
 created: 2026-12-27
 ---
 
 # RFC 162. A copied database and the blob store of the original
 
-Status: draft. Issue #6428. The change `blob-store-owner` has the design of option A.
+Status: accepted with changes in ADR 490. The options below describe the original proposal. Issue #6428. The change `blob-store-owner` has the design of option A.
 
 ## Problem
 
@@ -102,3 +103,7 @@ each store. C can come first or together with A.
 ## Decided by
 
 The project owner.
+
+## Answer of 1 January 2027
+
+No. The project owner rejected a listing deadline as a condition of safe deletion. Keep A as a way to detect conflicts. Require independent storage authority and fence the former deployment before takeover. B cannot detect asymmetric views. C alone misses shared purges and pending versions. D leaves both losses possible. ADR 490 gives the release tests.

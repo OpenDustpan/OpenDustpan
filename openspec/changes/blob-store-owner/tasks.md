@@ -4,7 +4,10 @@ Each SECURITY task shows a test that fails when the guard is removed.
 
 ## 0. Before the code
 
-- [ ] 0.1 The answer of the owner to the open question of the proposal.
+- [x] 0.1 Record the owner decision in ADR 490.
+- [ ] 0.2 SECURITY. Make both loss cases in the reproduction executable. Verify production exports with an online and offline original, delayed listings, an upload in progress and a restore. Exercise SQLite, PostgreSQL, a directory and an S3-compatible store.
+- [ ] 0.3 SECURITY. Enforce independent storage authority. Test single and batch delete, overwrite, lifecycle policy, purge, expiry, rollback and retry after a new backup pin. Test a read-only clone and a writable HA pair. Document the contract for embedders.
+- [ ] 0.4 SECURITY. Verify fencing before takeover, refusal of stale evidence and denial to the former writer. Check pending count, bytes, oldest age, capacity and retention warnings. Test the separate backup target.
 
 ## 1. The rule
 

@@ -5448,3 +5448,15 @@ decisions:
   accepted_artifact: "docs/adr/0489-the-host-service-manager-starts-the-job-proxy.md"
   evidence:
   - "docs/adr/0489-the-host-service-manager-starts-the-job-proxy.md"
+- id: "adr-0490"
+  title: "ADR 490: A database copy cannot authorize blob deletion"
+  decision: "1. Keep the database fence, live reference checks, attempt deadline, grace period and backup pins. No listing deadline applies. A foreign marker or a failed check stops deletion. Neither a quiet listing nor a wait gives authority.\n2. Give each independent installation its own storage target and credentials. Replicas of one live database can share them. Keep the binding outside the database. A test copy gets at most read access to production and writes to separate storage. Protect replacement and lifecycle rules too. Use separate mounts and users for files.\n3. Enforce the rule at the store for single and batch deletion, purge, expiry, rollback and cleanup. Keep refused work pending. Report the reason, count, bytes and oldest age. Warn before capacity or retention limits. Check the live references and backup pins again at retry.\n4. Before takeover, fence the former deployment at the storage or credential layer. Check the target and binding, show the backlog and require the installation right and a reason. Check for changes at commit. Record the actor and evidence. A stale request fails.\n5. Without an independent authority or physical separation, provide read-only recovery. A local check cannot distinguish two machines with the same database, memory, credentials and rights. A separate backup target needs its own protection.\n\nLater changes, from the status line of ADR 490: Decided by the project owner on 1 January 2027."
+  reason: "An operator starts a test server on a copy of the production database. It can delete a newer checkpoint as garbage or purge state that both databases name. RFC 162 describes both losses. Even a perfect listing cannot show a server that stopped. After 30 minutes the copy can pass the proposed wait alone. A running clone can inherit the wait itself."
+  scope:
+  - "docs/adr/0490-a-database-copy-cannot-authorize-blob-deletion.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2027-01-01"
+  accepted_artifact: "docs/adr/0490-a-database-copy-cannot-authorize-blob-deletion.md"
+  evidence:
+  - "docs/adr/0490-a-database-copy-cannot-authorize-blob-deletion.md"

@@ -1,5 +1,11 @@
 # Design: the owner of the blob store
 
+## Authority before the marker check
+
+ADR 490 keeps ADR 281 decisions 1, 2 and 11. Only the storage or credential layer can grant authority over the target. Bind the writable installation to its target outside the copied data. Give a clone separate write credentials and storage. Deny production deletes, replacement, retention changes and lifecycle changes to the clone. Isolate directories by mount and OS identity. Use read-only recovery without this boundary. A clone with identical credentials requires external fencing.
+
+The tables below detect collisions. The state `owned` means only that the marker check passed. Every destructive operation, including batch deletion, marker cleanup, rollback, expiry and purge, also needs current external authority. Preserve the existing attempt deadline, grace, live row and backup guards at each retry. A separate backup target has its own boundary.
+
 ## Data
 
 **In the database**, three control tables. A backup leaves them out, and a restore keeps the live rows.
@@ -66,11 +72,11 @@ Each process of each component checks each minute. The check does not use the jo
 - An error of the database or of the store refuses the delete and changes nothing.
 - When the period is over and the state is `owned`, the process changes the token.
 
-A delete runs the same check, or uses a positive one that is not older than 30 seconds.
+Only the marker result can be cached for up to 30 seconds. A known conflict invalidates it immediately. Never cache permission to delete.
 
 ## The wait of a process
 
-A process may delete when all of these are true. It keeps them in its memory, because a copy of the database does not have this memory.
+The marker gate opens only when all of these are true. It keeps them in its memory, because a copy of the database does not have this memory.
 
 - After its start, it saw a change of the token, and then saw the new marker in a listing.
 - 30 minutes passed after that, on the clock of the database and on the monotonic clock of the process.
@@ -83,9 +89,7 @@ When one of them becomes false, the wait starts again. A null `marker_put_at_ms`
 
 In one transaction that needs the state `owned`: `state` = `stopped`, the reason, the time, `epoch` + 1, the foreign markers, a new token (step 1 above) and one audit entry of the system. Steps 2 and 3 put the marker of this new token. The other server then finds an unknown marker and stops too. A stopped server changes its token no more, so the two do not answer each other for ever.
 
-**Why the copy stops in time.** The copy cannot delete before it put a new marker, saw it, and waited 30 minutes. Each process of the original lists each minute. So the original finds the marker about 1 minute after the put, and it tries each minute to put its own. The copy checks before each delete. For an outage of the store, the margin is about 28 minutes. For a late listing, it is less than 10 minutes: the copy deletes its older marker after 10 minutes, so the original must see each marker before that.
-
-**The original was off.** When it starts, it finds the marker of the copy at its first check. It stops, deletes nothing and puts its marker, so the copy stops too.
+A marker may detect a second live deployment. When the original is offline or the listing is late, detection can fail. The independent storage boundary still prevents a production delete. Report refused work by count, estimated bytes and oldest age. Warn before a capacity or retention deadline.
 
 ## The stop is loud on both sides
 
@@ -98,6 +102,7 @@ In one transaction that needs the state `owned`: `state` = `stopped`, the reason
 
 `POST /api/dustpan/v1/blob-store/owner/take` with `reason` and a digest. The state answer lists the store at that moment, and the digest covers only the foreign markers that are in the store then. Markers that are gone show as history and are not part of the digest. It needs the new action `installation:take-blob-store` on the installation. The action is on the list of the sensitive actions, so the server asks for a fresh second factor where the installation asks for one.
 
+0. Require `installation:take-blob-store`, a reason and proof that the previous deployment lost write authority. Verify the target and show pending work. Audit the actor, target and fencing evidence. Recheck the binding and digest at commit. A change returns 409.
 1. List the markers. When the foreign ones differ from the digest, answer 409 `blob-store.owner-changed`.
 2. In one transaction: a new token, `epoch` + 1, and the audit entry with the person, the time, the reason and the markers. The state stays `stopped`.
 3. Put the marker and confirm it.
@@ -108,7 +113,7 @@ A crash leaves the state `stopped`, and the person runs the command again. Then 
 
 ## Where the check sits
 
-`dustpan.NewServer` wraps the blob store one time, before it builds a service. `Delete` runs the check first. `Put`, `Get` and `ListPage` pass through. The blob cache goes over the checked store. The settings keep the raw store in a struct with a private field that does not implement `blob.Store`, so a service that takes it does not compile. A server whose database adapter has no owner tables does not start.
+`dustpan.NewServer` wraps the blob store one time, before it builds a service. `Delete` runs the check first. Reads pass through. Writes require the separate target permission. A read-only recovery permits no write. The blob cache goes over the checked store. The settings keep the raw store in a struct with a private field that does not implement `blob.Store`, so a service that takes it does not compile. A server whose database adapter has no owner tables does not start.
 
 This covers a server of `NewServer`. A Go program that builds a single service from the SDK passes its own store and has no check. The page of the SDK says so.
 
@@ -164,12 +169,14 @@ Not covered by the check:
 | The action, the second factor and the digest | a takeover with no right, or on an old view | `TestTakeRefusals` |
 | Fail closed | an error of the database or the store | `TestCheckErrorsRefuse` |
 
-## Limits
+## Limits of marker detection alone
+
+These cases describe a marker-only design. The deployment boundary remains mandatory.
 
 - **The original is off** for about 30 minutes or more while the copy runs. The copy becomes the owner.
 - **The original cannot reach the store** for about 28 minutes while the copy can.
 - **A clone of a running machine**, or a process whose connection moves to a clone of its database, has the memory of the wait. It can delete until the original changes its token, at most about 11 minutes.
-- **The store lists a new object 10 minutes late or later.** In the model of the review, the copy deleted in 300 of 300 runs at 12 minutes and in none at 9 minutes. A bucket that is a replica in another region could do this. See the open question of the proposal.
+- **The store lists a new object 10 minutes late or later.** In the model of the review, the copy deleted in 300 of 300 runs at 12 minutes and in none at 9 minutes. A bucket that is a replica in another region could do this. No listing time grants authority.
 - **The store lists each new object more than 2 minutes late.** Each token then counts as lost, and the server never deletes. This is safe. The state stays `owned` and the last change looks new, so the metric of the lost markers shows it.
 - **The clone runs an older version** that has no check.
 - A person who can write one object under `store-owner/` can stop the deletes, also again after each takeover. This person cannot make a copy delete.
