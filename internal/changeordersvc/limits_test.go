@@ -20,11 +20,11 @@ func (e *env) limited(t *testing.T, broken, purged string) *changeordersvc.Servi
 
 	svc, err := changeordersvc.NewService(changeordersvc.Config{
 		Store: e.store, Namespaces: fakeNamespaces{}, Units: e.units, People: e.people,
-		Authorizer: limittest.Authorizer(t, e.authz, limittest.Limit{
+		Authorizer: limittest.New(t, e.authz, limittest.Limit{
 			InHidden: func(unit identity.Object) bool { return unit.UnitID() == "ws-2" },
 			Policy:   limittest.HideCollection("changeorder:read"), Broken: broken, Purged: purged,
 			Actions: []string{"changeorder:read", "namespace:read"},
-		}),
+		}).Authorizer,
 		Denials: e.denials, Now: e.now.Now, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {

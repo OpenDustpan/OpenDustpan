@@ -11,15 +11,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
-// hidingAuthorizer returns an authorizer whose grants allow everything, under a limit
+// stackLimits returns a fixture whose grants allow everything, under a limit
 // that hides each stack whose name starts with one of hidden, and that cannot answer for
 // the stack broken.
-//
-//nolint:ireturn // The handler under test takes the port identity.Authorizer.
-func hidingAuthorizer(t *testing.T, broken string, hidden ...string) identity.Authorizer {
+func stackLimits(t *testing.T, broken string, hidden ...string) limittest.Fixture {
 	t.Helper()
 
-	return limittest.Authorizer(t, selectiveAuthorizer{deny: map[identity.Action]bool{}}, limittest.Limit{
+	return limittest.New(t, selectiveAuthorizer{deny: map[identity.Action]bool{}}, limittest.Limit{
 		InHidden: func(unit identity.Object) bool {
 			_, name, _ := strings.Cut(unit.UnitName(), "/")
 
@@ -40,7 +38,7 @@ func hidingAuthorizer(t *testing.T, broken string, hidden ...string) identity.Au
 func TestListStacksHidesALimitedStack(t *testing.T) {
 	t.Parallel()
 
-	authz := hidingAuthorizer(t, "", "s00", "s01", "s02", "s03", "s04", "s05", "s1100")
+	authz := stackLimits(t, "", "s00", "s01", "s02", "s03", "s04", "s05", "s1100").Authorizer
 	handler := manyStacks(t, 1201, authz, "acme")
 
 	for _, target := range []string{"/api/user/stacks?organization=acme", "/api/user/stacks?x=1"} {
@@ -81,7 +79,7 @@ func TestListStacksTokenNamesNoHiddenStack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			handler := manyStacks(t, 1521, hidingAuthorizer(t, "", tc.hidden...), "acme")
+			handler := manyStacks(t, 1521, stackLimits(t, "", tc.hidden...).Authorizer, "acme")
 
 			page := readStackPage(t, handler, target)
 			if len(page.Stacks) != 500 || (page.ContinuationToken != nil) != tc.token {
@@ -110,7 +108,7 @@ func TestListStacksTokenNamesNoHiddenStack(t *testing.T) {
 func TestListStacksFailsClosedOnUnreadableLimits(t *testing.T) {
 	t.Parallel()
 
-	handler := manyStacks(t, 3, hidingAuthorizer(t, "pulumi:acme/p2/s0002"), "acme")
+	handler := manyStacks(t, 3, stackLimits(t, "pulumi:acme/p2/s0002").Authorizer, "acme")
 
 	for _, target := range []string{"/api/user/stacks?organization=acme", "/api/user/stacks?x=1"} {
 		rec := get(t, handler, target)

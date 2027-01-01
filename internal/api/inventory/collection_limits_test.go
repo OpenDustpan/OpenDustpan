@@ -32,11 +32,11 @@ func TestCollectionListUnderAnAccessLimit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newMoveFixture(t, limittest.Authorizer(t, selectiveAuthorizer{deny: nil}, limittest.Limit{
+			f := newMoveFixture(t, limittest.New(t, selectiveAuthorizer{deny: nil}, limittest.Limit{
 				InHidden: nil, Broken: tc.broken, Purged: "", Actions: []string{"collection:read", "namespace:read"},
 				Policy: `forbid (principal, action == OpenDustpan::Action::"collection:read", ` +
 					`resource == OpenDustpan::Object::"acme/old");`,
-			}))
+			}).Authorizer)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
 			req.Header.Set("Authorization", "token test-token")
