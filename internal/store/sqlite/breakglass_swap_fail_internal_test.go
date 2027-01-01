@@ -196,14 +196,9 @@ func stageSwapFailRestore(t *testing.T, stagedIDs []string) *Store {
 		seedSwapFailAccount(t, dest, id)
 	}
 
-	if _, err := dest.StagePortable(
-		t.Context(),
-		sink.read,
-		backup.WantOf(sum),
-		files,
-		storetest.StageAs(t, dest),
-	); err != nil {
-		t.Fatalf("stage portable: %v", err)
+	_, stageErr := dest.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, storetest.StageAs(t, dest))
+	if stageErr != nil {
+		t.Fatalf("stage portable: %v", stageErr)
 	}
 
 	return dest

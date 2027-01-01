@@ -226,17 +226,9 @@ func testRestoreStagingRefusesUnsealedState(t *testing.T, newStore RestoreFactor
 
 	edited, descs := unsealStateVersionsFile(t, sink, files)
 
-	if _, err := ps.dst.StagePortable(
-		ctx,
-		PortableOpener(edited),
-		backup.WantOf(sum),
-		descs,
-		StageAs(t, ps.dst),
-	); !errors.Is(
-		err,
-		workspace.ErrUnsealedState,
-	) {
-		t.Fatalf("stage backup with an unsealed state version: err = %v, want ErrUnsealedState", err)
+	_, stageErr := ps.dst.StagePortable(ctx, PortableOpener(edited), backup.WantOf(sum), descs, StageAs(t, ps.dst))
+	if !errors.Is(stageErr, workspace.ErrUnsealedState) {
+		t.Fatalf("stage backup with an unsealed state version: stageErr = %v, want ErrUnsealedState", stageErr)
 	}
 
 	discardStaging(t, ps.dst)

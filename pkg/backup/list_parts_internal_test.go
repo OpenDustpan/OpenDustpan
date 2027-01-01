@@ -281,13 +281,8 @@ func TestCheckListsAcceptsTheLists(t *testing.T) {
 		t.Fatalf("checkLists = %v, want nil", err)
 	}
 
-	if parts := len(
-		lists.blobs.Parts,
-	) + len(
-		lists.damaged.Parts,
-	) + len(
-		lists.registryFiles.Parts,
-	); r.store.reads != parts {
+	parts := len(lists.blobs.Parts) + len(lists.damaged.Parts) + len(lists.registryFiles.Parts)
+	if r.store.reads != parts {
 		t.Fatalf("checkLists reads %d objects, want each of the %d parts one time", r.store.reads, parts)
 	}
 

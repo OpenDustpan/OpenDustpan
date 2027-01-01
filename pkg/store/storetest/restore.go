@@ -707,14 +707,9 @@ func applySnapshot(t *testing.T, ps portableStores) {
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(
-		t.Context(),
-		sink.read,
-		backup.WantOf(sum),
-		files,
-		StageAs(t, ps.dst),
-	); err != nil {
-		t.Fatalf("stage the snapshot: %v", err)
+	_, stageErr := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
+	if stageErr != nil {
+		t.Fatalf("stage the snapshot: %v", stageErr)
 	}
 
 	if err := ps.dst.ApplyStaging(t.Context()); err != nil {
@@ -2284,14 +2279,9 @@ func testRestoreEmptiesJobTokens(t *testing.T, newStore RestoreFactory) {
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	if _, err := ps.dst.StagePortable(
-		t.Context(),
-		sink.read,
-		backup.WantOf(sum),
-		files,
-		StageAs(t, ps.dst),
-	); err != nil {
-		t.Fatalf("stage portable backup: %v", err)
+	_, stageErr := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
+	if stageErr != nil {
+		t.Fatalf("stage portable backup: %v", stageErr)
 	}
 
 	if err := ps.dst.ApplyStaging(t.Context()); err != nil {
@@ -2347,14 +2337,9 @@ func testRestoreEmptiesOpenSessions(t *testing.T, newStore RestoreFactory) {
 		}
 	}
 
-	if _, err := ps.dst.StagePortable(
-		t.Context(),
-		sink.read,
-		backup.WantOf(sum),
-		files,
-		StageAs(t, ps.dst),
-	); err != nil {
-		t.Fatalf("stage portable backup: %v", err)
+	_, stageErr := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
+	if stageErr != nil {
+		t.Fatalf("stage portable backup: %v", stageErr)
 	}
 
 	if err := ps.dst.ApplyStaging(t.Context()); err != nil {

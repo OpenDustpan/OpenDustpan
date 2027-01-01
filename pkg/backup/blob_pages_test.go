@@ -83,15 +83,9 @@ func TestCompareBlobs(t *testing.T) {
 				t.Parallel()
 
 				staged := change(slices.Clone(want), i)
-				if err := backup.CompareBlobs(
-					t.Context(),
-					staged,
-					pagesOfOne(want...),
-				); !errors.Is(
-					err,
-					backup.ErrCorrupt,
-				) {
-					t.Fatalf("CompareBlobs = %v, want ErrCorrupt", err)
+				compareErr := backup.CompareBlobs(t.Context(), staged, pagesOfOne(want...))
+				if !errors.Is(compareErr, backup.ErrCorrupt) {
+					t.Fatalf("CompareBlobs = %v, want ErrCorrupt", compareErr)
 				}
 
 				other := change(slices.Clone(want), i)
