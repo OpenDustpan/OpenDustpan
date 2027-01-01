@@ -38,11 +38,12 @@ func makeCollection(ctx context.Context, st *sqlite.Store) error {
 		return fmt.Errorf("get the namespace: %w", err)
 	}
 
+	entry := gateTestEntry("collection:create")
 	c := collection.Collection{
-		CreatedAt: time.Now(), ID: ident.NewID("col-"), Ref: collection.Ref{Namespace: "acme", Name: "payments"},
+		CreatedAt: entry.At, ID: ident.NewID("col-"), Ref: collection.Ref{Namespace: "acme", Name: "payments"},
 	}
 
-	return st.CreateCollection(ctx, c, ns.Fence(), gateTestEntry("collection:create"))
+	return st.CreateCollection(ctx, c, ns.Fence(), entry)
 }
 
 // remakeCollection deletes the collection payments and makes a new one with the name.
@@ -72,10 +73,11 @@ func remakeStack(ctx context.Context, st *sqlite.Store) error {
 		return fmt.Errorf("parse the stack: %w", err)
 	}
 
-	now := time.Now()
+	entry := gateTestEntry("unit:delete")
+	now := entry.At
 
 	err = st.ForceDeleteStack(ctx, ref, ns.Fence(), inventory.Deletion{
-		Entry: gateTestEntry("unit:delete"), PurgeAfter: now.Add(time.Hour),
+		Entry: entry, PurgeAfter: now.Add(time.Hour),
 	})
 	if err != nil {
 		return fmt.Errorf("delete the stack: %w", err)

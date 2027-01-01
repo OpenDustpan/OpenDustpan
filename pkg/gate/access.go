@@ -213,7 +213,8 @@ func (s *Service) refusePrincipal(ctx context.Context, call AccessCall, how reco
 		},
 	}
 
-	for _, l := range limits {
+	for i := range limits {
+		l := &limits[i]
 		lc.answer.Diagnostics = append(lc.answer.Diagnostics, Diagnostic{
 			Policy: l.PolicyID(), Message: ErrPrincipalUnsupported.Error(),
 		})
@@ -222,7 +223,8 @@ func (s *Service) refusePrincipal(ctx context.Context, call AccessCall, how reco
 	v := lc.verdict()
 	v.messages = make([]string, 0, len(limits))
 
-	for _, l := range limits {
+	for i := range limits {
+		l := &limits[i]
 		v.messages = append(v.messages, "the access limit "+l.PolicyID().String()+
 			" covers this object, and the server cannot evaluate a limit for this kind of principal yet")
 	}

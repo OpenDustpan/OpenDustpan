@@ -304,13 +304,7 @@ type ReplaceObjects[T Object] interface {
 
 // ScopeReader reads what whole scopes hold, and which object a scope names.
 type ScopeReader interface {
-	// Snapshot returns each kind of object and each setting of each scope
-	// of scopes, in one read transaction, for the evaluation of one unit.
-	// The caller gives the chain of the unit and the scopes that a change
-	// adds: a blueprint version or a profile, whose objects come from the
-	// store of that object and are empty here. It returns ErrInvalid for a
-	// zero scope.
-	Snapshot(ctx context.Context, scopes []Scope) (Config, error)
+	ConfigReader
 	// ObjectID returns the stable ID of the collection or the live unit that has the
 	// name of scope now. It returns ErrNotFound when none has it, and ErrInvalid for
 	// a scope of another level.
@@ -328,6 +322,5 @@ type Store interface {
 	PathSets() Objects[PathSet]
 	Settings() Settings
 	Records() Records
-	ConfigReader
 	ScopeReader
 }

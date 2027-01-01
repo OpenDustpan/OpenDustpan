@@ -397,8 +397,8 @@ func (s *ConfigService) anyPasses(
 	ctx context.Context, limits []AccessLimit, call AccessCall, persons []Subject,
 ) (bool, error) {
 	set := PolicySet{Schema: Schema{Version: accessSchema(), PathSets: nil}, Policies: nil}
-	for _, l := range limits {
-		set.Policies = append(set.Policies, accessLimitPolicy(l))
+	for i := range limits {
+		set.Policies = append(set.Policies, accessLimitPolicy(limits[i]))
 	}
 
 	session := probeAges(limits)

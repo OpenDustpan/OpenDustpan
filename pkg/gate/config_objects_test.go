@@ -99,9 +99,9 @@ func (r recordedLimits) Get(context.Context, gate.Scope, gate.ID) (gate.AccessLi
 func (r recordedLimits) List(_ context.Context, scope gate.Scope) ([]gate.AccessLimit, error) {
 	var out []gate.AccessLimit
 
-	for _, l := range r.store.limits {
-		if l.Scope.Key() == scope.Key() {
-			out = append(out, l)
+	for i := range r.store.limits {
+		if r.store.limits[i].Scope.Key() == scope.Key() {
+			out = append(out, r.store.limits[i])
 		}
 	}
 
