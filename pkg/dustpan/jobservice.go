@@ -1118,11 +1118,10 @@ func startsOnRunner(op job.Operation) bool {
 
 // checkRunnerTool returns job.ErrUnsupported for a tool and operation this
 // server does not start on a runner. The e2e suite drives OpenTofu and Pulumi
-// plans with their CLIs. Only OpenTofu supports apply and destroy on a runner.
+// plans with their CLIs. The server checks the apply prerequisites separately.
 func checkRunnerTool(tool string, op job.Operation) error {
 	if tool != opentofuTool && (tool != pulumiTool || op != job.OperationPlan) {
-		return fmt.Errorf("%w: this server does not start jobs of the tool %q on runners yet", job.ErrUnsupported,
-			tool)
+		return fmt.Errorf("%w: this server does not start %q jobs for %q on runners", job.ErrUnsupported, op, tool)
 	}
 
 	return nil

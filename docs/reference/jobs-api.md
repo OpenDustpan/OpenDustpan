@@ -5,7 +5,7 @@ apply, a destroy or a refresh. The jobs API lets a person or a client start a
 job, list jobs, read a job, its phases and the records of its phases, read
 the log of a phase, and approve or reject a job that waits for approval.
 
-This version starts plan jobs of OpenTofu workspaces on runners. It does not start an
+Runners start plan jobs for OpenTofu workspaces and Pulumi stacks. The server does not start an
 apply or a destroy yet, because two parts of the server are missing: the server cannot
 give the code of the job to a runner, and it cannot check the claim on the resources
 when a runner takes the apply phase. A start with the operation `apply` or `destroy` and no `edits`
@@ -13,9 +13,8 @@ fails with 422 and the code `job.no-source`, and the server writes a denied audi
 The message and the entry name each missing part. The server does the same check when a
 runner claims a phase, so an apply job that is in the database already fails at the
 claim. A start with the operation `refresh`
-fails with 422 and the code `job.unsupported`. This version does not start jobs of a Pulumi stack yet, because no
-runner runs the Pulumi CLI: a start for a stack fails with 422 and the code
-`job.unsupported`, and the server writes a denied audit entry. To cancel a
+fails with 422 and the code `job.unsupported`. For a Pulumi stack, the runner supports
+only a plan. The preview goes to the step log. To cancel a
 job, see [Cancel a job](../guides/job-cancel.md). The [drift API](drift-api.md) starts a drift
 check, which is a job with the operation `refresh` and the purpose `drift-check`.
 The job document has the field `purpose` for such a job.
@@ -75,7 +74,7 @@ steps or the profile of a job. The server sets them.
 
 | Field | Content |
 | --- | --- |
-| `unit` | `tool` (`opentofu`) and `name`: the workspace to plan. The name has no control character. A start with the tool `pulumi` fails with 422 and the code `job.unsupported`. |
+| `unit` | `tool` (`opentofu` or `pulumi`) and `name` of the workspace or stack to plan. For a stack, use `project/stack`. The name has no control character. |
 | `operation` | `plan`. The server checks the action for `apply`, `destroy` and `refresh` before it refuses them with 422. The code is `job.no-source` for `apply` and `destroy` with no `edits`, and `job.unsupported` for `refresh`. An unknown operation gives 400 `job.invalid`. |
 | `pool` | Optional. The name of a runner pool of the namespace. The pool runs jobs, not sweeps. With no pool, the server uses the only pool of the namespace that runs jobs. With no such pool, the start fails with 409 `runner.pool-required`. With more than one and no selection, it fails with 422 `job.unsupported`. A request that names a pool also needs `namespace:manage-runners` on the namespace. |
 | `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a full commit ID of 40 or 64 lowercase hex digits. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A request that names a `connection` also needs `namespace:use-git-host-connection`. A caller without a permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. A request that names another one gets the same 403 as a refused workspace. The server checks `namespace:use-git-host-connection` on the namespace, not on one connection. With a `connection`, the server [fixes the commit of the job](#the-commit-of-a-job) at the start. |
@@ -153,7 +152,7 @@ API can set them.
 The server does not decide the steps from the request. For an OpenTofu
 workspace, the plan steps are `tofu init -input=false` and
 `tofu plan -input=false -out=tfplan`. They change no resource. For a Pulumi
-stack, the server starts only a job with `edits` in this version. A job starts with
+stack, the runner runs `pulumi preview` for the stack of the job. A job starts with
 no profile, so a runner gives it no secrets of a profile.
 
 ### The commit of a job
@@ -712,7 +711,8 @@ steps. These two answers have a code of their own:
 
 `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` shows the stored plan of
 a job. The answer has the same form for a plan of Pulumi and for a plan of
-OpenTofu. This version starts no Pulumi jobs yet. It shows the plan of the newest plan phase, and never an older one.
+OpenTofu. It shows the plan of the newest plan phase, and never an older one.
+The default Pulumi preview writes to the step log and stores no plan for this route.
 
 The query takes `pageSize`, from 1 to 200 changes with 50 as the default, and
 `pageToken`. A page with large values can have fewer changes, so read pages until

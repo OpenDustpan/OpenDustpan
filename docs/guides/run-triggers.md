@@ -35,8 +35,7 @@ yet start a plan at its times, and a `review-request-push` trigger does not yet
 start a plan on a push. The server refuses a loop of `follows` triggers when you
 save one, so a trigger that you save now cannot make a loop later.
 
-You can save a trigger on a Pulumi stack, but the server cannot start a
-plan for that stack yet.
+A plan job for a Pulumi stack runs `pulumi preview`. Read the preview in the step log.
 
 ## Who can do what
 
@@ -273,7 +272,7 @@ minute start two jobs.
 | 409 | `trigger.fire-conflict` | See above. |
 | 409 | `job.frozen` | A change freeze of the namespace is active. |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. |
-| 422 | `job.unsupported` | The server cannot start the plan, for example for a Pulumi stack: no runner runs the Pulumi CLI yet. |
+| 422 | `job.unsupported` | The server cannot start the plan. Check that the request or the unit settings give a code location. |
 | 429 | `job.limit` | The stack or workspace has too many open jobs. |
 
 A manual lock on the unit does not make the fire fail. The job waits with the

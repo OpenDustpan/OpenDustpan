@@ -238,6 +238,36 @@ func TestServiceActionsCancelFailsClosedOnAStoreFault(t *testing.T) {
 	}
 }
 
+func TestServiceActionsCancelRetriesConflict(t *testing.T) {
+	t.Parallel()
+
+	r := cancelRig(t)
+	seeded := r.seed(nil)
+	r.store.conflicts = 1
+
+	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkCancelChange(t, r, seeded.Version+1)
+	checkCancelEntry(t, r)
+}
+
+func TestServiceActionsCancelBoundsConflicts(t *testing.T) {
+	t.Parallel()
+
+	r := cancelRig(t)
+	r.seed(nil)
+	r.store.conflicts = 6
+
+	_, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit")
+	if !errors.Is(err, job.ErrConflict) || r.store.conflicts != 1 || len(r.store.applyEntries) != 0 {
+		t.Fatalf("Cancel = %v, conflicts left = %d, entries = %v, want conflict after five tries and no entry",
+			err, r.store.conflicts, r.store.applyEntries)
+	}
+}
+
 func TestServiceActionsCancelNeedsTheFence(t *testing.T) {
 	t.Parallel()
 

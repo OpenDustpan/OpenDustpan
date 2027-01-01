@@ -46,7 +46,9 @@ type svcStore struct {
 	onCreateFailure func()
 	// applyErr fails every Apply.
 	applyErr error
-	jobs     map[job.ID]job.Job
+	// conflicts counts concurrent writes to simulate before the next Apply.
+	conflicts int
+	jobs      map[job.ID]job.Job
 	// keys holds the job of each idempotency key, as the store contract says.
 	keys map[string]job.Job
 	// keyErr fails JobOfKey.
@@ -153,6 +155,7 @@ func newSvcStore() *svcStore {
 		createErrs:       nil,
 		onCreateFailure:  nil,
 		applyErr:         nil,
+		conflicts:        0,
 		jobs:             map[job.ID]job.Job{},
 		keys:             map[string]job.Job{},
 		keyErr:           nil,
@@ -267,6 +270,14 @@ func (s *svcStore) Get(_ context.Context, id job.ID) (job.Job, error) {
 func (s *svcStore) Apply(_ context.Context, c job.Change, _ namespace.Fence, e []audit.Entry) (job.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.conflicts > 0 {
+		s.conflicts--
+		current := s.jobs[c.Job]
+		current.Version++
+		s.jobs[c.Job] = current
+		return job.Job{}, job.ErrConflict
+	}
 
 	s.applies = append(s.applies, c)
 	s.applyEntries = append(s.applyEntries, e)

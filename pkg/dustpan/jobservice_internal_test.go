@@ -732,6 +732,17 @@ func TestCheckRunnerTool(t *testing.T) {
 	}
 }
 
+func TestPlannerRefusesPulumiDriftCheck(t *testing.T) {
+	t.Parallel()
+
+	unit := testUnit(t, "pulumi", "web/prod")
+	req := driftRequest(unit)
+	_, err := jobPlanner{pools: nil, connections: nil}.Plan(t.Context(), unit, &req)
+	if !errors.Is(err, job.ErrUnsupported) || !strings.Contains(err.Error(), "refresh") {
+		t.Fatalf("Plan(pulumi, drift-check) = %v, want a refusal that names refresh", err)
+	}
+}
+
 func TestPlannerPulumiStackChecksLocation(t *testing.T) {
 	t.Parallel()
 
