@@ -155,6 +155,7 @@ func (w *startWorld) newJob(t *testing.T, commit, key string) *job.Job {
 		StateChangedAt: time.Time{},
 		Intent:         nil,
 		Cleanup:        nil,
+		NoPush:         nil,
 	}
 }
 

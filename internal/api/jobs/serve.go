@@ -77,6 +77,7 @@ type jobResponse struct {
 	WriteBack *writeBackResponse `json:"writeBack,omitempty"`
 	Notice    string             `json:"notice,omitempty"`
 	Delivery  *deliveryResponse  `json:"delivery,omitempty"`
+	Push      *pushResponse      `json:"push,omitempty"`
 	Cleanup   *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed    *closedResponse    `json:"closed,omitempty"`
 	// Restored is the mark of the restore that rolled the job back.
@@ -381,6 +382,15 @@ type cleanupResponse struct {
 	Branch string    `json:"branch"`
 	Reason string    `json:"reason,omitempty"`
 	At     time.Time `json:"at"`
+}
+
+// pushResponse is what the server knows about the direct push of an ended job that has no
+// delivery. Cause and At are there only for a push that made no commit.
+type pushResponse struct {
+	Result string     `json:"result"`
+	Cause  string     `json:"cause,omitempty"`
+	Reason string     `json:"reason"`
+	At     *time.Time `json:"at,omitempty"`
 }
 
 type closedResponse struct {
@@ -714,6 +724,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		WriteBack:          writeBackOf(j),
 		Notice:             "",
 		Delivery:           deliveryOf(j.Delivery),
+		Push:               pushOf(j),
 		Cleanup:            cleanupOf(j),
 		Closed:             nil,
 		Verification:       string(j.Verification),
@@ -732,13 +743,13 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	}
 
 	fillStartAction(j, &out)
-
-	fillJobDetails(j, &out)
+	addJobDetails(j, &out)
 
 	return out
 }
 
-func fillJobDetails(j *job.Job, out *jobResponse) {
+// addJobDetails sets the optional fields of out from j.
+func addJobDetails(j *job.Job, out *jobResponse) {
 	if m := j.Restored; m != nil {
 		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}
 	}
@@ -800,6 +811,20 @@ func verificationNoteOf(j *job.Job) job.VerificationNote {
 	}
 
 	return *j.VerificationNote
+}
+
+func pushOf(j *job.Job) *pushResponse {
+	result, reason, ok := j.PushResult()
+	if !ok {
+		return nil
+	}
+
+	out := pushResponse{Result: string(result), Cause: "", Reason: reason, At: nil}
+	if n := j.NoPush; n != nil {
+		out.Cause, out.At = string(n.Cause), timeOrNil(n.At)
+	}
+
+	return &out
 }
 
 func cleanupOf(j *job.Job) *cleanupResponse {

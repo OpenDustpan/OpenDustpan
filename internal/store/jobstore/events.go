@@ -70,6 +70,10 @@ func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now t
 		return err
 	}
 
+	if err := job.RecordNoPush(next, c, now); err != nil {
+		return fmt.Errorf("record a push with no commit: %w", err)
+	}
+
 	markReported(next, c.End, now)
 
 	//nolint:exhaustive // Every event that is not listed changes the state only.

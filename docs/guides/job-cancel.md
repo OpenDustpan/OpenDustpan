@@ -59,9 +59,32 @@ Read `state` in the response.
 | `canceling` | Wait and read the job again. |
 | `canceled` | The job stopped, and the server has no record of a step that changes resources. The runner sends these records. If the job was running, `reason` names the person who canceled it and the time. A canceled plan job can still show a plan. The server stores a plan only when it is complete. For a job that writes config values to git, read `cleanup` to see if its branch stays. |
 | `succeeded` | The change finished before the runner saw the request. Check the result. |
-| `failed` | A change began: a step that changes resources, a direct push, or the open of a pull request or merge request. Or the server has no record that shows that none began. Read `reason`. When the server does not know if a push or a request arrived, `reason` says so and tells you what to search for. Check the job logs and the resources before you retry. |
+| `failed` | A change began: a step that changes resources, a direct push, or the open of a pull request or merge request. Or the server has no record that shows that none began. A direct push does not count when `push.result` is `not-made`. Read `reason`. When the server does not know if a push or a request arrived, `reason` says so and tells you what to search for. Check the job logs and the resources before you retry. |
 | `rejected` | A person closed the pull request or merge request, or merged it without the change of the job. The `reason` says which. |
 | `awaiting-state` | The job already delivered its commit. If its pull request or merge request is not merged, you can send the cancel request again. Otherwise, wait for the state version and read the job again. |
+
+### Read the result of a direct push
+
+A job that writes config values directly to a branch can stop after its push
+began. Read `push` in the response:
+
+| `push.result` | State | What to do |
+| --- | --- | --- |
+| `not-made` | `canceled`, or `failed` when nobody canceled the job | The job made no commit. You can send the edit again. `push.reason` tells why. |
+| `not-known` | `failed` or `expired` | The commit can be on the branch. Search the branch for the trailer that `push.reason` names before you send the edit again. |
+
+The server says `not-made` only when it knows the answer to each call that it
+made for the commit. These cases stay `not-known`, also when the branch has no
+commit of the job:
+
+- **The Git host gave no clear answer.** The commit can still arrive for up to
+  30 minutes after the push began. The job ends before that, and the server does
+  not look again.
+- **The server stopped during the push.** After a crash or a restart, the server does
+  not know what the earlier call did.
+- **The search of the branch failed.** The server searches after each refusal. A
+  search with an error or with too many commits proves nothing. An empty search
+  proves nothing when the connection can no longer read the branch.
 
 ## What the job can still do
 

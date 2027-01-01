@@ -348,6 +348,12 @@ type verificationNoteBody struct {
 	Reason string `json:"reason"`
 }
 
+type noPushBody struct {
+	Cause string    `json:"cause"`
+	Token int64     `json:"token"`
+	At    time.Time `json:"at"`
+}
+
 type stateVersionBody struct {
 	Unit      unitBody  `json:"unit"`
 	VersionID string    `json:"versionID"`
@@ -382,6 +388,7 @@ type jobBody struct {
 	BreakGlass       *breakGlassBody       `json:"breakGlass"`
 	Trigger          *triggerBody          `json:"trigger,omitempty"`
 	Intent           *intentBody           `json:"intent,omitempty"`
+	NoPush           *noPushBody           `json:"noPush,omitempty"`
 	Delivery         *deliveryBody         `json:"delivery"`
 	Cleanup          *cleanupBody          `json:"cleanup,omitempty"`
 	Closed           *stateVersionBody     `json:"closed"`
@@ -1109,19 +1116,19 @@ func encodePhases(j *job.Job) ([]phaseBody, error) {
 // encodeBody returns the JSON body of j.
 func encodeBody(j *job.Job) (string, error) {
 	b := jobBody{
-		Spec:             encodeSpec(&j.Spec),
-		Reason:           j.Reason,
-		WaitsFor:         j.WaitsFor,
-		Phases:           nil,
-		StartedBy:        j.StartedBy,
-		StartedByID:      j.StartedByID,
-		StartedWith:      string(j.StartedWith),
-		Source:           string(j.Source),
-		Agent:            j.Agent,
-		AgentMode:        string(j.AgentMode),
-		BreakGlass:       nil,
-		Trigger:          nil,
-		Intent:           nil,
+		Spec:        encodeSpec(&j.Spec),
+		Reason:      j.Reason,
+		WaitsFor:    j.WaitsFor,
+		Phases:      nil,
+		StartedBy:   j.StartedBy,
+		StartedByID: j.StartedByID,
+		StartedWith: string(j.StartedWith),
+		Source:      string(j.Source),
+		Agent:       j.Agent,
+		AgentMode:   string(j.AgentMode),
+		BreakGlass:  nil,
+		Trigger:     nil,
+		Intent:      nil, NoPush: nil,
 		Delivery:         nil,
 		Cleanup:          nil,
 		Closed:           encodeStateVersion(j.Closed),
@@ -1140,6 +1147,25 @@ func encodeBody(j *job.Job) (string, error) {
 		return "", err
 	}
 
+	fillOptionalBody(j, &b)
+
+	// Defense in depth: the decode checks each stored body again. This check
+	// stays so that a write of an unknown value fails at the write and never
+	// stores a row that cannot decode.
+	if err = checkWrite(&b); err != nil {
+		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
+	}
+
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
+	}
+
+	return string(raw), nil
+}
+
+// fillOptionalBody sets the optional fields of b from j.
+func fillOptionalBody(j *job.Job, b *jobBody) {
 	if j.BreakGlass != nil {
 		bg := breakGlassBody(*j.BreakGlass)
 		b.BreakGlass = &bg
@@ -1161,23 +1187,13 @@ func encodeBody(j *job.Job) (string, error) {
 		b.Intent = &in
 	}
 
+	if n := j.NoPush; n != nil {
+		b.NoPush = &noPushBody{Cause: string(n.Cause), Token: n.Token, At: n.At}
+	}
+
 	if c := j.Cleanup; c != nil {
 		b.Cleanup = &cleanupBody{State: string(c.State), Reason: c.Reason, At: c.At}
 	}
-
-	// Defense in depth: the decode checks each stored body again. This check
-	// stays so that a write of an unknown value fails at the write and never
-	// stores a row that cannot decode.
-	if err = checkWrite(&b); err != nil {
-		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
-	}
-
-	raw, err := json.Marshal(b)
-	if err != nil {
-		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
-	}
-
-	return string(raw), nil
 }
 
 // checkWrite returns an error that wraps job.ErrInvalid for a body that the decode
@@ -1333,7 +1349,7 @@ var (
 	// errBodyTrigger reports a body that holds a trigger reference that is
 	// not valid.
 	errBodyTrigger = errors.New(backup.ReasonBodyTrigger)
-	// errBodyCleanup reports a body that holds an intent or a cleanup that is
+	// errBodyCleanup reports a body that holds an intent, a record of no push or a cleanup that is
 	// not valid.
 	errBodyCleanup = errors.New(backup.ReasonBodyCleanup)
 	// errBodyVerification reports a body that holds a verification note that does
@@ -1493,8 +1509,9 @@ func decodeVerificationNote(b *jobBody, j *job.Job) error {
 	return nil
 }
 
-// decodeCleanup sets the intent and the cleanup of j. A stored row is
-// untrusted: a restore or another version may have written it, and the cleanup
+// decodeCleanup sets the intent, the record of no push and the cleanup of j. The caller
+// sets the spec, state, current phase, phases and delivery of j first. A stored row
+// is untrusted: a restore or another version may have written it, and the cleanup
 // deletes the branch that the intent names.
 func decodeCleanup(b *jobBody, j *job.Job) error {
 	if b.Intent != nil {
@@ -1504,6 +1521,16 @@ func decodeCleanup(b *jobBody, j *job.Job) error {
 		}
 
 		j.Intent = &in
+	}
+
+	if n := b.NoPush; n != nil {
+		j.NoPush = &job.NoPush{Cause: job.NoPushCause(n.Cause), Token: n.Token, At: n.At}
+	}
+
+	// Defense in depth: RecordNoPush checks the record at its write. This check stays so
+	// that a changed row cannot hide a push that can be on the branch.
+	if err := j.ValidateNoPush(); err != nil {
+		return fmt.Errorf("decode job %s: %w: no push", j.ID, errBodyCleanup)
 	}
 
 	if b.Cleanup != nil {

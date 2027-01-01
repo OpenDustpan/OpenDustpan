@@ -321,6 +321,7 @@ func testClaimHoldHostile(t *testing.T, h Harness) {
 				Avoid:         nil,
 				Failure:       durable.Failure{Message: "", Final: false, RetryAfter: 0},
 				UnstoredState: nil,
+				NoPush:        "",
 			}
 		}
 

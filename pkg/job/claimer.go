@@ -397,6 +397,7 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 				Avoid:         nil,
 				Failure:       durable.Failure{Message: pe.reason, Final: true, RetryAfter: 0},
 				UnstoredState: nil,
+				NoPush:        "",
 			}
 
 			return pe, nil
@@ -455,6 +456,7 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 				Avoid:         nil,
 				Failure:       durable.Failure{Message: why, Final: true, RetryAfter: 0},
 				UnstoredState: nil,
+				NoPush:        "",
 			},
 		}
 	}
@@ -478,6 +480,7 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 			Avoid:         nil,
 			Failure:       noFailure(),
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 	}
 }
@@ -711,7 +714,7 @@ func (c *DurableClaimer) finishEnd(ctx context.Context, j *Job, pc PhaseClaim, o
 			operation: OperationEnd{
 				Claim:   pc.Claim,
 				Kind:    EndComplete,
-				Refusal: "", Reported: true, LeaseLost: o.LeaseLost,
+				Refusal: "", Reported: true, LeaseLost: o.LeaseLost, NoPush: "",
 				Delay:   0,
 				Avoid:   nil,
 				Failure: noFailure(), UnstoredState: o.UnstoredState,
@@ -731,7 +734,7 @@ func (c *DurableClaimer) finishEnd(ctx context.Context, j *Job, pc PhaseClaim, o
 		operation: OperationEnd{
 			Claim:   pc.Claim,
 			Kind:    EndFail,
-			Refusal: "", Reported: true, LeaseLost: o.LeaseLost,
+			Refusal: "", Reported: true, LeaseLost: o.LeaseLost, NoPush: "",
 			Delay:         0,
 			Avoid:         nil,
 			Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
@@ -1139,6 +1142,7 @@ func (c *DurableClaimer) claimOnce(
 				Avoid:         nil,
 				Failure:       durable.Failure{Message: why, Final: true, RetryAfter: 0},
 				UnstoredState: nil,
+				NoPush:        "",
 			},
 		}
 
@@ -1227,6 +1231,7 @@ func noPhaseEnd(op *durable.Operation) phaseEnd {
 			Avoid:         nil,
 			Failure:       noFailure(),
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 	}
 }
@@ -1241,6 +1246,7 @@ func refusedPhase(op *durable.Operation, reason string, e audit.Entry) phaseEnd 
 			Reported: false, LeaseLost: false, Refusal: "", Delay: 0, Avoid: nil,
 			Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 		entries: []audit.Entry{e},
 	}
@@ -1570,6 +1576,7 @@ func (c *DurableClaimer) stoppedClaim(op *durable.Operation, j *Job, refusal err
 			Avoid:         nil,
 			Failure:       noFailure(),
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 	}
 	reason := reasonHeldFrozen
@@ -1615,6 +1622,7 @@ func (c *DurableClaimer) blockedClaim(op *durable.Operation, j *Job, refusal err
 			Claim: op.Claim, Kind: EndFail, Reported: false, LeaseLost: false, Refusal: "", Delay: 0, Avoid: nil,
 			Failure:       durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 			UnstoredState: nil,
+			NoPush:        "",
 		},
 		entries: []audit.Entry{c.blockEntry(j, reason)},
 	}
