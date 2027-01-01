@@ -43,11 +43,16 @@ func (s *plannerStarter) StartOnce(ctx context.Context, a job.Actor, req job.Sta
 
 func plannerHandler(t *testing.T, w *housekeepingWorld, r *rig, starter job.Starter) http.Handler {
 	t.Helper()
+	return makePlannerHandler(t, plannerConfig(t, w, r, starter))
+}
+
+func plannerConfig(t *testing.T, w *housekeepingWorld, r *rig, starter job.Starter) jobs.Config {
+	t.Helper()
 	ns, err := namespace.NewService(namespace.Config{Store: w.store, Now: nil, Installation: "test-region"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := jobs.NewHandler(jobs.Config{
+	return jobs.Config{
 		Idempotency: nil,
 
 		Edits:      nil,
@@ -79,7 +84,12 @@ func plannerHandler(t *testing.T, w *housekeepingWorld, r *rig, starter job.Star
 		UnstoredInstaller: nil,
 		LastDurable:       nil,
 		StateGuard:        nil,
-	})
+	}
+}
+
+func makePlannerHandler(t *testing.T, cfg jobs.Config) http.Handler {
+	t.Helper()
+	h, err := jobs.NewHandler(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

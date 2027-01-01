@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/pagetoken"
 	"opendustpan.org/opendustpan/internal/plansummary"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -200,6 +201,15 @@ func (h *Handler) getPlanSummary(w http.ResponseWriter, r *http.Request, p ident
 		return h.readPlanPage(ctx, t, plan, page, reader.Summarize)
 	})
 	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// Defense in depth: the route checks access before it opens the plan.
+	// A grant can lapse while the server reads and encodes the page.
+	rt := h.planSummaryRoute()
+	if err = h.authorizeRow(r.WithContext(access.WithoutRequestCache(ctx)), p, t, &rt); err != nil {
 		h.writeError(ctx, w, err)
 
 		return

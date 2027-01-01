@@ -605,7 +605,9 @@ func (s *service) Get(ctx context.Context, a Actor, id ID) (Job, error) {
 		return Job{}, fmt.Errorf("get job: %w", err)
 	}
 
-	err = s.authorizer.Authorize(ctx, a.Principal, ActionJobRead, j.Spec.Unit)
+	// Defense in depth: the caller can lose group membership while the store
+	// reads the job. Do not rely on the access cache of the route.
+	err = s.authorizer.Authorize(s.freshAccess(ctx), a.Principal, ActionJobRead, j.Spec.Unit)
 
 	switch {
 	case err == nil:

@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -169,5 +171,105 @@ func TestPlannerRetryWithAnotherStarterID(t *testing.T) {
 	if created || j.ID != "" || !errors.Is(err, identity.ErrDenied) || len(r.store.creates) != 1 ||
 		len(r.store.jobs) != 0 {
 		t.Fatalf("replacement created %v, attempts %d, error %v", created, len(r.store.creates), err)
+	}
+}
+
+func TestPlannerGrantRemovedKeepsJobRefusesReads(t *testing.T) {
+	t.Parallel()
+	for _, group := range []bool{false, true} {
+		world := plannerWorld
+		if group {
+			world = groupPlannerWorld
+		}
+		w := world(t)
+		r, unlock := lockedPlanner(t, w)
+		jobs := w.store.Jobs()
+		ctx := access.WithRequestCache(t.Context())
+		ada := actorOf("ada")
+		j, err := r.svc.Start(ctx, ada, r.plan("queued"))
+		if err != nil || j.State != job.StateQueued || j.Wait != job.WaitLocked {
+			t.Fatalf("queue = %s, wait %s, error %v", j.State, j.Wait, err)
+		}
+		if got, readErr := r.svc.Get(ctx, ada, j.ID); readErr != nil || got.ID != j.ID {
+			t.Fatalf("read before removal = %s, %v", got.ID, readErr)
+		}
+		removePlannerAccess(t, w, group, r.now)
+		if got, readErr := r.svc.Get(ctx, ada, j.ID); !errors.Is(readErr, job.ErrNotFound) || got.ID != "" {
+			t.Errorf("group %t: read after removal = %s, %v", group, got.ID, readErr)
+		}
+		if got, readErr := jobs.Get(ctx, j.ID); readErr != nil || got.State != job.StateQueued ||
+			got.Version != j.Version || got.Wait != j.Wait || got.StartedByID != "prn-ada" {
+			t.Fatal("the read changed the queued job")
+		}
+		checkQueuedSummary(t, w, r, j.ID)
+		unlock()
+		checkPlannerDispatch(t, w, j.ID)
+	}
+}
+
+func removePlannerAccess(t *testing.T, w *housekeepingWorld, group bool, at time.Time) {
+	t.Helper()
+	if !group {
+		w.revoke(t, identity.NamespaceObject("acme"), access.RolePlanner)
+		return
+	}
+	entry := storetest.ServerChange(at, "group:grp-planners")
+	if err := w.store.RemoveMember(t.Context(), "grp-planners", "prn-ada", entry); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type plannerFences struct{ job.NamespaceReader }
+
+func (f plannerFences) Fence(ctx context.Context, name namespace.Name) (namespace.Fence, error) {
+	ns, err := f.GetNamespace(ctx, name)
+	return ns.Fence(), err
+}
+
+func lockedPlanner(t *testing.T, w *housekeepingWorld) (*rig, func()) {
+	t.Helper()
+	fences := plannerFences{w.store}
+	fence, err := fences.Fence(t.Context(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	unit := createNetworkWorkspace(t, w.store, fence, now)
+	target := manuallock.NamespaceTarget("acme")
+	lock := manuallock.Lock{Since: now, Target: target, Holder: "admin", Reason: "maintenance"}
+	entry := freezeEntry(unit)
+	entry.At, entry.Action, entry.Object, entry.Subject = now, "namespace:lock", target.String(), lock.Holder
+	if err = w.store.PutLock(t.Context(), lock, fence, entry); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, func(cfg *job.ServiceConfig, fixture *rig) {
+		fixture.unit, fixture.now = unit, now
+		cfg.Units = svcUnits{unit: unit, err: nil, other: nil, byID: nil}
+		cfg.Authorizer, cfg.Fences, cfg.Store = w.authz, fences, w.store.Jobs()
+		cfg.Principals = dustpan.NewJobApprovalReaders(w.store).Principals
+	})
+	return r, func() {
+		entry.Action = "namespace:unlock"
+		if _, unlockErr := w.store.ForceRemoveLock(t.Context(), target, fence, entry); unlockErr != nil {
+			t.Fatal(unlockErr)
+		}
+	}
+}
+
+func checkPlannerDispatch(t *testing.T, w *housekeepingWorld, id job.ID) {
+	t.Helper()
+	jobs := w.store.Jobs()
+	reconciler, err := job.NewReconciler(reconcilerConfig(func(c *job.ReconcilerConfig) {
+		c.Store, c.Namespaces, c.Authorizer = jobs, w.store, w.authz
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = reconciler.DispatchQueued(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := jobs.Get(t.Context(), id)
+	if err != nil || got.State != job.StateDispatched || got.StartedByID != "prn-ada" || got.Spec.Operation != job.OperationPlan {
+		t.Fatalf("dispatch = %s, error %v", got.State, err)
 	}
 }
