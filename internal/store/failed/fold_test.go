@@ -70,6 +70,7 @@ func checkOrders(t *testing.T, want failed.Result, ends ...failed.End) {
 		t.Helper()
 		if start == len(ends) {
 			check(t, want, ends...)
+			checkReplay(t, ends)
 			return
 		}
 		for i := start; i < len(ends); i++ {
@@ -131,13 +132,17 @@ func TestTies(t *testing.T) {
 	a := failed.FromJob(&j)
 	collision := failed.FromUpdate(&s, &u)
 	want := failed.Result{Change: failed.Change{ID: "job-a", Job: true}, EndMS: 30, Failed: false}
-	check(t, want, a, collision)
-	check(t, want, collision, a)
+	checkOrders(t, want, a, collision)
 	u.ID = "job-b"
 	b := failed.FromUpdate(&s, &u)
 	later := failed.Result{Change: failed.Change{ID: "job-b", Job: false}, EndMS: 30, Failed: true}
-	check(t, later, b, a)
-	check(t, later, a, b)
+	checkOrders(t, later, b, a)
+	checkOrders(t, later, collision, b, a)
+
+	// A linked failure at the same millisecond belongs to the job.
+	u.JobID = "job-a"
+	want.Failed = true
+	checkOrders(t, want, a, failed.FromUpdate(&s, &u))
 }
 
 func TestCancelAndLoss(t *testing.T) {
@@ -249,15 +254,11 @@ func TestDamagedEvidence(t *testing.T) {
 // stored winner merged with the changed identity must equal the rebuild of all.
 func TestMergeEqualsRebuild(t *testing.T) {
 	t.Parallel()
-	type named struct {
-		id  string
-		end failed.End
-	}
-	var ends []named
+	var ends []failed.End
 	add := func(id string, ms int64, state job.State) {
 		j := terminal(t)
 		j.ID, j.StateChangedAt, j.State = job.ID(id), time.UnixMilli(ms), state
-		ends = append(ends, named{id, failed.FromJob(&j)})
+		ends = append(ends, failed.FromJob(&j))
 	}
 	add("job-a", 10, job.StateFailed)
 	add("job-b", 20, job.StateSucceeded)
@@ -265,30 +266,10 @@ func TestMergeEqualsRebuild(t *testing.T) {
 	add("job-c", 30, job.StateFailed)
 	add("job-b", 30, job.StateFailed)
 	add("job-d", 5, job.StateFailed)
-	winner := func(of ...failed.End) failed.Result {
-		r, err := failed.Winner("ns-a", "stk-a", of...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	replay := func() {
-		var stored failed.Result
-		all := make([]failed.End, 0, len(ends))
-		byID := map[string][]failed.End{}
-		for i, e := range ends {
-			all = append(all, e.end)
-			byID[e.id] = append(byID[e.id], e.end)
-			stored = failed.Merge(stored, winner(byID[e.id]...))
-			if want := winner(all...); stored != want {
-				t.Fatalf("after %d ends: stored %+v, rebuild %+v", i+1, stored, want)
-			}
-		}
-	}
 	var permute func(int)
 	permute = func(start int) {
 		if start == len(ends) {
-			replay()
+			checkReplay(t, ends)
 			return
 		}
 		for i := start; i < len(ends); i++ {
@@ -374,4 +355,85 @@ func TestInvalidEvidence(t *testing.T) {
 	reject(failed.FromUpdate(&s, &u))
 	u.ID, u.EndedAt = "update-a", time.Time{}
 	reject(failed.FromUpdate(&s, &u))
+}
+
+// checkReplay compares a streaming rebuild with the writer that rereads
+// only the changed identity and with a fresh rebuild of each prefix.
+func checkReplay(t *testing.T, ends []failed.End) {
+	t.Helper()
+	fold, err := failed.NewFold("ns-a", "stk-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored failed.Result
+	rows := make(map[failed.Change][]failed.End)
+	for i, end := range ends {
+		got, err := fold.Add(end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		single, err := failed.Winner("ns-a", "stk-a", end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := single.Change
+		rows[key] = append(rows[key], end)
+		changed, err := failed.Winner("ns-a", "stk-a", rows[key]...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored = failed.Merge(stored, changed)
+		check(t, got, ends[:i+1]...)
+		if stored != got {
+			t.Fatalf("end %d (%+v): stored %+v, rebuild %+v", i+1, single, stored, got)
+		}
+	}
+}
+
+func TestWinnerAloneLosesFailure(t *testing.T) {
+	t.Parallel()
+	j := terminal(t)
+	s, u := update()
+	first, last := failed.FromUpdate(&s, &u), failed.FromJob(&j)
+	j.ID, j.StateChangedAt = "job-b", time.UnixMilli(20)
+	middle := failed.FromJob(&j)
+	var stored failed.Result
+	for _, end := range []failed.End{first, middle, last} {
+		single, err := failed.Winner("ns-a", "stk-a", end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored = failed.Merge(stored, single)
+	}
+	if stored.Failed {
+		t.Fatal("expected the winner alone to lose the first failure")
+	}
+	stored.Failed = true
+	check(t, stored, first, middle, last)
+}
+
+func TestFoldRejectsForeignEnd(t *testing.T) {
+	t.Parallel()
+	j := terminal(t)
+	var ignored failed.End
+	var zero failed.Fold
+	if _, err := zero.Add(ignored); !errors.Is(err, failed.ErrEvidence) {
+		t.Fatal("accepted an end without a bound unit")
+	}
+	fold, err := failed.NewFold("ns-a", "stk-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := fold.Add(failed.FromJob(&j))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.NamespaceID, j.State = "ns-b", job.StateFailed
+	var empty failed.Result
+	if got, err := fold.Add(failed.FromJob(&j)); !errors.Is(err, failed.ErrEvidence) || got != empty {
+		t.Fatal("accepted foreign end or returned a partial result")
+	}
+	if got, err := fold.Add(ignored); err != nil || got != want {
+		t.Fatalf("after refusal: got %+v, %v, want %+v", got, err, want)
+	}
 }

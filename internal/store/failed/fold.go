@@ -140,35 +140,63 @@ func Merge(stored, folded Result) Result {
 	return stored
 }
 
-// Winner combines all ends of each change before comparing changes.
-// Keeping only the previous winner would lose A's failure if B succeeds
-// between A's failure and A's later success.
-func Winner(ns namespace.ID, unit string, ends ...End) (Result, error) {
+// Fold rebuilds one unit from a stream of retained ends. Keep one result
+// per change, because a later end can bring a losing change back into first
+// place. Use NewFold for each unit.
+type Fold struct {
+	ns      namespace.ID
+	unit    string
+	changes map[Change]Result
+	best    Result
+}
+
+// NewFold binds a rebuild to the stable IDs of one unit.
+func NewFold(ns namespace.ID, unit string) (*Fold, error) {
 	const maxUnitIDLength = 64 // Same bound as the stored job body.
 	if _, err := namespace.ParseID(ns.String()); err != nil || !ident.ValidSlug(unit, maxUnitIDLength) {
+		return nil, ErrEvidence
+	}
+	var empty Result
+	return &Fold{ns: ns, unit: unit, changes: make(map[Change]Result), best: empty}, nil
+}
+
+// Add returns the winner so far. A refused end leaves the fold unchanged
+// and returns no result. The caller can log the error and continue.
+func (f *Fold) Add(e End) (Result, error) {
+	if f.changes == nil || e.Check(f.ns, f.unit) != nil {
 		return Result{}, ErrEvidence
 	}
-
-	results := make(map[Change]Result)
-	for _, e := range ends {
-		if err := e.Check(ns, unit); err != nil {
-			return Result{}, err
-		}
-		var ignored End
-		if e == ignored {
-			continue
-		}
-
-		r, ok := results[e.change]
-		if !ok || e.at.UnixMilli() > r.EndMS {
-			r.EndMS = e.at.UnixMilli()
-		}
-		r.Change = e.change
-		r.Failed = r.Failed || e.failed
-		results[e.change] = r
+	var ignored End
+	if e == ignored {
+		return f.best, nil
 	}
 
-	return latest(results), nil
+	// Each change can only keep or advance its time. Only this change
+	// can overtake the previous winner.
+	r := f.changes[e.change]
+	r.Change = e.change
+	r.EndMS = max(r.EndMS, e.at.UnixMilli())
+	r.Failed = r.Failed || e.failed
+	f.changes[e.change] = r
+	if r.Change == f.best.Change || r.later(f.best) {
+		f.best = r
+	}
+	return f.best, nil
+}
+
+// Winner rebuilds one unit from all its ends. It returns no partial
+// result if any end is invalid.
+func Winner(ns namespace.ID, unit string, ends ...End) (Result, error) {
+	f, err := NewFold(ns, unit)
+	if err != nil {
+		return Result{}, err
+	}
+	for _, e := range ends {
+		if _, err := f.Add(e); err != nil {
+			return Result{}, err
+		}
+	}
+	return f.best, nil
 }
 
 // Check returns ErrEvidence when Winner would refuse e for the unit. The writers
@@ -184,16 +212,6 @@ func (e End) Check(ns namespace.ID, unit string) error {
 		return ErrEvidence
 	}
 	return nil
-}
-
-func latest(results map[Change]Result) Result {
-	var best Result
-	for _, r := range results {
-		if best.Change.ID == "" || r.later(best) {
-			best = r
-		}
-	}
-	return best
 }
 
 func (r Result) later(other Result) bool {
