@@ -15,7 +15,13 @@ Only `checkUploadedPlan` produces a `checkedPlanPart` after the stored
 plaintext matches the declared size and SHA-256. A repeat upload only
 measures the part. A checked part does not establish what the plan does,
 prove where the display came from, or grant authority.
-The service checks identity and scope before staging and again at commit.
+For a team upload, `Attempt.Verify` reads both sealed objects. It checks
+the namespace ID and fence before the first read and after each close.
+The result keeps each object key, plaintext length and SHA-256 with the
+sealed size and backup checksum. Only the original attempt can retrieve
+the pair. This in-memory check cannot detect a later state write or a
+replacement after the read. Publication must check both in its transaction.
+The service must check identity and scope before staging and again at commit.
 
 ## Risks
 

@@ -94,8 +94,8 @@ func measure(s string) uploadstage.Measurement {
 }
 
 // refusal accepts only an error with no sealed metadata.
-func refusal(got uploadstage.SealedParts, err error) error {
-	if !got.Display.IsZero() || !got.Apply.IsZero() {
+func refusal(got uploadstage.VerifiedParts, err error) error {
+	if got != (uploadstage.VerifiedParts{}) {
 		return errMetadata
 	}
 	return err
@@ -115,8 +115,14 @@ func TestUploadPartsReadback(t *testing.T) {
 	first, second := measure(display), measure(apply)
 	got, err := a.Verify(t.Context(), db, r.Sealer, first, second)
 	requireOK(t, err)
-	if got.Display != blob.DigestBytes(sealedDisplay) || got.Apply != blob.DigestBytes(sealedApply) {
-		t.Error("wrong size or MD5 for stored parts")
+	partsRead, err := got.For(a)
+	requireOK(t, err)
+	wantParts := uploadstage.Parts{
+		Display: uploadstage.Part{Key: d, Plain: first, Stored: blob.DigestBytes(sealedDisplay)},
+		Apply:   uploadstage.Part{Key: p, Plain: second, Stored: blob.DigestBytes(sealedApply)},
+	}
+	if partsRead != wantParts {
+		t.Error("wrong object key, plaintext measurement or sealed digest")
 	}
 	if len(store.keys) != 2 || store.keys[0] != d || store.keys[1] != p || store.closed != 2 {
 		t.Error("expected one read and close per part")
@@ -580,4 +586,74 @@ func TestUploadPartsKeys(t *testing.T) {
 			t.Error("wrong namespace, attempt or part")
 		}
 	}
+}
+
+// afterRead simulates failover or cancellation when the store closes a part.
+type afterRead struct {
+	store  *reads
+	ns     namespace.Namespace
+	after  int
+	cancel context.CancelFunc
+}
+
+func (l afterRead) GetNamespace(context.Context, namespace.Name) (namespace.Namespace, error) {
+	if l.store.closed >= l.after {
+		if l.cancel != nil {
+			l.cancel()
+			return l.ns, nil
+		}
+		l.ns.FailoverVersion++
+	}
+	return l.ns, nil
+}
+
+func TestUploadPartsFenceDuringRead(t *testing.T) {
+	t.Parallel()
+	r, _ := fixture(t)
+	store := new(reads)
+	store.Store = r.Blobs
+	a := attempt(t, r, store)
+	for _, key := range []blob.Key{a.DisplayKey(), a.ApplyKey()} {
+		requireOK(t, r.Blobs.Put(t.Context(), key, bytes.NewReader(seal(t, r, a, key, canary))))
+	}
+	for _, after := range []int{1, 2} {
+		store.keys, store.closed = nil, 0
+		l := afterRead{store: store, ns: r.Acme, after: after, cancel: nil}
+		err := refusal(a.Verify(t.Context(), l, r.Sealer, measure(canary), measure(canary)))
+		if !exact(err, namespace.ErrFenced) || store.closed != after || len(store.keys) != after {
+			t.Errorf("failover after part %d: error %v, reads %d, closes %d", after, err, len(store.keys), store.closed)
+		}
+	}
+	store.keys, store.closed = nil, 0
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	l := afterRead{store: store, ns: r.Acme, after: 2, cancel: cancel}
+	if err := refusal(a.Verify(ctx, l, r.Sealer, measure(canary), measure(canary))); !exact(err, uploadstage.ErrRead) {
+		t.Error("accepted cancellation during the final namespace lookup")
+	}
+}
+
+func TestUploadPartsAttemptBinding(t *testing.T) {
+	t.Parallel()
+	r, db := fixture(t)
+	a := attempt(t, r, r.Blobs)
+	other := attempt(t, r, r.Blobs)
+	for _, key := range []blob.Key{a.DisplayKey(), a.ApplyKey()} {
+		requireOK(t, r.Blobs.Put(t.Context(), key, bytes.NewReader(seal(t, r, a, key, canary))))
+	}
+	got, err := a.Verify(t.Context(), db, r.Sealer, measure(canary), measure(canary))
+	requireOK(t, err)
+	var empty uploadstage.VerifiedParts
+	var absent uploadstage.Attempt
+	refuse := func(v uploadstage.VerifiedParts, target uploadstage.Attempt) {
+		t.Helper()
+		var zero uploadstage.Parts
+		parts, bindErr := v.For(target)
+		if !exact(bindErr, uploadstage.ErrInvalid) || parts != zero {
+			t.Error("expected refusal with no part metadata")
+		}
+	}
+	refuse(got, other)
+	refuse(empty, a)
+	refuse(empty, absent)
 }

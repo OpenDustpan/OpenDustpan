@@ -97,15 +97,38 @@ func (a Attempt) DisplayKey() blob.Key { return a.display }
 // ApplyKey identifies the secret saved plan. Use its full string as the sealing binding.
 func (a Attempt) ApplyKey() blob.Key { return a.apply }
 
-// SealedParts holds backup checksums of the stored bytes at the time of the
-// read. The MD5 finds copy errors. It does not prove that nobody replaced an
-// object. Only the plaintext SHA-256 measurements identify the plan contents.
-type SealedParts struct {
-	Display blob.Digest
-	Apply   blob.Digest
+// Part binds one verified plaintext to its stored object. The MD5 in Stored
+// detects backup copy errors. Only the plaintext SHA-256 identifies the content.
+type Part struct {
+	Key    blob.Key
+	Plain  Measurement
+	Stored blob.Digest
 }
 
-// Verify returns both sealed digests on success and a zero value on any
+// Parts names the display and saved plan of one upload.
+type Parts struct {
+	Display Part
+	Apply   Part
+}
+
+// VerifiedParts keeps the pair together after both reads. It proves neither
+// the plan mode nor that the display describes the saved plan.
+type VerifiedParts struct {
+	attempt Attempt
+	parts   Parts
+}
+
+// For returns copies of the display and saved plan for the attempt that verified them.
+// Defense in depth: the publication transaction must still check the live
+// owner, fence and object identities. Do not mix evidence across attempts.
+func (v VerifiedParts) For(a Attempt) (Parts, error) {
+	if a.store == nil || v.attempt != a {
+		return Parts{}, ErrInvalid
+	}
+	return v.parts, nil
+}
+
+// Verify returns both verified parts on success and a zero value on any
 // failure. The caller checks actor and reservation ownership before this
 // read and again at publication.
 // It returns ErrInvalid for a bad size, ErrMismatch for other plaintext,
@@ -116,28 +139,42 @@ func (a Attempt) Verify(
 	namespaces secret.NamespaceReader,
 	sealer secret.ItemSealer,
 	display, apply Measurement,
-) (SealedParts, error) {
+) (VerifiedParts, error) {
 	if a.store == nil || !display.valid() || !apply.valid() {
-		return SealedParts{}, ErrInvalid
+		return VerifiedParts{}, ErrInvalid
 	}
 
 	if namespaces == nil || sealer == nil {
-		return SealedParts{}, ErrRead
+		return VerifiedParts{}, ErrRead
 	}
 
-	if err := a.checkNamespace(ctx, namespaces); err != nil {
-		return SealedParts{}, err
+	if fenceErr := a.checkNamespace(ctx, namespaces); fenceErr != nil {
+		return VerifiedParts{}, fenceErr
 	}
 
 	displayDigest, err := a.check(ctx, sealer, a.display, display)
 	if err != nil {
-		return SealedParts{}, err
+		return VerifiedParts{}, err
+	}
+	// Defense in depth: failover during either read invalidates the pair.
+	// Stop before opening the saved plan or returning its hashes.
+	if fenceErr := a.checkNamespace(ctx, namespaces); fenceErr != nil {
+		return VerifiedParts{}, fenceErr
 	}
 	applyDigest, err := a.check(ctx, sealer, a.apply, apply)
 	if err != nil {
-		return SealedParts{}, err
+		return VerifiedParts{}, err
 	}
-	return SealedParts{Display: displayDigest, Apply: applyDigest}, nil
+	if fenceErr := a.checkNamespace(ctx, namespaces); fenceErr != nil {
+		return VerifiedParts{}, fenceErr
+	}
+	return VerifiedParts{
+		attempt: a,
+		parts: Parts{
+			Display: Part{Key: a.display, Plain: display, Stored: displayDigest},
+			Apply:   Part{Key: a.apply, Plain: apply, Stored: applyDigest},
+		},
+	}, nil
 }
 
 func (a Attempt) checkNamespace(ctx context.Context, namespaces secret.NamespaceReader) error {
@@ -145,6 +182,10 @@ func (a Attempt) checkNamespace(ctx context.Context, namespaces secret.Namespace
 	// in its transaction too. This check does not replace that one. It stops
 	// the read for a namespace that changed or is gone.
 	ns, err := namespaces.GetNamespace(ctx, a.fence.Namespace)
+	// A reader can return a namespace even if the request was canceled.
+	if ctx.Err() != nil {
+		return ErrRead
+	}
 	if errors.Is(err, namespace.ErrNotFound) {
 		return namespace.ErrFenced
 	}
