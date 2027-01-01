@@ -365,6 +365,13 @@ func TestSecondFactorGivesOneSession(t *testing.T) {
 			t.Fatalf("%s: session %+v, %v", m, sess, err)
 		}
 
+		// The sealer needs the nonzero generation of the stored session
+		// to make the access cookie.
+		if stored, err := g.store.GetSession(t.Context(), sess.ID); err != nil || sess.Generation == 0 ||
+			sess.Generation != stored.Generation {
+			t.Errorf("%s: generation %d, want the stored %d (%v)", m, sess.Generation, stored.Generation, err)
+		}
+
 		if g.refusals(t) != 0 {
 			t.Errorf("%s: a good factor wrote %d denial entries", m, g.refusals(t))
 		}
