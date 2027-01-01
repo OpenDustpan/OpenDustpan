@@ -8,7 +8,7 @@
 
 **A value that cannot lie.** `backup.LiveComparison` has unexported fields. `NewLiveComparison(takenAt, kinds)` and `NoLiveData(takenAt)` are the only constructors. `NewLiveComparison` refuses a negative count, an unknown kind and a kind that is there twice. `NoLiveData` has no kind. So no caller can report a zero for an installation with no live data. The decoder of the stored result uses the same constructors.
 
-**The state after the restore in one place.** `ipallow.AfterRestore(live, backup, lock)` gives the switch and the list that apply after the restore. Today it takes both from the backup and applies the lock. The warnings read only its result and the live list. After a yes to question 5 of ADR 461, it takes both from the live data, and no other code changes.
+**Effective state.** `ipallow.AfterRestore(live, backup, lock)` uses the live switch and list with the start option applied (ADR 461 decision 13). Compare backup and live ranges independently. Only the effective list can cause a warning.
 
 **Ranges, not text.** `ipallow.List` gets one method, `AllowsBeyond(other List) bool`: it reports whether the list allows an address that the other does not. It works on the merged ranges. The caller tells what an empty list means, because the scopes differ: for a namespace or a token it is all addresses, and for the installation it is no address. The two directions are two calls of the same method, so they cannot use different rules.
 
@@ -17,10 +17,10 @@
 | Moment | Restored side | Live side | Place in the step |
 | --- | --- | --- | --- |
 | Check | The staged data | The live data | At the end of the stage step, after the removal of dev data |
-| Swap, PostgreSQL | The schema that becomes live | The schema before the swap | In the swap transaction, after the last step that keeps a live end, before the drop of the old schema |
-| Swap, SQLite | The staged file | The live file, attached | In the transaction on the staged file, after the last step that keeps a live end |
+| Swap, PostgreSQL | Original staged schema | Current live schema | In the swap transaction before applying preservation rules |
+| Swap, SQLite | Original staged file | Current live file, attached | In the same transaction before applying preservation rules |
 
-The count at the end of the swap is exact also for an access that somebody ended in maintenance mode: that end stays, so it does not count.
+Keep the counts in that transaction and publish them only with a successful swap. A revocation during maintenance counts as a difference and stays effective. Count mismatched collection IDs even when the workspace stays in the live collection. Quarantine the membership when replacing grants. Keep the restricted repair list separate. A surviving namespace keeps its freeze. An object absent after restore loses its stop with it.
 
 The check and the swap can disagree on whether the access tables are replaced, because the setting can change between them. Each count uses the decision of its own moment. The answer holds the decision of the swap.
 
@@ -43,7 +43,7 @@ A backup is input from outside. A person who can write to the backup target can 
 | Input | The stored address of the caller must parse as an address, or be empty | An input with a text that is not an address |
 | Authorization | The route needs `server:restore`, as today | A caller without it gets 403 and no count |
 
-The counts tell a holder of `server:restore` how many tokens, grants and rules differ. This holder can already restore the data. The answer has no name, no ID, no address and no value. The warnings never print the list or the address.
+The counts tell a holder of `server:restore` how many tokens, grants and rules differ. This holder can already restore the data. The aggregate comparison has no name, ID, address or value. Only the separate restricted repair list identifies records. The warnings never print the list or the address.
 
 ## Contract
 
@@ -92,7 +92,7 @@ CompareStaged(ctx context.Context, area StagingArea, replacesAccess bool) (LiveC
 type AllowlistPair struct{ Live, Restored AllowlistValue }
 ```
 
-The conformance suite of `RestoreStaging` runs each case on both stores.
+The conformance suite of `RestoreStaging` runs each case on both stores. Require `errors.Is(err, backup.ErrCorrupt)` (pkg/backup/backup.go:527) for each hostile constructor input (tasks.md:7) and a missing staging area (tasks.md:14). Follow the corruption check in pkg/store/storetest/portable_item_keys.go:167.
 
 ### Answer of `GET /api/dustpan/v1/restores/{id}`
 
@@ -112,28 +112,22 @@ Authorization action: `server:restore` on `@server`, as today. No new status cod
       {"scope": "namespace", "liveAllowsMore": 3, "backupAllowsMore": 0}
     ]
   },
-  "warnings": [
-    {"code": "restored-ended-records", "text": "..."},
-    {"code": "restored-without-stops", "text": "..."}
-  ]
+  "warnings": []
 }
 ```
 
 - `comparison` is missing until the check of the server is complete, and for a restore from before this change.
 - `state` is `compared` or `no-live-data`. With `no-live-data`, `kinds` and `ipAllowlists` are `[]`.
-- `ipAllowlists` holds one line for each scope that the restore replaces, also with two zeros. The counts are lists, not addresses.
+- `ipAllowlists` holds one line for each applicable scope, also with two zeros. The counts are lists, not addresses.
 - `takenAt` is `check` or `swap`. A check-only restore and a restore that failed before the swap have `check`.
-- `kinds` holds each kind that the restore replaces, in the order of the proposal, also with two zeros.
+- `kinds` holds each applicable kind, in the order of the proposal, also with two zeros.
 
 ### Texts of the warnings
 
 | Code | Text |
 | --- | --- |
-| `restored-ended-records` | "Records that ended or changed after the backup work again as the backup holds them. See the counts, and end each one again." In a check-only restore: "would work again" |
-| `restored-without-stops` | "Freezes, manual locks or gates that somebody set after the backup are gone. See the counts, and set each one again before you start the runners." In a check-only restore: "would be gone" |
-| `ip-allowlist-no-common-address` | "The IP allowlist of the backup and the live IP allowlist have no address in common. No address that can use the API now can use it after the restore. To get in again, start the server with --ip-allowlists=false. The lists stay stored and do not apply." |
-| `ip-allowlist-excludes-caller` | "The IP allowlist of the backup does not hold the address of this request. After the restore, the API refuses this address. To get in again, start the server with --ip-allowlists=false. The lists stay stored and do not apply." |
-| `ip-allowlist-excludes-everyone` | "The IP allowlist of the backup is on, and it is empty or does not decode. After the restore, the API refuses each address. To get in again, start the server with --ip-allowlists=false, then store a list." |
+| `ip-allowlist-excludes-caller` | "The effective installation list excludes the caller. Start the server with --ip-allowlists=false to disable enforcement temporarily." |
+| `ip-allowlist-excludes-everyone` | "The effective installation IP allowlist is on, and it is empty or does not decode. After the restore, the API refuses each address. To get in again, start the server with --ip-allowlists=false, then store a list." |
 
 ### When each allowlist warning applies
 
@@ -143,7 +137,6 @@ The first row that is true gives the one warning. "After" is the result of `ipal
 | --- | --- |
 | The switch is off after | None |
 | The list after is empty or does not decode | `ip-allowlist-excludes-everyone` |
-| The live switch is on, the live list decodes and is not empty, and the two lists have no address in common | `ip-allowlist-no-common-address` |
 | The list after does not hold the address of the caller, or the address is unknown | `ip-allowlist-excludes-caller` |
 | Otherwise | None |
 
@@ -156,10 +149,10 @@ Action `restore:compare-with-live-data`, object `@server`, actor the server, wit
 ### Output of `opendustpan restore`
 
 ```text
-ended after the backup, works again: 1 output-sharing-rules, 2 triggers
-set after the backup, gone: 2 freezes
+ended or changed since the backup: 1 output-sharing-rules, 2 triggers
+set since the backup: 2 freezes
 IP allowlists: the backup allows more in 1 installation; the live data allows more in 3 namespaces
 to see the live addresses, you need server:read-settings; for a namespace, namespace:read-settings and namespace:manage-ip-allowlist
 ```
 
-With `--check-only`, "would work again" and "would be gone". With no live data: `compared with the live data: not possible, the installation was empty`. The command prints each warning when it first appears in the answer, so the lines of the check come before the swap.
+Use the same labels with `--check-only`. With no live data print `compared with the live data: not possible, the installation was empty`. Print each warning when it first appears.

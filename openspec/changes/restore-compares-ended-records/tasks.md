@@ -11,10 +11,10 @@ Each scenario of the delta spec names its test. Write the test first, and show i
 ## 2. Stores
 
 - [ ] 2.1 `internal/store/restorecompare`: the kinds with their conditions, and the one read. Check: `TestEachKindHasACase` fails when a kind has no conformance case.
-- [ ] 2.2 `pkg/store/storetest`: one case for each kind with an ended, a changed and an equal record, and the case "no live data". Check: the cases pass on SQLite and PostgreSQL.
-- [ ] 2.3 `CompareStaged` in both stores, called at the end of the stage step. Check: the staged data and the live data have the same rows after the call.
-- [ ] 2.4 The count at the end of the swap in both stores. Check: a case changes the live data between the check and the swap, and the result has the count of the swap. A case ends a token in maintenance mode, and the token does not count.
-- [ ] 2.5 The length bound of a list value. Check: a case with a value of 10 MB gives `ip-allowlist-excludes-everyone`. The case fails when the bound is removed.
+- [ ] 2.2 `pkg/store/storetest`: one case for each kind with an ended, a changed and an equal record, and the case "no live data". Check: the cases pass on SQLite and PostgreSQL. `TestMissingComparisonArea` expects `backup.ErrCorrupt` on both stores.
+- [ ] 2.3 Implement `CompareStaged` in both stores at the end of staging. Check that the call changes neither live nor staged rows.
+- [ ] 2.4 Recount in the swap transaction before preservation. `TestComparisonAtSwap` verifies that a token revoked during maintenance stays revoked and counts once. `TestRetainedStops` checks a surviving freeze and a lock on a removed object. `TestCollectionMismatch` checks both access modes and the restricted repair list on both stores.
+- [ ] 2.5 Limit list reads. `TestOversizedList` skips a 10 MB backup value and checks that a valid live list causes no lockout warning. Remove the bound to see the failure. `TestInvalidListDenied` reads the denied entry for an invalid list write.
 - [ ] 2.6 The kinds and the table of ended records agree. Check: a test fails when a record that has no carry step has no kind and no reason for that.
 - [ ] 2.7 The IP allowlists of the installation, the namespaces and the tokens. Check: one conformance case for each scope and each direction, one with the same ranges in another text, one where a restore that keeps the access tables has no line for tokens, one with an empty list of a namespace (all addresses), and one with an empty list of the installation (no address).
 
@@ -29,7 +29,7 @@ Each scenario of the delta spec names its test. Write the test first, and show i
 ## 4. User path
 
 - [ ] 4.1 e2e on both databases: the four cases of the local commit 8278ecc107effe8d187d9f218f478333efc45fad (sharing rule, trigger, release, collection), each with its count in the check-only answer and in the final answer.
-- [ ] 4.2 e2e: a backup with an IP allowlist that does not hold the caller. The check-only answer has the warning. After the restore the API answers 403. After a start with `--ip-allowlists=false` it answers 200.
+- [ ] 4.2 Run `TestLiveAllowlistSurvivesRestore` on both stores with disjoint lists. Verify the range counts, no lockout warning and continued access for the live caller. A backup-only address remains denied.
 - [ ] 4.3 `docs/guides/backup-restore-upgrade.md`: what each count means, which list to compare, the IP allowlist, and the permission that shows its addresses. The section "Check the triggers and the sharing rules after a restore" uses the counts. `docs/guides/ip-allowlists.md` links to it. Check: `make docs-lint` and a test that runs each command of the section.
 - [ ] 4.4 Measure the read with 100,000 records of the largest kind on both databases. Check: the pull request has the two times.
 - [ ] 4.5 The round trip budget of a restore. Check: `go test -run RoundTrips ./internal/servertest`.

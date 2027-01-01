@@ -48,11 +48,15 @@ type Summary struct {
 
 type Registry interface {
 	// StartBackup and StartBackupClaimed also return *RestoreUncheckedError.
-	RecordBackupAttempt(ctx context.Context, f durable.StepFence, id ID, attempt string, unchecked RestoreID) error
+	RecordBackupAttempt(ctx context.Context, f durable.StepFence, id ID, attempt string, entries []audit.Entry, unchecked RestoreID) error
 	// BlockingRestore returns the restore that refuses a start now.
 	BlockingRestore(ctx context.Context) (RestoreID, bool, error)
 }
 ```
+
+Keep the audit entries and the fence rules of `pkg/backup/backup.go:623–637`. The two start signatures stay as in `pkg/backup/backup.go:596–606`. Both return `*RestoreUncheckedError` on a blocked start. Its `Error() string` describes the refusal and `Unwrap() error` returns `ErrRestoreUnchecked`. The new case in tasks.md:16 checks both with errors.As and errors.Is, the restore ID and absence of a new row on each store. `BlockingRestore` returns the zero ID, false and nil when clear. Propagate a failed read and refuse the start. The manifest case at tasks.md:12 requires `backup.ErrCorrupt` (pkg/backup/backup.go:527).
+
+Existing store checks in pkg/store/storetest/backup.go cover `ErrAlreadyRunning` and `ErrAlreadyExists` at 2437,2447, `durable.ErrClaimLost`, `audit.ErrInvalidEntry` and `durable.ErrStepDone` at 2623–2635 and `ErrNotRunning` at 2829. Keep `durable.ErrInvalid` for invalid claims (pkg/store/storetest/backup_start_claimed.go:145), `durable.ErrCanceled` and `ErrNotFound` for canceled attempts and absent rows (pkg/backup/backup.go:627–631).
 
 ### API
 
