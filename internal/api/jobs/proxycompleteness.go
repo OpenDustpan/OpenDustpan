@@ -73,8 +73,11 @@ func countLogs(logs []job.ProxyLog, now time.Time) logsCount {
 		case l.Mark != nil:
 			c.missing += l.Mark.Missing
 		case i < len(logs)-1:
-			// A later claim replaced this one, so nothing more comes.
-			c.unknown = true
+			if l.EndedPhase && !l.EndedAt.IsZero() && !now.After(l.EndedAt.Add(job.LateProxyRecords)) {
+				c.pending = true
+			} else {
+				c.unknown = true
+			}
 		case l.EndedAt.IsZero() || !now.After(l.EndedAt.Add(job.LateProxyRecords)):
 			c.pending = true
 		default:

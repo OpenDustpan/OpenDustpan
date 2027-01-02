@@ -657,10 +657,22 @@ func testProxyReplan(t *testing.T, h RecorderHarness) {
 	replan.Reason = staleReason
 
 	back := apply(t, h.Harness, f, replan)
-	again := apply(t, h.Harness, f, dispatch(&back))
+	if back.Phases[0].Operation != "" {
+		t.Fatalf("operation after the replan = %q, want none", back.Phases[0].Operation)
+	}
+
+	const (
+		beforeDispatchBatch = 1
+		afterDispatchBatch  = 2
+		afterSecondRunBatch = 3
+	)
 
 	late := proxyBatchOf(t, job.OperationApply, proxyrecord.PartRefused, proxyrecord.PartRefused)
-	mustAppendProxy(t, h, first, 1, late)
+	mustAppendProxy(t, h, first, beforeDispatchBatch, late)
+
+	back = jobOf(t, h.Harness, j.ID)
+	again := apply(t, h.Harness, f, dispatch(&back))
+	mustAppendProxy(t, h, first, afterDispatchBatch, proxyBatchOf(t, job.OperationApply, proxyrecord.PartRefused))
 
 	if err := h.Proxy.OpenProxyLog(t.Context(), first.Claim, proxyOpen(sessionTwo)); !errors.Is(err, job.ErrClaimLost) {
 		t.Fatalf("open of the run before the replan = %v, want ErrClaimLost", err)
@@ -668,16 +680,14 @@ func testProxyReplan(t *testing.T, h RecorderHarness) {
 
 	second := planWithProxy(t, h, runnerTwo, &again, proxyrecord.PartRefused, proxyrecord.PartRefused)
 
-	// The log of the first run has the batches 0 and 1.
-	const nextBatch = 2
-
-	if err := appendProxy(t, h, first, nextBatch, late); !errors.Is(err, job.ErrClaimLost) {
+	// The log of the first run has the batches 0, 1 and 2.
+	if err := appendProxy(t, h, first, afterSecondRunBatch, late); !errors.Is(err, job.ErrClaimLost) {
 		t.Fatalf("append of the first run after the end of the second = %v, want ErrClaimLost", err)
 	}
 
 	logs := proxyLogsOf(t, h, second)
 	if len(logs) != 2 || logs[0].Token != first.Claim.Claim.Token || logs[1].Token != second.Claim.Claim.Token ||
-		logs[0].Counts.Refused != 3 || logs[1].Counts.Refused != 2 {
+		logs[0].Counts.Refused != 4 || logs[1].Counts.Refused != 2 {
 		t.Fatalf("proxy logs = %+v, want one of each run with its own counts", logs)
 	}
 
