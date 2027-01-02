@@ -1358,6 +1358,8 @@ A refused entry never arrives: alert when the `size` series grows.
 A skipped entry is not in the sink: alert when that count is above zero.
 `dustpan_audit_sink_lag_seconds{sink="<name>"}` holds the age in seconds of the oldest entry the sink has not delivered yet, or 0 when the sink is up to date.
 `dustpan_audit_sink_lag_entries{sink="<name>"}` holds the count of entries the sink has not delivered yet, or 0 when the sink is up to date.
+Each process that runs the `worker` component reports the lag of the whole installation, also when another process ships the sink.
+With several processes, take the maximum, not the sum.
 Alert when either lag keeps growing: the sink falls behind.
 The metrics count 16 sinks at most. With more sinks, the server logs a warning at start.
 
@@ -1385,7 +1387,7 @@ groups:
         annotations:
           summary: An OpenDustpan audit sink refused an entry it cannot hold
       - alert: DustpanAuditSinkLagging
-        expr: dustpan_audit_sink_lag_entries > 50
+        expr: max by (sink) (dustpan_audit_sink_lag_entries) > 50
         labels:
           severity: warning
         annotations:
