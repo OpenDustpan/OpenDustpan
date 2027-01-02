@@ -12,6 +12,18 @@ Inventory shows per-unit states from several writers. This change adds the job-m
 
 ## Structure
 
+### Internal fold
+
+`NewFold` binds one namespace ID and unit ID. Each call to `Add` keeps the
+latest millisecond and any failure for the pair of source and ID. Only
+that pair can overtake the winner. A refused end returns no result and
+leaves the previous evidence intact. `Winner` uses the same fold for a
+batch and stops at the first error.
+
+This package computes results in memory. The database writers, restore
+and inventory reads below remain separate work.
+
+
 - **One rule, no database.** The package `internal/store/failed` holds the rule. An `End` has no exported field and comes only from `FromJob`, `FromUpdate`, `FromDamagedJob` or `FromUnprovenUpdate`. `Winner` folds the ends of each identity, compares the identities and refuses an end of another unit. `Merge` compares the stored winner with the fold of the identity that ended. The rebuild calls `Winner`, and the writers call `Winner` for one identity and then `Merge`. For the same evidence they give the same result. Evidence that is damaged after its end was folded is the exception, see "Damaged evidence".
 - **One writer.** Only the helper that applies the rule writes the table `unit_changes`. It takes the queries of the transaction of its caller and has no method that opens one. So no result commits without its source write.
 
