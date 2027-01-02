@@ -4,6 +4,7 @@ Status: accepted · 2026-10-13. Decision 9 changed by ADR 297: a removal disable
 
 Changed by:
 
+- ADR 491 changes decision 9: SCIM checks authority and the last administrator before it disables a person.
 - ADR 70 changes decisions 4, 9 and 11: the SCIM groups, removals and the
   sign-in settings action.
 - ADR 285 changes decision 5: a local user signs in with a passkey, a password

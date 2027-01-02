@@ -1,0 +1,267 @@
+package stack_test
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/placementtest"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
+	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
+	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/stack/stacktest"
+)
+
+const copiedState = `{"resources":[]}`
+
+// TestCopiedDatabaseKeepsNewerState proves that a server on a copy of a
+// database, with the blob store of the original, deletes no checkpoint that the
+// original wrote after the copy.
+func TestCopiedDatabaseKeepsNewerState(t *testing.T) {
+	t.Parallel()
+
+	const newer = `{"resources":[{"urn":"urn:pulumi:prod::web::newer"}]}`
+
+	ref := stack.Ref{Namespace: "acme", Project: "web", Stack: "prod"}
+	original, other, blobs := openCopiedPair(t, ref)
+
+	original.update(t, ref, newer)
+	ageFiles(t, blobs, 2*time.Hour)
+	original.requireState(t, ref, newer)
+
+	other.start(t, ref)
+	original.requireState(t, ref, newer)
+}
+
+// TestCopiedDatabaseKeepsPurgedState proves that the purge of a stack on a copy
+// of a database keeps the state of the same stack on the original.
+func TestCopiedDatabaseKeepsPurgedState(t *testing.T) {
+	t.Parallel()
+
+	ref := stack.Ref{Namespace: "acme", Project: "web", Stack: "prod"}
+	original, other, _ := openCopiedPair(t, ref)
+	original.requireState(t, ref, copiedState)
+
+	st, err := other.store.GetStack(t.Context(), ref)
+	if err != nil {
+		t.Fatalf("get stack: %v", err)
+	}
+
+	deleter, err := stack.NewService(stack.Config{
+		Store:       other.store,
+		Namespaces:  other.namespaces,
+		Now:         nil,
+		State:       other.updates,
+		Retention:   0,
+		ManualLocks: nil,
+	})
+	if err != nil {
+		t.Fatalf("stacks with the state: %v", err)
+	}
+
+	if err = deleter.Delete(t.Context(), ref, deleteEntry()); err != nil {
+		t.Fatalf("delete the stack on the copy: %v", err)
+	}
+
+	ns, err := deleter.PurgeDeleted(t.Context(), ref.Namespace, st.ID, deleteEntry())
+	if err != nil {
+		t.Fatalf("purge the stack on the copy: %v", err)
+	}
+
+	if err = other.updates.DeleteStackBlobs(t.Context(), ns, st.ID); err != nil {
+		t.Fatalf("delete the blobs of the purged stack on the copy: %v", err)
+	}
+
+	original.requireState(t, ref, copiedState)
+}
+
+// openCopiedPair makes the stack ref with one update, copies the database, and
+// opens a server on each of the two databases over one directory of blobs. It
+// returns the original, the copy and the directory.
+func openCopiedPair(t *testing.T, ref stack.Ref) (copySide, copySide, string) {
+	t.Helper()
+
+	dir, blobs := t.TempDir(), t.TempDir()
+	sealer := secrettest.NewMemorySealer()
+	from, to := filepath.Join(dir, "original.db"), filepath.Join(dir, "copy.db")
+
+	setup := openCopySide(t, from, blobs, sealer)
+	setup.create(t, ref)
+	setup.update(t, ref, copiedState)
+	setup.close(t)
+	copyFile(t, from, to)
+
+	return openCopySide(t, from, blobs, sealer), openCopySide(t, to, blobs, sealer), blobs
+}
+
+// copySide is one server of the test: its own database over a shared directory
+// of blobs.
+type copySide struct {
+	store      *sqlite.Store
+	blobs      *blobfs.Store
+	namespaces *namespace.Service
+	stacks     *stack.Service
+	updates    *stack.Updates
+}
+
+func openCopySide(t *testing.T, db, blobDir string, sealer *secrettest.MemorySealer) copySide {
+	t.Helper()
+
+	st, err := sqlite.Open(t.Context(), db)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	bl, err := blobfs.Open(blobDir)
+	if err != nil {
+		t.Fatalf("open blob store: %v", err)
+	}
+
+	namespaces, err := namespace.NewService(namespace.Config{Store: st, Now: nil, Installation: "local"})
+	if err != nil {
+		t.Fatalf("namespaces: %v", err)
+	}
+
+	stacks, err := stack.NewService(stack.Config{
+		Store: st, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
+	})
+	if err != nil {
+		t.Fatalf("stacks: %v", err)
+	}
+
+	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		SupersededGrace: nil, CheckpointSweep: stacktest.CheckpointSweep(t), Membership: stacktest.PlacedAll(),
+		Sealer: sealer, BlobGuard: blobguardtest.None{}, ManualLocks: nil, JobWrites: nil, Updates: st, Tokens: nil,
+		Checkpoints: st, Events: st, Namespaces: namespaces, Stacks: stacks, Blobs: bl,
+		Refusals: stacktest.NewRefusals(), Now: nil, Logger: nil, MaxCheckpointBytes: 0, Journal: nil, Replayer: nil,
+		OnDeleteWait: nil,
+	})
+	if err != nil {
+		t.Fatalf("updates: %v", err)
+	}
+
+	return copySide{store: st, blobs: bl, namespaces: namespaces, stacks: stacks, updates: updates}
+}
+
+// requireState fails the test when the server does not export want for ref.
+func (s copySide) requireState(t *testing.T, ref stack.Ref, want string) {
+	t.Helper()
+
+	got, err := s.updates.Export(t.Context(), ref)
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+
+	if string(got.Deployment) != want {
+		t.Fatalf("export = %q, want %q", got.Deployment, want)
+	}
+}
+
+// create makes the namespace and the stack of ref.
+func (s copySide) create(t *testing.T, ref stack.Ref) {
+	t.Helper()
+
+	ns, err := s.namespaces.Create(t.Context(), ref.Namespace)
+	if err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+
+	if _, err := s.stacks.CreatePlaced(t.Context(), ref, nil, placementtest.Stack(t, s.store, ns.Fence())); err != nil {
+		t.Fatalf("create stack: %v", err)
+	}
+}
+
+// start starts an update of ref.
+func (s copySide) start(t *testing.T, ref stack.Ref) stack.Started {
+	t.Helper()
+
+	u, err := s.updates.Create(t.Context(), ref, stack.Plan{
+		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
+	})
+	if err != nil {
+		t.Fatalf("create update: %v", err)
+	}
+
+	started, err := s.updates.Start(t.Context(), ref, u.ID)
+	if err != nil {
+		t.Fatalf("start update: %v", err)
+	}
+
+	return started
+}
+
+// update runs one whole update of ref that saves deployment.
+func (s copySide) update(t *testing.T, ref stack.Ref, deployment string) {
+	t.Helper()
+
+	started := s.start(t, ref)
+	id := started.Update.ID
+
+	err := s.updates.SaveCheckpoint(
+		t.Context(),
+		ref,
+		id,
+		started.Token,
+		checkpointInput(1, []byte(envelope(deployment))),
+	)
+	if err != nil {
+		t.Fatalf("save checkpoint: %v", err)
+	}
+
+	if _, err := s.updates.Complete(t.Context(), ref, id, started.Token, stack.StatusSucceeded); err != nil {
+		t.Fatalf("complete update: %v", err)
+	}
+}
+
+func (s copySide) close(t *testing.T) {
+	t.Helper()
+
+	if err := s.store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	if err := s.blobs.Close(); err != nil {
+		t.Fatalf("close blob store: %v", err)
+	}
+}
+
+func copyFile(t *testing.T, from, to string) {
+	t.Helper()
+
+	data, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatalf("read %s: %v", from, err)
+	}
+
+	if err := os.WriteFile(to, data, 0o600); err != nil {
+		t.Fatalf("write %s: %v", to, err)
+	}
+}
+
+// ageFiles moves the time of each file under dir back by age.
+func ageFiles(t *testing.T, dir string, age time.Duration) {
+	t.Helper()
+
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+
+		at := info.ModTime().Add(-age)
+
+		return os.Chtimes(path, at, at)
+	})
+	if err != nil {
+		t.Fatalf("age the blobs: %v", err)
+	}
+}

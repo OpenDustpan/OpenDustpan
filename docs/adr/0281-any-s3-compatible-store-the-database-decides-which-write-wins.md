@@ -4,6 +4,7 @@ Status: accepted · 2026-10-27. Decided by the project owner on 2026-10-27. Deci
 
 Changed by:
 
+- ADR 490 extends decisions 1, 2 and 11: the deployment also needs independent authority to delete.
 - ADR 340 changes decision 2: total job time is the measure for a background blob family.
 
 ## Context
