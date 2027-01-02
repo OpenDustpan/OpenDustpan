@@ -83,3 +83,15 @@ The packages that the runner calls SHALL be under `pkg/runner/runneronly/`, and 
 #### Scenario: Package doc
 - **WHEN** a person runs `go doc` on a package under `pkg/runner/runneronly/`
 - **THEN** the first paragraph says that the package is for the runner only and can change without notice.
+
+### Requirement: The host service manager starts one proxy per claim
+
+For a gVisor or Firecracker claim with proxy rules, the coordinator SHALL request a fresh proxy from a fixed service slot. It SHALL verify the peers, release and claim before handoff. The runner SHALL have no user switching or arbitrary service management privileges.
+
+#### Scenario: Two slots are busy
+- **WHEN** two slots serve concurrent claims
+- **THEN** each uses its own unprivileged identity distinct from both runner and step identities
+
+#### Scenario: A slot fails or restarts
+- **WHEN** the slot cannot prove its identity or lacks a clean start after a crash
+- **THEN** the coordinator sends no handoff, counts no capacity for that slot and starts no step there

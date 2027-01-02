@@ -129,7 +129,7 @@ Each quote is copied from the file in `docs/adr/`. ADR 430 is on main.
 **ADR 330: The job proxy core decisions** (owner-tagged).
 
 - Decisions that apply: 1, 2.
-- Changed by: ADR 353 extends. ADR 430 changes decision 2. Current rule: this ADR, with ADR 353 and ADR 430.
+- Changed by: ADR 353 extends. ADR 430 changes decision 2. Current rule: this ADR, with ADR 353, 430, 485 and 489.
 - Quote: "If the connection opens, the launcher runs no step, reports the phase failed with the reason `network-not-isolated`, and ends with the exit code 72."
 - Quote: "A unit with proxy rules never runs on it."
 - Effect: The probe and the refusal of `process` stay. The route and the drop of decision 2 go, as ADR 430 says.
@@ -179,9 +179,11 @@ Each quote is copied from the file in `docs/adr/`. ADR 430 is on main.
 - Effect: A unit with no proxy rules keeps its network and gets no socket.
 - Conflict: none.
 
+**ADR 489, decisions 1 to 4 (owner).** The host service manager starts the proxy. The coordinator requests one fixed slot and keeps control of the claim. Check the peers and release before any handoff. Conflict: none.
+
 ## Open questions
 
-Open questions: none.
+none
 
 Questions considered and answered:
 
