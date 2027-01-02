@@ -218,8 +218,12 @@ func freezeFixture(t *testing.T, st *sqlite.Store, name string) (namespace.Fence
 		t.Fatalf("CreateNamespace = %v", err)
 	}
 
-	fence := ns.Fence()
+	return ns.Fence(), createNetworkWorkspace(t, st, ns.Fence(), now)
+}
 
+func createNetworkWorkspace(t *testing.T, st *sqlite.Store, fence namespace.Fence, now time.Time) identity.Object {
+	t.Helper()
+	ctx := t.Context()
 	ref, err := workspace.ParseName("network")
 	if err != nil {
 		t.Fatalf("ParseName = %v", err)
@@ -243,7 +247,7 @@ func freezeFixture(t *testing.T, st *sqlite.Store, name string) (namespace.Fence
 		t.Fatalf("CreateWorkspace = %v", err)
 	}
 
-	return fence, freezeUnitID(t, st, fence.Namespace)
+	return freezeUnitID(t, st, fence.Namespace)
 }
 
 // freezeUnitID returns the reference of the OpenTofu unit network of ns, with

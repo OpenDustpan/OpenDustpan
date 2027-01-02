@@ -26,6 +26,17 @@ The role does not hold these actions:
   stays masked.
 - `unit:write`, `unit:encrypt`, `unit:decrypt` and `unit:set-context`.
 
+## If you revoke the grant after a plan enters the queue
+
+The job stays in the queue. The server can still send it to a runner when
+the other checks pass. To stop the job, a person with `job:cancel` must
+cancel it.
+
+The server checks access again before it sends a page of the masked plan.
+If the person still has `job:read` through another grant but loses
+`job:read-plans`, the server answers 403 with `access.denied`. Without
+`job:read`, the server answers 404 for the job and its plan.
+
 ## Pulumi jobs
 
 A plan job for a stack runs `pulumi preview`. A planner
