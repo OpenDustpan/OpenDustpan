@@ -107,6 +107,7 @@ func (h *Handler) installGatePack(
 	}
 
 	serveGateSet(h, w, r, p, gateSet[gate.Gate]{
+		object: obj,
 		put: func(_ http.ResponseWriter, r *http.Request) (gate.Gate, error) {
 			return h.putPackGate(r, p, obj, pack)
 		},

@@ -381,12 +381,24 @@ func (h *Handler) serveKeyed(
 		return
 	}
 
-	err := h.idem.Handle(w, r, idempotent.Call{
+	// ProfileID is empty for the namespace, the object of a create, and of a name that no
+	// profile has now.
+	err := h.idem.HandleObject(w, r, obj.ProfileID(), idempotent.Call{
 		Principal:    p.Subject,
 		Build:        rt.Answer(obj),
 		SecretAnswer: rt.SecretAnswer,
 		Required:     false,
-		Serve:        func(w http.ResponseWriter, r *http.Request) { rt.Serve(w, r, p, obj) },
+		Serve: func(w http.ResponseWriter, r *http.Request) {
+			// A replay of a delete can succeed after the profile is gone. A fresh
+			// write must never follow a name that appeared during the lookup.
+			if _, valid := pathRef(r); valid && rt.Path != restorePath && !obj.IsProfile() {
+				h.writeError(r.Context(), w, profile.ErrNotFound)
+
+				return
+			}
+
+			rt.Serve(w, r, p, obj)
+		},
 	})
 	if err != nil {
 		h.writeError(ctx, w, err)

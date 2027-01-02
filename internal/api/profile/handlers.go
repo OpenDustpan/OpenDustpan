@@ -235,11 +235,22 @@ func actorOf(r *http.Request, p identity.Principal) *profile.Actor {
 }
 
 // targetOf reads the profile of the path in the namespace of obj. A name of
-// two segments is one escaped segment (payments%2Faws-prod).
+// two segments is one escaped segment (payments%2Faws-prod). When obj is the profile
+// that the route resolved and authorized, the target is the ID of obj: a new profile that
+// takes the name during the request is never the target.
 func targetOf(r *http.Request, obj identity.Object) (profile.Target, error) {
 	ref, err := profile.ParseRef(r.PathValue("profile"))
 	if err != nil {
 		return profile.Target{Namespace: "", Ref: profile.RefByName("")}, fmt.Errorf("profile: %w", err)
+	}
+
+	if obj.IsProfile() {
+		id, idErr := profile.ParseID(obj.ProfileID())
+		if idErr != nil {
+			return profile.Target{Namespace: "", Ref: profile.RefByName("")}, fmt.Errorf("profile: %w", idErr)
+		}
+
+		ref = profile.RefByID(id)
 	}
 
 	return profile.Target{Namespace: obj.Namespace(), Ref: ref}, nil

@@ -138,6 +138,10 @@ func (h *Handler) gitHostNamespaceRoutes() []Route {
 
 // keyedCall is a write that may carry the Idempotency-Key header.
 type keyedCall struct {
+	// objectID is the stable ID of the object that the path names by a name, or
+	// empty when the path has a stable ID or no object has the name (see
+	// idempotent.Middleware.HandleObject).
+	objectID string
 	// build makes the answer from the result of the write, for the store that
 	// keeps the answer in the transaction of the write. serve writes the same
 	// answer.
@@ -166,7 +170,7 @@ func (h *Handler) keyed(w http.ResponseWriter, r *http.Request, p identity.Princ
 		return
 	}
 
-	err := h.idem.Handle(w, r, idempotent.Call{
+	err := h.idem.HandleObject(w, r, call.objectID, idempotent.Call{
 		Build: call.build, SecretAnswer: nil, Serve: call.serve, Principal: p.Subject, Required: call.required,
 	})
 	if err != nil {

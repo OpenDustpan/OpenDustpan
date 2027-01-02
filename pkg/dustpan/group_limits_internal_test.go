@@ -378,17 +378,20 @@ func seedNamingLimits(t *testing.T, st *sqlite.Store, namedID, otherID string) {
 		t.Fatalf("create namespace: %v", nsErr)
 	}
 
-	for _, limit := range []gate.AccessLimit{
+	limits := []gate.AccessLimit{
 		{
-			Scope: gate.NamespaceScope("acme"), ID: "l1", Version: 0,
-			Policy: `forbid (principal, action, resource) unless { principal in OpenDustpan::Group::"` + namedID + `" };`,
+			Scope:   gate.NamespaceScope("acme"),
+			ID:      "l1",
+			Version: 0,
+			Policy:  `forbid (principal, action, resource) unless { principal in OpenDustpan::Group::"` + namedID + `" };`,
 		},
 		{
 			Scope: gate.NamespaceScope("acme"), ID: "l2", Version: 0,
 			Policy: `forbid (principal, action, resource) when { principal in OpenDustpan::Group::"` + otherID + `" };`,
 		},
-	} {
-		putLimit(t, st, limit)
+	}
+	for i := range limits {
+		putLimit(t, st, limits[i])
 	}
 }
 

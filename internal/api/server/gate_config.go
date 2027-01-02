@@ -32,6 +32,11 @@ type GateConfig interface {
 	AccessLimitObjects
 	PathSetObjects
 	OwnershipObjects
+
+	// Expect returns scope with the stable ID of the collection or the unit that has
+	// its name now. A write at the result fails when another object has the name. It
+	// returns scope unchanged for another level and for a name that no object has.
+	Expect(ctx context.Context, scope gate.Scope) (gate.Scope, error)
 }
 
 // ApprovalConfig is the part of GateConfig for the approval defaults and the
@@ -410,6 +415,7 @@ func (h *Handler) writeApprovalDefault(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	serveGateSet(h, w, r, p, gateSet[gate.ApprovalDefault]{
+		object: obj,
 		put: func(w http.ResponseWriter, r *http.Request) (gate.ApprovalDefault, error) {
 			return h.putApprovalDefault(w, r, p, obj)
 		},
@@ -473,7 +479,10 @@ func (h *Handler) putApprovalDefault(
 func (h *Handler) removeApprovalDefault(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	h.serveGateRemove(w, r, p, func(r *http.Request) error { return h.deleteApprovalDefault(r, p, obj) }, h.refuseGate)
+	h.serveGateRemove(w, r, p, gateRemove{
+		object: obj, refuse: h.refuseGate,
+		remove: func(r *http.Request) error { return h.deleteApprovalDefault(r, p, obj) },
+	})
 }
 
 // deleteApprovalDefault deletes the approval default of the scope of the request r.
@@ -503,6 +512,13 @@ func (h *Handler) deleteApprovalDefault(
 	}
 
 	err = h.gates.DeleteApprovalDefault(ctx, scope, prev, gateEntry(r, p, obj))
+	// Another collection or unit took the name after the server read the ID. The
+	// new object can hold a default, so the goal of the request does not hold.
+	if errors.Is(err, gate.ErrCollectionNotFound) ||
+		(scope.ExpectedID() != "" && errors.Is(err, gate.ErrUnitNotFound)) {
+		return err
+	}
+
 	if errors.Is(err, gate.ErrNotFound) {
 		// The default went away between the read and the delete. The goal of
 		// the request holds, so the answer is the same as for no default.
@@ -608,6 +624,7 @@ func (h *Handler) writeApprovalRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	serveGateSet(h, w, r, p, gateSet[gate.ApprovalRule]{
+		object: obj,
 		put: func(w http.ResponseWriter, r *http.Request) (gate.ApprovalRule, error) {
 			return h.putApprovalRule(w, r, p, obj)
 		},
@@ -777,10 +794,8 @@ func (h *Handler) existingVersion(r *http.Request, stored func() (int64, error))
 // namespace error, which classifyNamespace maps.
 func classifyGateConfig(err error) (failure, bool) {
 	switch {
-	case errors.Is(err, gate.ErrUnitNotFound):
-		return failCoded(http.StatusNotFound, gateUnitNotFoundMsg, errcode.UnitNotFound), true
 	case errors.Is(err, gate.ErrNotFound):
-		return failCoded(http.StatusNotFound, gateConfigNotFoundMsg, errcode.GateNotFound), true
+		return classifyGateNotFound(err), true
 	case errors.Is(err, gate.ErrConflict):
 		return failCoded(http.StatusConflict, "the stored version changed: read it again and retry",
 			errcode.GateVersionConflict), true
@@ -801,6 +816,19 @@ func classifyGateConfig(err error) (failure, bool) {
 			errcode.GateUnavailable), true
 	default:
 		return fail(0, ""), false
+	}
+}
+
+// classifyGateNotFound maps a missing unit, collection or object to its code.
+func classifyGateNotFound(err error) failure {
+	switch {
+	case errors.Is(err, gate.ErrUnitNotFound):
+		return failCoded(http.StatusNotFound, gateUnitNotFoundMsg, errcode.UnitNotFound)
+	case errors.Is(err, gate.ErrCollectionNotFound):
+		return failCoded(http.StatusNotFound, "the collection changed during the request: read it again",
+			errcode.CollectionNotFound)
+	default:
+		return failCoded(http.StatusNotFound, gateConfigNotFoundMsg, errcode.GateNotFound)
 	}
 }
 

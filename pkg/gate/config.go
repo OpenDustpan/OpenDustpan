@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -462,6 +463,27 @@ func requireScope(scope Scope, use scopeUse) error {
 	default:
 		return fmt.Errorf("%w: the scope is empty", ErrInvalid)
 	}
+}
+
+// Expect returns scope with the stable ID of the collection or the unit that has its name
+// now as the expected ID of a write (see Scope.Expect). It returns scope unchanged for a
+// scope of another level, and for a name that no object has: the write then answers as it
+// does without an expected ID.
+func (s *ConfigService) Expect(ctx context.Context, scope Scope) (Scope, error) {
+	if scope.Level() != LevelCollection && scope.Level() != LevelUnit {
+		return scope, nil
+	}
+
+	id, err := s.store.ObjectID(ctx, scope)
+	if errors.Is(err, ErrNotFound) {
+		return scope, nil
+	}
+
+	if err != nil {
+		return Scope{}, fmt.Errorf("read the ID of %s: %w", scope, err)
+	}
+
+	return scope.Expect(id)
 }
 
 // requireNamespace returns an error that matches namespace.ErrNotFound when

@@ -441,6 +441,7 @@ func (h *Handler) patchSettingsOf(
 	target := h.settingsTargetFor(ctx, p, obj, group)
 
 	h.keyed(w, r, p, keyedCall{
+		objectID: "",
 		build: func(result any) (idempotency.Answer, error) {
 			return h.settingsAnswer(target, result)
 		},

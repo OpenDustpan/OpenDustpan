@@ -1051,6 +1051,11 @@ does the write one time.
 - **Another request.** The server compares the body, the query, `If-Match` and
   `If-None-Match`. The same key with another one of them answers 422 with
   the error code `request.idempotency-key-reused` and changes nothing.
+- **Another profile with the name.** A path can name the profile by its name.
+  When you delete the profile and make a new one with the same name, a key that
+  a request on the old profile used answers 422 with the error code
+  `request.idempotency-key-reused` and changes nothing. While no profile has the
+  name, the key gets the first answer.
 - **A request that runs.** A request with a key whose first request has not
   ended answers 409 with the error code `request.idempotency-key-in-progress`.
   Try again later. A first request that has no answer after 5 minutes (for

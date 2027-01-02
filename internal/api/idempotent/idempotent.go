@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -63,6 +64,10 @@ const storeTimeout = 5 * time.Second
 // replayObjectHeader is the reserved header of a stored answer that holds the
 // ID of an object in place of an answer with a secret.
 const replayObjectHeader = "X-Dustpan-Replay-Object"
+
+// targetHeader is the reserved header of a stored answer that holds the stable ID of
+// the object that the request acted on (see HandleObject). No answer sends it.
+const targetHeader = "X-Dustpan-Replay-Target"
 
 // storedHeaders are the answer headers that a replay sends again.
 //
@@ -193,9 +198,16 @@ func (m *Middleware) Handle(w http.ResponseWriter, r *http.Request, c Call) erro
 }
 
 // HandleObject is Handle for a route whose path names an object by a name that another
-// object can take later. objectID is the stable ID of the object that the name has now. A
-// key that a request on an earlier object with that name used answers 422 with CodeReused.
-// So a replay never reports a write of an object that does not exist now.
+// object can take later. objectID is the stable ID of the object that has the name now,
+// and the record keeps it. A key that a request on another object with that name used
+// answers 422 with CodeReused, so a replay never reports the write of an earlier object
+// as a write of this one.
+//
+// An empty objectID means that no object has the name now. The key then replays as Handle
+// does: a client that lost the answer of a delete or of a rename gets that answer again.
+//
+// The caller reads objectID before HandleObject and gives the write the same ID, so that
+// the write fails when another object takes the name in between.
 func (m *Middleware) HandleObject(w http.ResponseWriter, r *http.Request, objectID string, c Call) error {
 	c.objectID = objectID
 
@@ -286,33 +298,16 @@ func (m *Middleware) serveCall(
 	//nolint:forbidigo // The raw query goes into a digest as bytes. No parameter is read from it.
 	query := []byte(r.URL.RawQuery)
 
-	res, err := m.store.Begin(r.Context(), ref, material(r, c.objectID, body, query), m.now(), opts...)
+	res, err := m.store.Begin(r.Context(), ref, material(r, body, query), m.now(), opts...)
 	if err != nil {
 		return fmt.Errorf("begin idempotent request: %w", err)
 	}
 
 	switch res.Outcome {
 	case idempotency.Replayed:
-		if id, secret := res.Answer.Headers[replayObjectHeader]; secret {
-			return refuse(
-				http.StatusConflict, CodeReplayedSecret,
-				fmt.Sprintf(
-					"the first request with this Idempotency-Key made the object %s and answered a secret that the "+
-						"server does not keep: read the object, or send a new key to make another", id,
-				),
-				errcode.Identifier("objectID", id),
-			)
-		}
-
-		w.Header().Set(ReplayedHeader, "true")
-		Write(w, res.Answer)
-
-		return nil
+		return replay(w, c, res.Answer)
 	case idempotency.Reused:
-		return refuse(
-			http.StatusUnprocessableEntity, CodeReused,
-			"this Idempotency-Key was used with another request: send a new key for a new request",
-		)
+		return reused()
 	case idempotency.InProgress:
 		return refuse(
 			http.StatusConflict, CodeInProgress,
@@ -327,21 +322,48 @@ func (m *Middleware) serveCall(
 	return fmt.Errorf("%w: unknown outcome %d", idempotency.ErrInvalid, res.Outcome)
 }
 
+// replay sends the stored answer a, or returns the refusal of a key that a request on
+// another object used and of an answer with a secret.
+func replay(w http.ResponseWriter, c Call, a idempotency.Answer) error {
+	// A record with no object is refused too: nothing shows that it is of this one.
+	if c.objectID != "" && a.Headers[targetHeader] != c.objectID {
+		return reused()
+	}
+
+	if id, secret := a.Headers[replayObjectHeader]; secret {
+		return refuse(
+			http.StatusConflict, CodeReplayedSecret,
+			fmt.Sprintf(
+				"the first request with this Idempotency-Key made the object %s and answered a secret that the "+
+					"server does not keep: read the object, or send a new key to make another", id,
+			),
+			errcode.Identifier("objectID", id),
+		)
+	}
+
+	w.Header().Set(ReplayedHeader, "true")
+	Write(w, a)
+
+	return nil
+}
+
+// reused is the refusal of a key that another request used.
+func reused() *Error {
+	return refuse(
+		http.StatusUnprocessableEntity, CodeReused,
+		"this Idempotency-Key was used with another request: send a new key for a new request",
+	)
+}
+
 // material returns the bytes that tell one request with a key from another: the
-// body, the query, the If-Match header, the If-None-Match header and the stable ID of
-// the object, when the route gives one. Another query, precondition or object is
-// another request.
-func material(r *http.Request, objectID string, body, query []byte) []byte {
-	parts := [][]byte{
+// body, the query, the If-Match header and the If-None-Match header. Another
+// query or precondition is another request.
+func material(r *http.Request, body, query []byte) []byte {
+	return frame(
 		body, query,
 		[]byte(strings.Join(apidesc.HeaderValues(r, "If-Match"), ",")),
 		[]byte(strings.Join(apidesc.HeaderValues(r, "If-None-Match"), ",")),
-	}
-	if objectID != "" {
-		parts = append(parts, []byte(objectID))
-	}
-
-	return frame(parts...)
+	)
 }
 
 // keyOf returns the key of the request, or the empty key when the request
@@ -390,7 +412,7 @@ func (m *Middleware) readBody(w http.ResponseWriter, r *http.Request) ([]byte, e
 // or frees the key.
 func (m *Middleware) run(w http.ResponseWriter, r *http.Request, ref idempotency.Ref, token string, c Call) {
 	completion := idempotency.NewCompletion(ref, token, buildAnswer(c))
-	rec := &recorder{ResponseWriter: w, status: 0, header: map[string]string{}, body: nil}
+	rec := &recorder{ResponseWriter: w, status: 0, header: withTarget(nil, c.objectID), body: nil}
 	finished := false
 
 	// A panic or an early return frees the key: no answer is kept for it.
@@ -430,25 +452,37 @@ func (m *Middleware) run(w http.ResponseWriter, r *http.Request, ref idempotency
 	m.end(r, ref, token, rec, rec.code())
 }
 
-// buildAnswer returns the function that makes the answer to store. A route
-// whose answer holds a secret stores the ID of the object in place of it.
+// buildAnswer returns the function that makes the stored answer of c: the answer of
+// c.Build, or the ID of the object in place of an answer with a secret. The answer
+// keeps the ID of the object that the request acted on.
 func buildAnswer(c Call) func(result any) (idempotency.Answer, error) {
-	if c.SecretAnswer == nil {
-		return c.Build
-	}
-
 	return func(result any) (idempotency.Answer, error) {
-		full, err := c.Build(result)
+		a, err := c.Build(result)
 		if err != nil {
 			return idempotency.Answer{}, err
 		}
 
-		return idempotency.Answer{
-			Status:  full.Status,
-			Headers: map[string]string{replayObjectHeader: c.SecretAnswer(result)},
-			Body:    nil,
-		}, nil
+		if c.SecretAnswer != nil {
+			a.Headers, a.Body = map[string]string{replayObjectHeader: c.SecretAnswer(result)}, nil
+		}
+
+		a.Headers = withTarget(a.Headers, c.objectID)
+
+		return a, nil
 	}
+}
+
+// withTarget returns a copy of headers with the ID of the object that the request acted
+// on. An empty ID adds nothing.
+func withTarget(headers map[string]string, objectID string) map[string]string {
+	out := make(map[string]string, len(headers)+1)
+	maps.Copy(out, headers)
+
+	if objectID != "" {
+		out[targetHeader] = objectID
+	}
+
+	return out
 }
 
 // frame joins parts into one byte string that no other list of parts makes:
@@ -507,7 +541,9 @@ func errorKind(err error) string {
 // answer that build makes, so the stored answer and the sent answer are one.
 func Write(w http.ResponseWriter, a idempotency.Answer) {
 	for name, value := range a.Headers {
-		w.Header().Set(name, value)
+		if name != targetHeader {
+			w.Header().Set(name, value)
+		}
 	}
 
 	w.WriteHeader(a.Status)

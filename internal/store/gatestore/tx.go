@@ -153,6 +153,10 @@ type Tx interface {
 	// ScopeExists reports whether the scope can hold rows: its namespace
 	// exists, and for a unit scope a live unit holds its name.
 	ScopeExists(ctx context.Context, scope gate.Scope) (bool, error)
+	// ObjectID returns the stable ID of the collection or the live unit that has
+	// the name of scope, and false for none. It returns gate.ErrInvalid for a scope
+	// of another level.
+	ObjectID(ctx context.Context, scope gate.Scope) (string, bool, error)
 
 	// RecordExists reports whether a record has the ID, in any namespace.
 	RecordExists(ctx context.Context, id string) (bool, error)
@@ -351,7 +355,8 @@ func NoUnitError(scope gate.Scope) error {
 }
 
 // unitRunner is a Runner that refuses a write at a unit scope whose name no
-// live unit holds, in the transaction of the write and before any row
+// live unit holds, and a write at a scope whose name another object than the
+// expected one holds, in the transaction of the write and before any row
 // changes.
 type unitRunner struct {
 	inner Runner
@@ -362,7 +367,7 @@ func (r unitRunner) Write(
 	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) (any, error),
 ) error {
 	return r.inner.Write(ctx, scope, fence, e, func(tx Tx) (any, error) {
-		if err := requireUnit(ctx, tx, scope); err != nil {
+		if err := requireTarget(ctx, tx, scope); err != nil {
 			return nil, err
 		}
 
@@ -386,7 +391,7 @@ func (r unitRunner) WriteCounted(
 	fn func(Tx) (int64, error),
 ) error {
 	e, run, err := CountedWrite(e, func(tx Tx) (int64, error) {
-		if err := requireUnit(ctx, tx, scope); err != nil {
+		if err := requireTarget(ctx, tx, scope); err != nil {
 			return 0, err
 		}
 
@@ -433,6 +438,59 @@ func requireUnit(ctx context.Context, tx Tx, scope gate.Scope) error {
 	}
 
 	return nil
+}
+
+// requireTarget returns the error of requireUnit, and refuses a scope whose expected
+// ID (gate.Scope.Expect) is not the ID of the object that has the name now.
+func requireTarget(ctx context.Context, tx Tx, scope gate.Scope) error {
+	if err := requireUnit(ctx, tx, scope); err != nil {
+		return err
+	}
+
+	want := scope.ExpectedID()
+	if want == "" && !scope.ExpectsNoCollection() {
+		return nil
+	}
+
+	id, ok, err := tx.ObjectID(ctx, scope)
+	if err != nil {
+		return err
+	}
+
+	if (scope.ExpectsNoCollection() && !ok) || (ok && want != "" && id == want) {
+		return nil
+	}
+
+	if scope.Level() == gate.LevelUnit {
+		return NoUnitError(scope)
+	}
+
+	return fmt.Errorf("%w: %s", gate.ErrCollectionNotFound, scope)
+}
+
+// ObjectID implements gate.Store.
+func (s *Store) ObjectID(ctx context.Context, scope gate.Scope) (string, error) {
+	var id string
+
+	err := s.run.Read(ctx, func(tx Tx) error {
+		found, ok, err := tx.ObjectID(ctx, scope)
+		if err != nil {
+			return err
+		}
+
+		if !ok {
+			return fmt.Errorf("%w: no object has the name of %s", gate.ErrNotFound, scope)
+		}
+
+		id = found
+
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+
+	return id, nil
 }
 
 // Gates implements gate.Store.

@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -19,6 +21,64 @@ type gateSet[T any] struct {
 	answer func(stored T) (idempotency.Answer, error)
 	// refuse writes the answer of an error of put.
 	refuse func(w http.ResponseWriter, r *http.Request, err error)
+	// object is the object that the route resolved: the installation or a namespace.
+	object identity.Object
+}
+
+// gateRemove is a delete of the gate configuration.
+type gateRemove struct {
+	remove func(r *http.Request) error
+	// refuse writes the answer of an error of remove.
+	refuse func(w http.ResponseWriter, r *http.Request, err error)
+	// object is the object that the route resolved: the installation or a namespace.
+	object identity.Object
+}
+
+// expectedIDKey is the context key of the stable ID that expectTarget read.
+type expectedIDKey struct{}
+
+// expectTarget reads the stable ID of the collection or the unit that the path of a
+// request with a key names. It returns the ID, and the request whose gateScopeOf gives
+// the scope with that ID. So the lookup of the key and the write use one ID, and a new
+// object that takes the name in between gets neither the old answer nor the write. The ID
+// is empty for a request with no key, for another scope and for a name that no object has.
+func (h *Handler) expectTarget(r *http.Request, obj identity.Object) (*http.Request, string, error) {
+	if !idempotent.Present(r) {
+		return r, "", nil
+	}
+
+	scope, err := gateScopeOf(r, obj)
+	if err != nil {
+		return r, "", err
+	}
+
+	scope, err = h.gates.Expect(r.Context(), scope)
+	if err != nil {
+		return r, "", err
+	}
+
+	id := scope.ExpectedID()
+	if scope.Level() != gate.LevelUnit && scope.Level() != gate.LevelCollection {
+		return r, "", nil
+	}
+
+	return r.WithContext(context.WithValue(r.Context(), expectedIDKey{}, id)), id, nil
+}
+
+// withExpectedID returns scope with the ID that expectTarget read for the request r.
+func withExpectedID(r *http.Request, scope gate.Scope) (gate.Scope, error) {
+	id, ok := r.Context().Value(expectedIDKey{}).(string)
+	if !ok {
+		return scope, nil
+	}
+
+	// A unit must exist. Rules can precede a collection, but the name must
+	// still be free when the store writes the rule.
+	if id == "" && scope.Level() == gate.LevelUnit {
+		return gate.Scope{}, gate.ErrUnitNotFound
+	}
+
+	return scope.Expect(id)
 }
 
 // errGateResult reports a store that passed another result than the stored
@@ -28,7 +88,15 @@ var errGateResult = errors.New("the store passed no stored object for the answer
 // serveGateSet serves the write s. The request may carry the Idempotency-Key
 // header.
 func serveGateSet[T any](h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal, s gateSet[T]) {
+	r, id, err := h.expectTarget(r, s.object)
+	if err != nil {
+		s.refuse(w, r, err)
+
+		return
+	}
+
 	h.keyed(w, r, p, keyedCall{
+		objectID: id,
 		build: func(result any) (idempotency.Answer, error) {
 			stored, ok := result.(T)
 			if !ok {
@@ -58,18 +126,22 @@ func serveGateSet[T any](h *Handler, w http.ResponseWriter, r *http.Request, p i
 	})
 }
 
-// serveGateRemove serves a delete of the gate configuration: it answers 204,
-// or what refuse writes for an error of remove. The request may carry the
-// Idempotency-Key header.
-func (h *Handler) serveGateRemove(
-	w http.ResponseWriter, r *http.Request, p identity.Principal,
-	remove func(r *http.Request) error, refuse func(w http.ResponseWriter, r *http.Request, err error),
-) {
+// serveGateRemove serves the delete d: it answers 204, or what d.refuse writes for an
+// error of d.remove. The request may carry the Idempotency-Key header.
+func (h *Handler) serveGateRemove(w http.ResponseWriter, r *http.Request, p identity.Principal, d gateRemove) {
+	r, id, err := h.expectTarget(r, d.object)
+	if err != nil {
+		d.refuse(w, r, err)
+
+		return
+	}
+
 	h.keyed(w, r, p, keyedCall{
-		build: noContentAnswer,
+		objectID: id,
+		build:    noContentAnswer,
 		serve: func(w http.ResponseWriter, r *http.Request) {
-			if err := remove(r); err != nil {
-				refuse(w, r, err)
+			if err := d.remove(r); err != nil {
+				d.refuse(w, r, err)
 
 				return
 			}
