@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -67,7 +68,7 @@ func checkRecoveredBackup(t *testing.T, src, dst ChangeHoldRestoreWorld, owner s
 	_, stageErr := dst.Store.StagePortable(
 		t.Context(),
 		PortableOpener(files),
-		sum,
+		backup.WantOf(sum),
 		descs,
 		StageAs(t, dst.Store),
 	)

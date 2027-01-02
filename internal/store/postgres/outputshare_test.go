@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
@@ -557,7 +558,7 @@ func TestOutputSharingSettingSurvivesABackupRestore(t *testing.T) {
 		t.Fatalf("set nobody: %v", err)
 	}
 
-	_, err = ps.StagePortable(ctx, storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, ps))
+	_, err = ps.StagePortable(ctx, storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, ps))
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}

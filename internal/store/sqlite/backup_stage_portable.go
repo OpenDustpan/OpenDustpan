@@ -25,7 +25,7 @@ const portableBatchRows = 200
 func (s *Store) StagePortable(
 	ctx context.Context,
 	open backup.PortableOpener,
-	want backup.Summary,
+	want backup.StageWant,
 	files []backup.PortableFile,
 	opts backup.StageOptions,
 ) (backup.Summary, error) {
@@ -46,7 +46,7 @@ func (s *Store) StagePortable(
 func (s *Store) stageFile(
 	ctx context.Context,
 	open backup.PortableOpener,
-	want backup.Summary,
+	want backup.StageWant,
 	files []backup.PortableFile,
 	opts backup.StageOptions,
 ) (backup.Summary, error) {
@@ -77,7 +77,7 @@ func (s *Store) stageFile(
 // portableStage checks a stage of a portable backup before any row loads,
 // and returns what buildCheckedStaging needs.
 func (s *Store) portableStage(
-	ctx context.Context, want backup.Summary, files []backup.PortableFile, opts backup.StageOptions,
+	ctx context.Context, want backup.StageWant, files []backup.PortableFile, opts backup.StageOptions,
 ) (portableCheck, error) {
 	var none portableCheck
 
@@ -99,11 +99,11 @@ func (s *Store) portableStage(
 		return none, err
 	}
 
-	if schemaErr := backup.CheckStageSchema(want.SchemaVersion, int(version)); schemaErr != nil {
+	if schemaErr := backup.CheckStageSchema(want.Summary.SchemaVersion, int(version)); schemaErr != nil {
 		return none, fmt.Errorf("stage portable backup: %w", schemaErr)
 	}
 
-	index, err := backup.IndexPortableFiles(files, want.RowCounts)
+	index, err := backup.IndexPortableFiles(files, want.Summary.RowCounts)
 	if err != nil {
 		return none, err
 	}
@@ -115,7 +115,7 @@ func (s *Store) portableStage(
 // after it builds the staging file.
 type portableCheck struct {
 	index     map[string]backup.PortableFile
-	want      backup.Summary
+	want      backup.StageWant
 	restoreAt time.Time
 	// live is the kind of the live installation.
 	live installation.Kind
@@ -148,11 +148,11 @@ func (s *Store) buildCheckedStaging(
 		return backup.Summary{}, err
 	}
 
-	if err := checkStagedBlobs(sum.Blobs, check.want.Blobs); err != nil {
-		return backup.Summary{}, err
+	if err := backup.CompareBlobs(ctx, sum.Blobs, check.want.Blobs); err != nil {
+		return backup.Summary{}, fmt.Errorf("check staged backup: %w", err)
 	}
 
-	if err := backup.CheckUnverified(sum.Unverified, check.want.Unverified); err != nil {
+	if err := backup.CheckUnverified(sum.Unverified, check.want.Summary.Unverified); err != nil {
 		return backup.Summary{}, fmt.Errorf("staged backup: %w", err)
 	}
 

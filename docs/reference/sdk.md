@@ -111,6 +111,19 @@ A third-party store uses the `With...Store` options and the conformance
 suites of the ports. The store options of a built-in store apply after all
 other options, so they replace a `With...Store` option for the same port.
 
+When you pass a non-nil target to `dustpan.WithBackupTarget`, your namespace
+store must implement the restore ports, including `dustpan.RestoreStagingStore`.
+Both built-in stores do.
+Without a backup target, the server skips the restore service and needs no
+restore ports.
+
+When staging a restore, read the expected blob references from
+`backup.StageWant.Blobs`. Its `Visit` method gives you one page at a time
+in key order. Use each page during the callback only. The summary in
+`backup.StageWant.Summary` omits those references. Use `backup.CompareBlobs`
+to compare the staged references with the pages. It sorts the staged slice
+in place and returns an error if a page fails or the references differ.
+
 ## Gate rules and schema 1.1
 
 The fact schemas of `change.propose`, `change.planned` and `change.apply` have

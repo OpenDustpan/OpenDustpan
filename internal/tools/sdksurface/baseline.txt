@@ -121,7 +121,6 @@ pkg/backup/blobguard/blobguardtest: suite parent is outside the SDK
 pkg/backup/blobguard: no type is reachable from pkg/dustpan or a store port
 pkg/backup: AccessKeepingApplier is not reachable
 pkg/backup: Applier is not reachable
-pkg/backup: BlobRef is not reachable
 pkg/backup: CarriedTOTPDisable is not reachable
 pkg/backup: CarriedTOTPLocks is not reachable
 pkg/backup: CheckInput is not reachable
@@ -130,7 +129,6 @@ pkg/backup: ClearedRecoveryCodes is not reachable
 pkg/backup: Column is not reachable
 pkg/backup: Config is not reachable
 pkg/backup: Coverage is not reachable
-pkg/backup: DevStripMode is not reachable
 pkg/backup: DevStripper is not reachable
 pkg/backup: DroppedRunnerCredentials is not reachable
 pkg/backup: DroppedTOTPAttempts is not reachable
@@ -139,17 +137,14 @@ pkg/backup: EndedTOTPLocks is not reachable
 pkg/backup: Fencer is not reachable
 pkg/backup: Inspector is not reachable
 pkg/backup: InstallationKeyPeeker is not reachable
-pkg/backup: IssuerKeysDropped is not reachable
 pkg/backup: JobRow is not reachable
 pkg/backup: JobRowChecker is not reachable
-pkg/backup: KeepAccessResult is not reachable
 pkg/backup: KeyPeeker is not reachable
 pkg/backup: Kind is not reachable
 pkg/backup: KindReader is not reachable
 pkg/backup: MFARestore is not reachable
 pkg/backup: MissingBlobLimit is not reachable
 pkg/backup: PortableExporter is not reachable
-pkg/backup: PortableOpener is not reachable
 pkg/backup: PortableReader is not reachable
 pkg/backup: PortableSink is not reachable
 pkg/backup: PortableStager is not reachable
@@ -164,13 +159,7 @@ pkg/backup: RestoreLive is not reachable
 pkg/backup: RestoreMaintenance is not reachable
 pkg/backup: RestoreMaintenanceResult is not reachable
 pkg/backup: RestoreOperations is not reachable
-pkg/backup: RestoreStageInput is not reachable
-pkg/backup: RestoreStaging is not reachable
-pkg/backup: StageOptions is not reachable
-pkg/backup: StagingArea is not reachable
 pkg/backup: StateOpener is not reachable
-pkg/backup: Summary is not reachable
-pkg/backup: SwapDecision is not reachable
 pkg/backup: TableWriter is not reachable
 pkg/blob/blobtest: Factory is not reachable
 pkg/blob/cache: no type is reachable from pkg/dustpan or a store port

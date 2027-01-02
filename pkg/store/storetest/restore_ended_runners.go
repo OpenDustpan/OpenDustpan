@@ -30,8 +30,9 @@ func restoreKind(t *testing.T, stores swapStores, kind RestoreKind, change func(
 
 	change()
 
-	if _, err := ps.dst.StagePortable(t.Context(), sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
-		t.Fatalf("stage portable backup: %v", err)
+	_, stageErr := ps.dst.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, StageAs(t, ps.dst))
+	if stageErr != nil {
+		t.Fatalf("stage portable backup: %v", stageErr)
 	}
 
 	ApplyStagedAs(t, ps.dst, kind)

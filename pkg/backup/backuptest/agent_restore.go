@@ -563,7 +563,7 @@ func stageAgentBackupNoFatal(
 		RestoreAt:  agentNow(),
 	}
 
-	_, err := s.StagePortable(t.Context(), agentOpener(files), sum, descs, opts)
+	_, err := s.StagePortable(t.Context(), agentOpener(files), backup.WantOf(sum), descs, opts)
 
 	return err
 }

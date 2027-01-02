@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/mfa"
@@ -195,8 +196,9 @@ func stageSwapFailRestore(t *testing.T, stagedIDs []string) *Store {
 		seedSwapFailAccount(t, dest, id)
 	}
 
-	if _, err := dest.StagePortable(t.Context(), sink.read, sum, files, storetest.StageAs(t, dest)); err != nil {
-		t.Fatalf("stage portable: %v", err)
+	_, stageErr := dest.StagePortable(t.Context(), sink.read, backup.WantOf(sum), files, storetest.StageAs(t, dest))
+	if stageErr != nil {
+		t.Fatalf("stage portable: %v", stageErr)
 	}
 
 	return dest

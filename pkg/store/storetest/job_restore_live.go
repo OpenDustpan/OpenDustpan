@@ -193,7 +193,13 @@ func restoreLiveChange(t *testing.T, b JobBackup, kind RestoreKind) {
 	}
 
 	restore := func(want backup.JobChanges) {
-		_, err := b.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, b.Store))
+		_, err := b.Store.StagePortable(
+			t.Context(),
+			PortableOpener(files),
+			backup.WantOf(sum),
+			descs,
+			StageAs(t, b.Store),
+		)
 		mustDo(t, "stage the portable backup", err)
 		checkJobCounts(t, b, kind, want)
 	}
@@ -245,7 +251,7 @@ func restoreLiveCommit(t *testing.T, b JobBackup, kind RestoreKind) {
 		mustDo(t, "take the operation of the job", l.holdOperation(ctx))
 	}
 
-	_, err := b.Store.StagePortable(ctx, PortableOpener(files), sum, descs, StageAs(t, b.Store))
+	_, err := b.Store.StagePortable(ctx, PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, b.Store))
 	mustDo(t, "stage the portable backup", err)
 	checkJobCounts(t, b, kind, backup.JobChanges{Canceled: 0, Failed: 2, LockedWorkspaces: 0})
 
@@ -323,7 +329,7 @@ func restoreLiveRetry(t *testing.T, b JobBackup, kind RestoreKind) {
 	j := l.dispatch(t, ns, id)
 	claim := l.claim(t, j)
 
-	_, err := b.Store.StagePortable(ctx, PortableOpener(files), sum, descs, StageAs(t, b.Store))
+	_, err := b.Store.StagePortable(ctx, PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, b.Store))
 	mustDo(t, "stage the portable backup", err)
 
 	b.BeforeSwapCommit(func(context.Context) error { return errSwapFails })

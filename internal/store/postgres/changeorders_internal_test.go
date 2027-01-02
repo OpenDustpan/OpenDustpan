@@ -455,7 +455,7 @@ func TestChangeOrderBackupRoundTrip(t *testing.T) {
 
 		files, sum, descs := storetest.PortableFiles(t, fx.Store)
 
-		_, err := fx.StagePortable(t.Context(), storetest.PortableOpener(files), sum, descs,
+		_, err := fx.StagePortable(t.Context(), storetest.PortableOpener(files), backup.WantOf(sum), descs,
 			storetest.StageAs(t, fx.Store))
 		if err != nil {
 			t.Fatalf("stage the backup: %v", err)
@@ -486,7 +486,7 @@ func TestChangeOrderBackupRoundTrip(t *testing.T) {
 
 		files, sum, descs := storetest.PortableFiles(t, fx.Store)
 
-		_, err := fx.StagePortable(t.Context(), storetest.PortableOpener(files), sum, descs,
+		_, err := fx.StagePortable(t.Context(), storetest.PortableOpener(files), backup.WantOf(sum), descs,
 			storetest.StageAs(t, fx.Store))
 		if !errors.Is(err, backup.ErrCorrupt) {
 			t.Fatalf("stage of a damaged change order = %v, want backup.ErrCorrupt", err)

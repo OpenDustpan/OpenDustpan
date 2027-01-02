@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -55,7 +56,7 @@ func portableRestoreMakesPlanStale(t *testing.T, kind storetest.RestoreKind) {
 	files, sum, descs := storetest.PortableFiles(t, ps)
 
 	_, stageErr := ps.StagePortable(
-		ctx, storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, ps),
+		ctx, storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, ps),
 	)
 	if stageErr != nil {
 		t.Fatalf("stage portable backup = %v", stageErr)
@@ -146,7 +147,7 @@ func portableRestoreIsNotAFinalVersion(t *testing.T, kind storetest.RestoreKind)
 	files, sum, descs := storetest.PortableFiles(t, ps)
 
 	_, stageErr := ps.StagePortable(
-		ctx, storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, ps),
+		ctx, storetest.PortableOpener(files), backup.WantOf(sum), descs, storetest.StageAs(t, ps),
 	)
 	if stageErr != nil {
 		t.Fatalf("stage portable backup = %v", stageErr)

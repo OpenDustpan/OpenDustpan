@@ -997,7 +997,7 @@ func (s *Store) reopenDatabase(ctx context.Context) error {
 // summary, and compares the schema version and the row counts with the
 // manifest. It returns the summary of what the swap will load.
 func checkRestoreFile(ctx context.Context, path string, check portableCheck) (backup.Summary, error) {
-	want := check.want
+	want := check.want.Summary
 
 	conn, err := openSnapshot(ctx, path)
 	if err != nil {
@@ -1214,40 +1214,6 @@ func checkSealedStateVersions(ctx context.Context, conn *sql.DB) error {
 
 	if unsealed {
 		return fmt.Errorf("import holds an unsealed state version: %w", workspace.ErrUnsealedState)
-	}
-
-	return nil
-}
-
-// checkStagedBlobs compares the blob references of the staged data with the
-// manifest: the staged data must name exactly the keys of the manifest with
-// the same sealed flags. Unsealed entries also match in size and checksum;
-// sealed entries name sealed stored bytes in the manifest, so only the key
-// and the flag match.
-func checkStagedBlobs(staged, want []backup.BlobRef) error {
-	byKey := func(a, b backup.BlobRef) int { return strings.Compare(a.Key, b.Key) }
-
-	ordered := slices.Clone(staged)
-	slices.SortFunc(ordered, byKey)
-
-	wanted := slices.Clone(want)
-	slices.SortFunc(wanted, byKey)
-
-	same := func(a, b backup.BlobRef) bool {
-		if a.Key != b.Key || a.Sealed != b.Sealed {
-			return false
-		}
-
-		return a.Sealed || (a.Size == b.Size && a.MD5 == b.MD5)
-	}
-
-	if !slices.EqualFunc(ordered, wanted, same) {
-		return fmt.Errorf(
-			"staged backup names %d blob references, the manifest names %d: %w",
-			len(ordered),
-			len(wanted),
-			backup.ErrCorrupt,
-		)
 	}
 
 	return nil

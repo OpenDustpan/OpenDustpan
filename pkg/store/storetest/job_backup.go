@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
@@ -142,7 +143,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 
 	files, sum, descs := PortableFiles(t, b.Store)
 
-	_, err = b.Store.StagePortable(ctx, PortableOpener(files), sum, descs, StageAs(t, b.Store))
+	_, err = b.Store.StagePortable(ctx, PortableOpener(files), backup.WantOf(sum), descs, StageAs(t, b.Store))
 	if err != nil {
 		t.Fatalf("stage the portable backup: %v", err)
 	}
@@ -225,7 +226,13 @@ func RunJobInventoryRestore(t *testing.T, h jobtest.Harness, src, dst JobInvento
 		return func() {
 			t.Helper()
 			for _, target := range []JobInventoryStore{src, dst} {
-				_, err := target.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, target))
+				_, err := target.StagePortable(
+					t.Context(),
+					PortableOpener(files),
+					backup.WantOf(sum),
+					descs,
+					StageAs(t, target),
+				)
 				if err != nil {
 					t.Fatalf("stage the job backup: %v", err)
 				}

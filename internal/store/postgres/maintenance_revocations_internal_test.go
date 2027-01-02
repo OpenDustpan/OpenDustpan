@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -221,7 +222,8 @@ func TestRestoreSwapWaitsForARevocationInFlight(t *testing.T) {
 		t.Fatalf("export portable: %v", err)
 	}
 
-	if _, stageErr := s.StagePortable(ctx, sink.read, sum, files, storetest.StageAs(t, s)); stageErr != nil {
+	_, stageErr := s.StagePortable(ctx, sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s))
+	if stageErr != nil {
 		t.Fatalf("stage portable: %v", stageErr)
 	}
 
@@ -307,7 +309,8 @@ func TestFailedReplayRollsBackTheSwap(t *testing.T) {
 		t.Fatalf("export portable: %v", err)
 	}
 
-	if _, stageErr := s.StagePortable(ctx, sink.read, sum, files, storetest.StageAs(t, s)); stageErr != nil {
+	_, stageErr := s.StagePortable(ctx, sink.read, backup.WantOf(sum), files, storetest.StageAs(t, s))
+	if stageErr != nil {
 		t.Fatalf("stage portable: %v", stageErr)
 	}
 
