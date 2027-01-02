@@ -70,7 +70,9 @@ func users(names ...string) gate.Approvers {
 }
 
 // newApproverEnv returns a service over a store whose rule two-eyes has the
-// approvers a, and a gate on the unit web whose outcome asks for that rule.
+// approvers a and the count one, and a gate on the unit web whose outcome asks
+// for that rule. The count one keeps these cases on the dev-subject rules, not
+// on the count check.
 func newApproverEnv(t *testing.T, kinds gate.KindReader, a gate.Approvers) swEnv {
 	t.Helper()
 
@@ -78,7 +80,7 @@ func newApproverEnv(t *testing.T, kinds gate.KindReader, a gate.Approvers) swEnv
 		return approverStore{Store: st, approvers: a}
 	}, kinds)
 
-	e.putRule(t)
+	e.putRuleWithCount(t, 1)
 	e.putGate(t, newSWGate(atUnit, "needs-two", "", gate.ApprovalOutcome("two-eyes"), "Prod writes need review."))
 
 	return e
@@ -606,3 +608,179 @@ func TestApproverPolicyValidate(t *testing.T) {
 		})
 	}
 }
+
+// putRuleWithCount stores the approval rule two-eyes with the count count and
+// a placeholder group. The approverStore of the environment supplies the
+// approvers that the evaluation reads.
+func (e swEnv) putRuleWithCount(t *testing.T, count int) {
+	t.Helper()
+
+	rule := gate.ApprovalRule{
+		Scope:   gate.NamespaceScope("acme"),
+		ID:      "two-eyes",
+		Version: 0,
+		Approvers: gate.Approvers{
+			Groups:     []string{"sre"},
+			GroupIDs:   nil,
+			Users:      nil,
+			UnitOwners: false,
+			UserIDs:    nil, MachineIDs: nil, HumansOnly: false,
+		},
+		Count:            count,
+		AuthorMayApprove: false,
+		FreshAuth:        gate.NoFreshAuth(),
+		Timeout:          0,
+	}
+
+	if _, err := e.store.ApprovalRules().Put(t.Context(), rule, 0, e.fence, swEntry()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newApproverEnvWithCount returns a service over a store whose rule two-eyes
+// has the count count and the approvers a, and a gate on the unit web whose
+// outcome asks for that rule.
+func newApproverEnvWithCount(t *testing.T, kinds gate.KindReader, a gate.Approvers, count int) swEnv {
+	t.Helper()
+
+	e := newKindSWEnv(t, swUnitsOfTests(), nil, func(st *sqlite.Store) gate.Store {
+		return approverStore{Store: st, approvers: a}
+	}, kinds)
+
+	e.putRuleWithCount(t, count)
+	e.putGate(t, newSWGate(atUnit, "needs-two", "", gate.ApprovalOutcome("two-eyes"), "Prod writes need review."))
+
+	return e
+}
+
+// TestEvaluateDeniesCountAboveEligibleApprovers checks that the evaluation
+// denies a rule whose count is above the most approvers that can sign, and
+// keeps a rule that can meet its count.
+func TestEvaluateDeniesCountAboveEligibleApprovers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		kind      string
+		approvers gate.Approvers
+		count     int
+		// result is the result of the record: deny for a rule that cannot
+		// meet its count, awaiting-approval for each other rule.
+		result gate.Result
+		// users are the users of the requirement in the record.
+		users []string
+		// denyText is a part of the denial message, empty for no denial.
+		denyText string
+	}{
+		{
+			"one dev and one person, count two on production denies",
+			"production", users("dev:admin", "alice"), 2,
+			gate.ResultDeny, users("alice").Users,
+			"its count 2 is more than the approvers who can sign (1)",
+		},
+		{
+			"two persons, count two on production stays open",
+			"production", users("alice", "bob"), 2,
+			gate.ResultAwaitingApproval, users("alice", "bob").Users,
+			"",
+		},
+		{
+			"one person, count two on production denies",
+			"production", users("alice"), 2,
+			gate.ResultDeny, users("alice").Users,
+			"its count 2 is more than the approvers who can sign (1)",
+		},
+		{
+			"one person, count one on production stays open",
+			"production", users("alice"), 1,
+			gate.ResultAwaitingApproval, users("alice").Users,
+			"",
+		},
+		{
+			"one dev and one person, count two on dev stays open",
+			"dev", users("dev:admin", "alice"), 2,
+			gate.ResultAwaitingApproval, users("dev:admin", "alice").Users,
+			"",
+		},
+		{
+			"a group stays open at any count",
+			"production",
+			gate.Approvers{Groups: []string{"sre"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil, HumansOnly: false},
+			5,
+			gate.ResultAwaitingApproval, nil,
+			"",
+		},
+		{
+			"unit owners stay open at any count",
+			"production",
+			gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: true, UserIDs: nil, MachineIDs: nil, HumansOnly: false},
+			5,
+			gate.ResultAwaitingApproval, nil,
+			"",
+		},
+		{
+			"one machine, count two denies",
+			"production",
+			gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: []string{"prn-machine"}, HumansOnly: false},
+			2,
+			gate.ResultDeny, nil,
+			"its count 2 is more than the approvers who can sign (1)",
+		},
+		{
+			"humans only drops the machine, count two above one person denies",
+			"production",
+			gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"alice"}, UnitOwners: false, UserIDs: nil, MachineIDs: []string{"prn-machine"}, HumansOnly: true},
+			2,
+			gate.ResultDeny, users("alice").Users,
+			"its count 2 is more than the approvers who can sign (1)",
+		},
+		{
+			"a repeated user counts once, count two denies",
+			"production", users("alice", "alice"), 2,
+			gate.ResultDeny, users("alice", "alice").Users,
+			"its count 2 is more than the approvers who can sign (1)",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newApproverEnvWithCount(t, fixedKind(tc.kind), tc.approvers, tc.count)
+
+			_, err := e.evaluateWeb(t)
+
+			refusal, ok := errors.AsType[*gate.RefusalError](err)
+			if !ok || !errors.Is(err, gate.ErrDenied) {
+				t.Fatalf("Evaluate() = %v, want a refusal that wraps ErrDenied", err)
+			}
+
+			if errors.Is(err, gate.ErrRuleFailed) {
+				t.Fatalf("Evaluate() = %v, want a denial and not a gate in error", err)
+			}
+
+			joined := strings.Join(refusal.Messages, " ")
+			if tc.denyText != "" && !strings.Contains(joined, tc.denyText) {
+				t.Fatalf("messages = %q, want them to contain %q", refusal.Messages, tc.denyText)
+			}
+
+			rec := e.newestRecord(t)
+			if rec.ID != refusal.Record || rec.Result != tc.result {
+				t.Fatalf("record = %s %s, want %s %s", rec.ID, rec.Result, refusal.Record, tc.result)
+			}
+
+			if len(rec.Requirements) != 1 {
+				t.Fatalf("record requirements = %+v, want one", rec.Requirements)
+			}
+
+			if got := rec.Requirements[0].Approvers.Users; !slices.Equal(got, tc.users) {
+				t.Fatalf("requirement users = %q, want %q", got, tc.users)
+			}
+
+			if got := len(rec.Requirements[0].Signatures); got != 0 {
+				t.Fatalf("requirement signatures = %d, want 0", got)
+			}
+		})
+	}
+}
+

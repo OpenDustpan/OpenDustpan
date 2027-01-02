@@ -311,7 +311,7 @@ func TestChangePlannedOutcomes(t *testing.T) {
 			t.Parallel()
 
 			e := newPlannedEnv(t, nil, changeProducer("region"), planProducer(2))
-			e.putRule(t, atNamespace, 2, "bob")
+			e.putRule(t, atNamespace, 1, "bob")
 
 			for _, g := range tc.gates {
 				e.putPlannedGate(t, g)
@@ -898,7 +898,7 @@ func TestChangePlannedApprovalRules(t *testing.T) {
 		t.Parallel()
 
 		e := newPlannedEnv(t, nil, changeProducer(), planProducer(1))
-		e.putRule(t, atNamespace, 2, "bob")
+		e.putRule(t, atNamespace, 2, "bob", "alice")
 		e.putPlannedGate(t, newSWGate(atNamespace, "g", destroys, gate.ApprovalOutcome("two-eyes"), ""))
 
 		d, err := e.svc.Evaluate(t.Context(), e.change(t, "web", "other"))
@@ -1341,7 +1341,7 @@ func TestChangePlannedUnknownPlanIsNotNoChanges(t *testing.T) {
 				t.Parallel()
 
 				e := newPlannedEnv(t, nil, producers...)
-				e.putRule(t, atNamespace, 2, "bob")
+				e.putRule(t, atNamespace, 1, "bob")
 				e.putPlannedGate(t, newSWGate(atUnit, "g", tc.condition, tc.outcome, ""))
 
 				d, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))

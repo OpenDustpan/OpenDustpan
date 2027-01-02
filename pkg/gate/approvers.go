@@ -85,6 +85,32 @@ func (a Approvers) NamesNobody() bool {
 	return !slices.ContainsFunc(a.Users, func(u string) bool { return u != NoApprover })
 }
 
+// eligibleCeiling returns the most distinct approvers that a can count, and
+// false when groups or unit owners make the count unknown. Each distinct user
+// subject counts once, and each machine ID counts once unless HumansOnly
+// keeps machines out. A user and a machine that name the same principal count
+// twice, so the ceiling can sit above the real count: a caller denies only
+// when the requirement count is above even this ceiling.
+func (a Approvers) eligibleCeiling() (int, bool) {
+	if len(a.Groups) > 0 || a.UnitOwners {
+		return 0, false
+	}
+
+	seen := make(map[string]struct{}, len(a.Users))
+	for _, u := range a.Users {
+		if u != NoApprover {
+			seen[u] = struct{}{}
+		}
+	}
+
+	n := len(seen)
+	if !a.HumansOnly {
+		n += len(a.MachineIDs)
+	}
+
+	return n, true
+}
+
 // Unmeetable reports whether a requirement of r cannot be met. The gate then
 // refuses the change that r covers and does not skip the requirement.
 func (r ApprovalRule) Unmeetable() bool {
