@@ -1472,18 +1472,22 @@ func requestFlows() []requestFlow {
 			(*rtHarness).readTriggerDetail,
 		},
 		// A keyed start looks up the job before reading the execution source.
-		// Rechecking the caller after the body costs 15 trips for a new job and 14 for a replay.
+		// Rechecking the caller after the body costs 16 trips for a new job and 15 for a replay.
 		// Both paths check current access again. Only a new job reads the workspace ID and
 		// the unit settings and writes the job, operation and audit entries.
-		{"trigger fire", 15 + 146 + profileAttachmentReadTrips + startClassTrips, (*rtHarness).measureTriggerFire},
+		{
+			"trigger fire",
+			15 + limitExistsReadTrips + 146 + profileAttachmentReadTrips + startClassTrips,
+			(*rtHarness).measureTriggerFire,
+		},
 		{
 			"trigger fire replay",
-			14 + 100 + profileAttachmentReadTrips + startClassTrips,
+			14 + limitExistsReadTrips + 100 + profileAttachmentReadTrips + startClassTrips,
 			(*rtHarness).measureTriggerReplay,
 		},
 		{
 			"lock",
-			bodyRecheckTrips + 31 + authorizedRequestTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
+			31 + authorizedRequestTrips + 2*allowlistSwitchReadTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.measure(h.lock)
 				h.unlock()
@@ -2279,20 +2283,23 @@ const strictClaimReadTrips = 1
 
 // limitExistsReadTrips is the number of round trips of the read that tells
 // whether an access limit exists: HasGateObjectOfKind. The memo of the request
-// keeps the answer that none exists, and a check without the request cache asks
-// again.
+// keeps the answer that none exists until the body ends. A first limit can
+// take effect during the read. The first access check after the body asks
+// again, and the other checks share that answer.
 const limitExistsReadTrips = 1
 
 // The last read of a request body checks the caller again. A fixed test
-// identity rereads the IP allowlist switch. A stored token also rereads the
+// identity rereads the IP allowlist switch. A flow that checks access on
+// both sides of the body also reads HasGateObjectOfKind again. The lock
+// reads the body before its access check. A stored token also rereads the
 // token and the temporary administrator. An upload or a trigger save repeats
 // the access checks made before the body, including grants and collections.
 // These are the increases measured on PostgreSQL 18 with warm statements.
 const (
-	bodyRecheckTrips      = allowlistSwitchReadTrips
+	bodyRecheckTrips      = allowlistSwitchReadTrips + limitExistsReadTrips
 	tokenLockRecheckTrips = 3
-	uploadRecheckTrips    = 10
-	saveRecheckTrips      = 18
+	uploadRecheckTrips    = 10 + limitExistsReadTrips
+	saveRecheckTrips      = 18 + limitExistsReadTrips
 )
 
 // authorizedRequestTrips is the number of round trips of the reads that the
@@ -2316,7 +2323,7 @@ const releaseFilesBesideArchives = 3
 // number is the same for each number of files.
 const publishHoldTrips = 8
 
-// registryPublishTrips is the measured budget of a registry publish: 25.
+// registryPublishTrips is the measured budget of a registry publish: 26.
 const registryPublishTrips = bodyRecheckTrips + 11 + publishHoldTrips + 2*authorizedRequestTrips + allowlistSwitchReadTrips
 
 // allowlistSwitchReadTrips is the number of round trips of the read of the
