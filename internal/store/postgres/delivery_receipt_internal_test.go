@@ -22,3 +22,15 @@ func TestDeliveryReceiptNeedsIssuer(t *testing.T) {
 		return deliveryReceipt{issuer: nil, claim: d}
 	}, s.checkDeliveryReceipt)
 }
+
+func TestDeliveryStoreWait(t *testing.T) {
+	t.Parallel()
+	s := openPlanStore(t)
+	now, err := storeNow(t.Context(), s.queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueFixture(t, s).CheckDeliveryStoreWait(t, triggers{s: s}, func(d trigger.ClaimedDelivery) any {
+		return deliveryReceipt{issuer: s, claim: d}
+	}, now)
+}

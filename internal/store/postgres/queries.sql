@@ -9145,6 +9145,12 @@ WHERE namespace_id = sqlc.arg(namespace_id)
   AND next_attempt_ms = sqlc.arg(next_attempt_ms)
   AND next_attempt_ms <= sqlc.arg(now_ms);
 
+-- name: SelectFollowsDeliveryForUpdate :one
+-- Read the current claim before sampling the store clock.
+SELECT * FROM follows_deliveries
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND trigger_id = sqlc.arg(trigger_id) AND version_id = sqlc.arg(version_id) FOR UPDATE;
+
 -- name: WaitFollowsDelivery :execrows
 -- Run after receipt, row and lease checks in the fenced transaction.
 -- Defense in depth: consume the exact pending claim once. A failed

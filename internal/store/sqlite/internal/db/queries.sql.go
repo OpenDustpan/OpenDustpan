@@ -37885,6 +37885,47 @@ func (q *Queries) SaveWorkspace(ctx context.Context, arg SaveWorkspaceParams) (i
 	return result.RowsAffected()
 }
 
+const selectFollowsDeliveryForUpdate = `-- name: SelectFollowsDeliveryForUpdate :one
+SELECT namespace_id, trigger_id, source_unit_id, version_id, target_unit_id, run_as_id, outcome, reason, limit_name, limit_value, job_id, started_by, newer_version_id, published_at_ms, ended_at_ms, attempt_count, next_attempt_ms, claim_id, outage_since_ms, notified_at_ms FROM follows_deliveries
+WHERE namespace_id = ?1
+  AND trigger_id = ?2 AND version_id = ?3
+`
+
+type SelectFollowsDeliveryForUpdateParams struct {
+	NamespaceID string
+	TriggerID   string
+	VersionID   string
+}
+
+// Read the current claim before sampling the store clock.
+func (q *Queries) SelectFollowsDeliveryForUpdate(ctx context.Context, arg SelectFollowsDeliveryForUpdateParams) (FollowsDelivery, error) {
+	row := q.db.QueryRowContext(ctx, selectFollowsDeliveryForUpdate, arg.NamespaceID, arg.TriggerID, arg.VersionID)
+	var i FollowsDelivery
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.TriggerID,
+		&i.SourceUnitID,
+		&i.VersionID,
+		&i.TargetUnitID,
+		&i.RunAsID,
+		&i.Outcome,
+		&i.Reason,
+		&i.LimitName,
+		&i.LimitValue,
+		&i.JobID,
+		&i.StartedBy,
+		&i.NewerVersionID,
+		&i.PublishedAtMs,
+		&i.EndedAtMs,
+		&i.AttemptCount,
+		&i.NextAttemptMs,
+		&i.ClaimID,
+		&i.OutageSinceMs,
+		&i.NotifiedAtMs,
+	)
+	return i, err
+}
+
 const selfServiceReservationUsed = `-- name: SelfServiceReservationUsed :one
 SELECT EXISTS (
     SELECT 1 FROM self_service_revisions AS v

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -61,16 +62,16 @@ func CheckDeliveryReceipt(t *testing.T, issue func(trigger.ClaimedDelivery) any,
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			err := tc.check(tc.proof, tc.snapshot, receiptNS, row, receiptMS+1)
-			if !errors.Is(err, trigger.ErrDeliveryLost) {
-				t.Fatal("want a lost delivery")
+			if !errors.Is(err, triggerstore.ErrDeliveryProof) || errors.Is(err, trigger.ErrDeliveryLost) {
+				t.Fatal("invalid proof must differ from lease loss")
 			}
 		})
 	}
 	t.Run("zero claim", func(t *testing.T) {
 		t.Parallel()
 		var zero trigger.ClaimedDelivery
-		if err := check(issue(zero), zero, "", zero.Row(), 1); !errors.Is(err, trigger.ErrDeliveryLost) {
-			t.Fatal("want lost delivery for an empty claim")
+		if err := check(issue(zero), zero, "", zero.Row(), 1); !errors.Is(err, triggerstore.ErrDeliveryProof) {
+			t.Fatal("want invalid proof for an empty claim")
 		}
 	})
 	t.Run("current row", func(t *testing.T) {
@@ -87,7 +88,7 @@ func CheckDeliveryReceipt(t *testing.T, issue func(trigger.ClaimedDelivery) any,
 		receipt := issue(last)
 		check.receiptTime(t, last, receipt, deadlineMS-1, trigger.ErrDeliveryExpired)
 		err := other(receipt, last, receiptNS, last.Row(), deadlineMS)
-		if !errors.Is(err, trigger.ErrDeliveryLost) {
+		if !errors.Is(err, triggerstore.ErrDeliveryProof) {
 			t.Fatal("a foreign store cannot record expiry")
 		}
 	})
@@ -98,7 +99,7 @@ func CheckMissingIssuer(t *testing.T, issue func(trigger.ClaimedDelivery) any, c
 	t.Helper()
 	d := receiptClaim(t, receiptMS)
 	err := check(issue(d), d, receiptNS, d.Row(), receiptMS)
-	if !errors.Is(err, trigger.ErrDeliveryLost) {
+	if !errors.Is(err, triggerstore.ErrDeliveryProof) {
 		t.Fatal("accepted a receipt without an issuer")
 	}
 }
