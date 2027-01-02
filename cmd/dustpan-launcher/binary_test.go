@@ -204,6 +204,56 @@ func TestBinaryFlags(t *testing.T) {
 	}
 }
 
+// TestBinaryHelperModeSelection checks that a tool cannot select a network
+// mode through the arguments of a helper link.
+func TestBinaryHelperModeSelection(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the launcher hardens the process on Linux")
+	}
+
+	bin := buildLauncher(t)
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name   string
+		code   int
+		reason string
+	}{
+		{launcher.HelperOpenTofu, helperFailed, "the OpenTofu helper takes only"},
+		{launcher.HelperGit, helperFailed, "unknown git helper operation"},
+		{launcher.StepChild, 1, "unknown operation"},
+		{launcher.SweepHelper, int(launcher.ExitUsage), "the sweep helper takes pid1 or subreaper"},
+	} {
+		link := filepath.Join(dir, tc.name)
+		if err := os.Link(bin, link); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, mode := range []string{proxyModeName, forwardModeName} {
+			cmd := command(link, mode)
+			cmd.Env = []string{}
+			if tc.name == launcher.HelperOpenTofu || tc.name == launcher.HelperGit {
+				cmd.Env = []string{launcher.EnvHelperSocket + "=" + filepath.Join(dir, launcher.SocketHelper)}
+			}
+
+			stdout, err := cmd.Output()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != tc.code || len(stdout) != 0 ||
+				!bytes.Contains(exit.Stderr, []byte(tc.reason)) {
+				t.Errorf(
+					"%s %s: got %v, want exit %d, no stdout and %q on stderr",
+					tc.name,
+					mode,
+					err,
+					tc.code,
+					tc.reason,
+				)
+			}
+		}
+	}
+}
+
 // TestBinaryHelpers starts the same executable under each name used by the tools.
 func TestBinaryHelpers(t *testing.T) {
 	t.Parallel()
