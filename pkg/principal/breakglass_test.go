@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -52,9 +51,7 @@ func TestNoWorkingBreakGlassIsKept(t *testing.T) {
 	ctx := t.Context()
 	e := testEntry()
 
-	var caller identity.Principal
-	caller.Subject = e.Subject
-	caller.Admin = true
+	caller := bootstrapAdmin(t)
 
 	if disableErr := svc.DisableBreakGlass(ctx, e, caller, "prn-bg1"); disableErr != nil {
 		t.Fatalf("disable of one of two break-glass accounts: %v", disableErr)

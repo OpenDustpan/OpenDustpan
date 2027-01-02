@@ -566,6 +566,14 @@ func WithInventoryReader(r inventory.Reader) Option {
 // identity.StaticTokens and identity.Chain do. Otherwise those
 // administrators are missing from the access-review export (ADR 52,
 // decision 10).
+//
+// Only a principal that identity.StaticToken or identity.StaticTokens
+// authenticated is the bootstrap administrator. An administrator that your
+// own authenticator makes is not, also when it leaves Kind and Credential
+// empty. It cannot make the one-time code of the first administrator. It can
+// disable or delete a break-glass account only when its Subject and Kind are
+// those of an enabled principal record. A program that makes a static token
+// makes a bootstrap administrator by its own decision.
 func WithAuthenticator(a identity.Authenticator) Option {
 	return func(o *settings) { o.authenticator = a }
 }
