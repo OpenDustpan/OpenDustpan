@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -38,16 +39,19 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			var (
 				cfg  Config
 				step protocol.Step
+				sess session.Session
 			)
 
 			step.Name, step.Role, step.Args = "hook", string(job.RoleHook), []string{"true"}
 
+			sess.Assignment = assignmentOf("job-1", "plan")
+			sess.Assignment.Steps = []protocol.Step{step}
 			r := &phaseRun{
 				cfg:             &cfg,
 				variables:       nil,
 				log:             slog.New(slog.DiscardHandler),
 				mask:            nil,
-				sess:            nil,
+				sess:            &sess,
 				profile:         "",
 				claim:           "",
 				store:           nil,

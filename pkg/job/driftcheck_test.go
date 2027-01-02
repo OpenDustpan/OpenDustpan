@@ -215,12 +215,12 @@ func TestValidateDriftSteps(t *testing.T) {
 		{"a hook", func(s []job.Step) []job.Step { s[0].Role = job.RoleHook; return s }},
 		{"a step that marks a change", func(s []job.Step) []job.Step { s[1].ChangesResources = true; return s }},
 		{"a plan for an apply phase", func(s []job.Step) []job.Step {
-			s[1].Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: "tfplan", Args: nil}}
+			s[1].Outputs = []job.Output{job.FileOutput(job.OutputPlanApply, "tfplan")}
 
 			return s
 		}},
 		{"a readable plan output", func(s []job.Step) []job.Step {
-			s[1].Outputs = []job.Output{{Kind: job.OutputPlanDisplay, Path: "drift.json", Args: nil}}
+			s[1].Outputs = []job.Output{job.FileOutput(job.OutputPlanDisplay, "drift.json")}
 
 			return s
 		}},

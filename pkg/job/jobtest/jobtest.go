@@ -212,6 +212,7 @@ func createRuleCases() []suiteCase {
 		{"a key with another request hash conflicts", testCreateKeyHashConflict},
 		{"a job that waits for approval is stored awaiting-approval", testCreateAwaitingApproval},
 		{"a job in another first state is refused", testCreateBadState},
+		{"Pulumi preview output", testPreviewOutput},
 		{"Create refuses a service principal's none approval of a destroy", testCreateNoneServiceDestroy},
 	}
 }
@@ -876,4 +877,36 @@ func mustPin(p *job.ProfilePinParams) job.ProfilePin {
 	}
 
 	return pin
+}
+
+func testPreviewOutput(t *testing.T, h Harness) {
+	t.Helper()
+	f := setUp(t, h)
+	unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "pulumi", "web/dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.unit = unit
+	j := newJob(unit, job.OperationPlan, "")
+	step := &j.Spec.Steps[0]
+	const preview = "preview"
+	step.Name = preview
+	step.Args = []string{
+		"pulumi",
+		preview,
+		"--non-interactive",
+		"--stack=acme/web/dev",
+		"--json",
+		"--show-sames",
+		"--show-replacement-steps",
+	}
+	step.Outputs = []job.Output{job.StandardOutput()}
+	stored := create(t, h, f, j, nil)
+	got, err := h.Jobs.Get(t.Context(), stored.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Spec.Steps) != 1 || len(got.Spec.Steps[0].Outputs) != 1 || !got.Spec.Steps[0].Outputs[0].FromStep() {
+		t.Fatal("the job lost the preview output")
+	}
 }

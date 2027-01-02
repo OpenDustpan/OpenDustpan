@@ -20,7 +20,13 @@ const (
 
 // programOutput returns the readable plan that a shell script writes.
 func programOutput(script string) protocol.Output {
-	return protocol.Output{Kind: displayKind, Path: "", Args: []string{"sh", "-c", script}, Needed: false}
+	return protocol.Output{
+		Kind:           displayKind,
+		Path:           "",
+		Args:           []string{"sh", "-c", script},
+		StandardOutput: false,
+		Needed:         false,
+	}
 }
 
 // TestAProgramWritesTheReadablePlan checks that the launcher stores the standard

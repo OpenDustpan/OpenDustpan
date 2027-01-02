@@ -47,8 +47,8 @@ func fullJob(t *testing.T) job.Job {
 				Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"},
 				Env: map[string]string{"A": "b"}, Dir: "sub", Timeout: time.Minute, AllowFailure: true,
 				ChangesResources: true, Outputs: []job.Output{
-					{Kind: job.OutputPlanDisplay, Path: "plan.json", Args: nil},
-					{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show", "-json", "tfplan"}},
+					job.FileOutput(job.OutputPlanDisplay, "plan.json"),
+					job.ProgramOutput([]string{"tofu", "show", "-json", "tfplan"}),
 				},
 			}},
 			Pool: "pool-1", Profiles: testPins(t), Defaulted: []string{"pool", "location"},
@@ -1462,5 +1462,26 @@ func TestCheckBackupRowRefusesTheIDsOfALeftOutJob(t *testing.T) {
 				t.Fatalf("CheckBackupRow = %q, want the reason and no hidden character", text)
 			}
 		})
+	}
+}
+
+func TestJobBodyRefusesStandardOutput(t *testing.T) {
+	t.Parallel()
+	for _, fields := range []string{
+		`"standardOutput":true`, `"standardOutput":false`, `"standardOutput":true,"path":""`,
+		`"standardOutput":true,"args":null`, `"path":"plan","args":["true"]`,
+	} {
+		body := damagedBody(t, `"path":"plan.json"`, fields)
+		var j job.Job
+		if err := jobstore.DecodeJobBody(body, &j); err == nil {
+			t.Errorf("accepted %s", fields)
+		}
+	}
+	j := fullJob(t)
+	for _, o := range []job.Output{job.StandardOutput(), job.FileOutput(job.OutputPlanDisplay, ""), job.ProgramOutput(nil)} {
+		j.Spec.Steps[0].Outputs = []job.Output{o}
+		if _, err := jobstore.EncodeJobBody(&j); !errors.Is(err, job.ErrInvalid) {
+			t.Errorf("encode = %v", err)
+		}
 	}
 }

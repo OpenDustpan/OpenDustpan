@@ -629,9 +629,10 @@ type Step struct {
 
 // Output is one file that a step leaves.
 type Output struct {
-	Kind string `json:"kind"`
+	StandardOutput bool   `json:"standardOutput,omitempty"`
+	Kind           string `json:"kind"`
 	// Path is the file of the output, or empty when Args names a program.
-	Path string `json:"path"`
+	Path string `json:"path,omitempty"`
 	// Args is the argument list of the program that writes the output to its
 	// standard output, or empty when Path names a file.
 	Args []string `json:"args,omitempty"`

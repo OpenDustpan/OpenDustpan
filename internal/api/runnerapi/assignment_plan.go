@@ -124,11 +124,11 @@ func applyPath(steps []job.Step) string {
 				continue
 			}
 
-			if found != "" || !job.ValidOutputPath(o.Path) {
+			if found != "" || !job.ValidOutputPath(o.Path()) {
 				return ""
 			}
 
-			found = o.Path
+			found = o.Path()
 		}
 	}
 

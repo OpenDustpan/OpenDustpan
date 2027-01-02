@@ -3493,11 +3493,13 @@ func (*pkg/job.SourceUnavailableError).Unwrap() error
 func (*pkg/job.Spec).AssignmentVersion(kind pkg/job.PhaseKind) (int, error)
 func (*pkg/job.Spec).Changes() bool
 func (*pkg/job.Spec).ChangesResources() bool
+func (*pkg/job.Spec).CheckDisplay() error
 func (*pkg/job.Spec).Execution() pkg/job.Execution
 func (*pkg/job.Spec).MissingLabels(runners []map[string]string) map[string]string
 func (*pkg/job.Spec).RequiredLabels() map[string]string
 func (*pkg/job.Spec).RevisionSource() pkg/job.RevisionSource
 func (*pkg/job.Spec).RunInputs() (*pkg/job.FileSet, []string)
+func (*pkg/job.Spec).ValidateRunnerSteps() error
 func (*pkg/job.Spec).WithExecution(e pkg/job.Execution) pkg/job.Spec
 func (*pkg/job.Spec).WithRequiredLabels(labels map[string]string) (pkg/job.Spec, error)
 func (*pkg/job.Spec).WithRevisionSource(r pkg/job.RevisionSource) (pkg/job.Spec, error)
@@ -3825,7 +3827,10 @@ func (*pkg/runner/client.Error).Is(target error) bool
 func (*pkg/runner/client.Loop).Drain()
 func (*pkg/runner/client.Loop).Run(ctx context.Context, handle pkg/runner/client.Handler) error
 func (*pkg/runner/client.Loop).Send(ctx context.Context, path string, body any) (pkg/launcher/session.Response, error)
+func (*pkg/runner/protocol.Assignment).CheckDisplay() error
+func (*pkg/runner/protocol.Assignment).CheckStepDisplay(s *pkg/runner/protocol.Step) error
 func (*pkg/runner/protocol.Error).SupportedRange() string
+func (*pkg/runner/protocol.Output).UnmarshalJSON(data []byte) error
 func (*pkg/savedview.Service).Create(ctx context.Context, c *pkg/savedview.Caller, ns pkg/namespace.Name, name string, q pkg/savedview.Query) (pkg/savedview.View, error)
 func (*pkg/savedview.Service).Delete(ctx context.Context, c *pkg/savedview.Caller, ns pkg/namespace.Name, id pkg/savedview.ID) error
 func (*pkg/savedview.Service).Get(ctx context.Context, c *pkg/savedview.Caller, ns pkg/namespace.Name, id pkg/savedview.ID) (pkg/savedview.View, error)
@@ -4615,6 +4620,9 @@ func (pkg/job.NoPushCause).Valid() bool
 func (pkg/job.NoopClaimObserver).SkippedClaims(int)
 func (pkg/job.Operation).Valid() bool
 func (pkg/job.Operation).WritesState() bool
+func (pkg/job.Output).Args() []string
+func (pkg/job.Output).FromStep() bool
+func (pkg/job.Output).Path() string
 func (pkg/job.PhaseClock).PhaseStartedAt(ctx context.Context, jobID string, unit pkg/manuallock.Unit) (time.Time, error)
 func (pkg/job.PhaseKind).Changes() bool
 func (pkg/job.PlanHolder).Valid() bool
@@ -5777,6 +5785,7 @@ func pkg/job.DefaultedValues(req *pkg/job.StartRequest, spec *pkg/job.Spec) []st
 func pkg/job.EndProxyLogs(j *pkg/job.Job, phase int, end *pkg/job.OperationEnd, now time.Time) *pkg/audit.Entry
 func pkg/job.EndStepRecord(j *pkg/job.Job, k pkg/job.StepKey, end pkg/job.StepEndRecord, now time.Time) (bool, error)
 func pkg/job.Events() []pkg/job.Event
+func pkg/job.FileOutput(kind pkg/job.OutputKind, file string) pkg/job.Output
 func pkg/job.FinishEvent(k pkg/job.PhaseKind, last bool, o pkg/job.Outcome) pkg/job.Event
 func pkg/job.FlushGiveBacks(ctx context.Context, auditor pkg/audit.ServerStore, drain func(emit func(code string, job string, count int) bool), at time.Time, logger *log/slog.Logger)
 func pkg/job.FollowUpKey(id pkg/job.ID, k pkg/durable.Kind) string
@@ -5824,6 +5833,7 @@ func pkg/job.PlanItem(unit pkg/history.Unit, plan string) pkg/history.ItemRef
 func pkg/job.PlanPartKey(id pkg/job.ID, plan string, k pkg/job.OutputKind) (pkg/blob.Key, error)
 func pkg/job.PolicyGates(kinds []pkg/job.PhaseKind, d pkg/job.Decision) [][]pkg/job.Gate
 func pkg/job.ProfileOrigin(profileID string, revision int, digest string) pkg/job.Origin
+func pkg/job.ProgramOutput(args []string) pkg/job.Output
 func pkg/job.QueuedDefaults(j *pkg/job.Job, defaults []pkg/job.Gate) ([]pkg/job.Gate, bool, error)
 func pkg/job.QueuedPlanDecision(j *pkg/job.Job, d *pkg/job.PlanDecision) error
 func pkg/job.QueuedPlanStart(j *pkg/job.Job, record pkg/gate.RecordID) error
@@ -5838,6 +5848,7 @@ func pkg/job.SetCleanupRecord(j *pkg/job.Job, c pkg/job.Cleanup, now time.Time) 
 func pkg/job.SetVerificationRecord(j *pkg/job.Job, r pkg/job.VerificationResult) (bool, error)
 func pkg/job.SetsReason(from pkg/job.State, to pkg/job.State, ev pkg/job.Event) bool
 func pkg/job.SourceKinds() []pkg/job.SourceKind
+func pkg/job.StandardOutput() pkg/job.Output
 func pkg/job.StartRequirements(spec pkg/job.Spec, bg *pkg/job.BreakGlass) ([]pkg/job.Requirement, error)
 func pkg/job.States() []pkg/job.State
 func pkg/job.UnstoredAttemptID(jobID pkg/job.ID, phase int, operation string, token int64) string
@@ -7938,7 +7949,7 @@ type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; 
 type pkg/job.Origin struct{Source pkg/job.ExecutionSource; ProfileID string; Revision int; Digest string}
 type pkg/job.Orphan struct{Job pkg/job.Job; Missing bool}
 type pkg/job.Outcome struct{Succeeded bool; LeaseLost bool; Message string; ResourcesLeft *pkg/job.ResourceCount; UnstoredState *pkg/job.UnstoredState}
-type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string; Args []string}
+type pkg/job.Output struct{Kind pkg/job.OutputKind}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
 type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Waits int; Refusals []pkg/job.Refusal; HeldToken int64; Executor string; Steps []pkg/job.StepRecord; ProxyLogs []pkg/job.ProxyLog; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; Decision *pkg/job.PlanDecision; StartedAt time.Time; FinishedAt time.Time; ReportedAt time.Time; Earlier []pkg/job.PhaseAttempt}
@@ -8853,7 +8864,7 @@ type pkg/runner/protocol.HelperDeniedReason string
 type pkg/runner/protocol.JoinRequest struct{Token string "json:\"token\""; Pool string "json:\"pool\""; Name string "json:\"name\""; Kind string "json:\"kind\""; Isolation string "json:\"isolation\""; Labels map[string]string "json:\"labels,omitempty\""; PublicKey []byte "json:\"publicKey\""; Proof []byte "json:\"proof\""}
 type pkg/runner/protocol.JoinResponse struct{Runner string "json:\"runner\""; Pool string "json:\"pool\""; Namespace string "json:\"namespace\""; KeyExpires time.Time "json:\"keyExpires\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Concurrency int "json:\"concurrency\""}
 type pkg/runner/protocol.LargeFile struct{OID string "json:\"oid\""; Size int64 "json:\"size\""}
-type pkg/runner/protocol.Output struct{Kind string "json:\"kind\""; Path string "json:\"path\""; Args []string "json:\"args,omitempty\""; Needed bool "json:\"needed,omitempty\""}
+type pkg/runner/protocol.Output struct{StandardOutput bool "json:\"standardOutput,omitempty\""; Kind string "json:\"kind\""; Path string "json:\"path,omitempty\""; Args []string "json:\"args,omitempty\""; Needed bool "json:\"needed,omitempty\""}
 type pkg/runner/protocol.Plan struct{ID string "json:\"id\""; Parts []pkg/runner/protocol.PlanPart "json:\"parts\""; ApplyPath string "json:\"applyPath,omitempty\""}
 type pkg/runner/protocol.PlanCommit struct{Parts []pkg/runner/protocol.PlanPart "json:\"parts\""}
 type pkg/runner/protocol.PlanPart struct{Kind string "json:\"kind\""; Size int64 "json:\"size\""; SHA256 string "json:\"sha256\""}
@@ -10412,6 +10423,7 @@ var pkg/runner/client.ErrRateLimited error
 var pkg/runner/client.ErrRefused error
 var pkg/runner/client.ErrRetired error
 var pkg/runner/client.ErrUnavailable error
+var pkg/runner/protocol.ErrDisplay error
 var pkg/runner/protocol.NoncePaths []string
 var pkg/runner/runneronly/sandboxroute.ErrNoProxyEnv error
 var pkg/runner/runneronly/sandboxroute.ErrNotProved error

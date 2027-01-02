@@ -88,7 +88,7 @@ func testPutRoundTrip(t *testing.T, h Harness) {
 		Name: "init", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "init"},
 		Env: map[string]string{"TF_IN_AUTOMATION": "1"}, Dir: "modules", Timeout: stepTimeout,
 		AllowFailure: false, ChangesResources: false,
-		Outputs: []job.Output{{Kind: job.OutputPlanDisplay, Path: "plan.json", Args: nil}},
+		Outputs: []job.Output{job.FileOutput(job.OutputPlanDisplay, "plan.json")},
 	}}
 
 	if err := tryPut(t, h, &s, 0, fence); err != nil {

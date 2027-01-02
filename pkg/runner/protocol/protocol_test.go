@@ -2,6 +2,7 @@ package protocol_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -287,7 +288,7 @@ func TestOutputNeeded(t *testing.T) {
 func roundTripOutput(t *testing.T, needed bool) (bool, protocol.Output) {
 	t.Helper()
 
-	in := protocol.Output{Kind: "plan-apply", Path: "tfplan", Args: nil, Needed: needed}
+	in := protocol.Output{Kind: "plan-apply", Path: "tfplan", Args: nil, StandardOutput: false, Needed: needed}
 
 	b, err := json.Marshal(in)
 	if err != nil {
@@ -307,4 +308,22 @@ func roundTripOutput(t *testing.T, needed bool) (bool, protocol.Output) {
 	_, member := members["needed"]
 
 	return member, out
+}
+
+func TestStandardOutputSources(t *testing.T) {
+	t.Parallel()
+	for _, fields := range []string{
+		`"standardOutput":true,"needed":"no"`,
+		`"standardOutput":false`, `"standardOutput":null`, `"standardOutput":true,"path":""`,
+		`"standardOutput":true,"args":[]`, `"standardOutput":true,"args":null`,
+		`"standardOutput":true,"standardOutput":true`, `"ſtandardOutput":true`,
+		`"standardOutput":true,"argſ":["true"]`, `"path":"plan","args":["true"]`,
+		`"args":[]`, `"args":0`, `"path":""`, `"needed":true`,
+	} {
+		var o protocol.Output
+		err := json.Unmarshal([]byte(`{"kind":"plan-display",`+fields+`}`), &o)
+		if !errors.Is(err, protocol.ErrDisplay) {
+			t.Errorf("accepted %s", fields)
+		}
+	}
 }

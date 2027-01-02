@@ -69,12 +69,19 @@ func (x *Execution) Read(ctx context.Context, unit identity.Object) (Source, err
 	s, err := x.settings.Get(ctx, unit)
 
 	switch {
+	case errors.Is(err, unitsettings.ErrInvalid):
+		return none, refuse(none.Source, 0, job.ExecutionInvalid, "the unit settings are not valid")
 	case errors.Is(err, unitsettings.ErrNotFound):
 		return none, nil
 	case err != nil:
 		return none, fmt.Errorf("settings of %s: %w", unit, err)
 	}
 
+	// Defense in depth: do not rely on the settings writer or the launcher
+	// to refuse an output that only the server can declare.
+	if len(s.Steps) > 0 && job.ValidateSteps(s.Steps) != nil {
+		return none, refuse(none.Source, 0, job.ExecutionInvalid, "the steps in the unit settings are not valid")
+	}
 	switch s.Execution.Source {
 	case "", job.SourceDefault:
 		return none, nil

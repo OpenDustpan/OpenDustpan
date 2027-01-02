@@ -52,6 +52,7 @@ func linkedInternalPackages() []string {
 		"opendustpan.org/opendustpan/internal/ident",
 		"opendustpan.org/opendustpan/internal/jobattempt",
 		"opendustpan.org/opendustpan/internal/scopeaudit",
+		"opendustpan.org/opendustpan/internal/stepoutput",
 		"opendustpan.org/opendustpan/internal/token",
 		"opendustpan.org/opendustpan/pkg/audit",
 		"opendustpan.org/opendustpan/pkg/backup/blobguard",

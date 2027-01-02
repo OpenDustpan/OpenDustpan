@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/stepoutput"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -40,10 +41,40 @@ type locationBody struct {
 }
 
 type outputBody struct {
-	Kind string `json:"kind"`
-	Path string `json:"path"`
+	StandardOutput bool   `json:"standardOutput,omitempty"`
+	Kind           string `json:"kind"`
+	Path           string `json:"path,omitempty"`
 	// Args is empty for an output with a path.
 	Args []string `json:"args,omitempty"`
+}
+
+func (o *outputBody) UnmarshalJSON(data []byte) error {
+	if err := stepoutput.CheckJSON(data); err != nil {
+		return fmt.Errorf("job output: %w", err)
+	}
+	type wire outputBody
+	if err := json.Unmarshal(data, (*wire)(o)); err != nil {
+		return fmt.Errorf("job output: %w", err)
+	}
+	return nil
+}
+
+func (o *outputBody) output() (job.Output, error) {
+	var invalid job.Output
+	switch {
+	case o.StandardOutput:
+		if o.Path == "" && o.Args == nil && o.Kind == string(job.OutputPlanDisplay) {
+			return job.StandardOutput(), nil
+		}
+	case o.Args != nil:
+		if len(o.Args) > 0 && o.Path == "" && o.Kind == string(job.OutputPlanDisplay) {
+			return job.ProgramOutput(o.Args), nil
+		}
+	case job.ValidOutputPath(o.Path):
+		return job.FileOutput(job.OutputKind(o.Kind), o.Path), nil
+	default:
+	}
+	return invalid, fmt.Errorf("%w: output source", errBodyValue)
 }
 
 type stepBody struct {
@@ -513,7 +544,10 @@ func encodeSpec(s *job.Spec) specBody {
 		}
 
 		for _, o := range st.Outputs {
-			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path, Args: o.Args})
+			sb.Outputs = append(
+				sb.Outputs,
+				outputBody{Kind: string(o.Kind), Path: o.Path(), Args: o.Args(), StandardOutput: o.FromStep()},
+			)
 		}
 
 		out.Steps = append(out.Steps, sb)
@@ -635,12 +669,20 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		}
 
 		for _, o := range sb.Outputs {
-			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path, Args: o.Args})
+			output, outputErr := o.output()
+			if outputErr != nil {
+				return job.Spec{}, outputErr
+			}
+			st.Outputs = append(st.Outputs, output)
 		}
 
 		out.Steps = append(out.Steps, st)
 	}
 
+	// Defense in depth: a restored job must meet the same display rules as a new job.
+	if err = out.CheckDisplay(); err != nil {
+		return job.Spec{}, fmt.Errorf("%w: preview output", errBodyValue)
+	}
 	for _, e := range b.Edits {
 		out.Edits = append(out.Edits, job.FileEdit{Path: e.Path, Keys: e.Keys})
 	}
@@ -1197,6 +1239,10 @@ func encodeBody(j *job.Job) (string, error) {
 		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 	}
 
+	// Defense in depth: a direct store caller cannot persist an invalid display.
+	if err := j.Spec.CheckDisplay(); err != nil {
+		return "", fmt.Errorf("job output: %w", err)
+	}
 	b := jobBody{
 		Spec:        encodeSpec(&j.Spec),
 		Reason:      j.Reason,

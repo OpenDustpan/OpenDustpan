@@ -800,7 +800,7 @@ func TestCheckSuccessAsksForThePlanOfThePlanPhase(t *testing.T) {
 			r.Name, r.Token, r.StartedAt, r.FinishedAt = s.Name, 1, time.Unix(1, 0), time.Unix(2, 0)
 
 			if kind == declares {
-				s.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: "plan.bin", Args: nil}}
+				s.Outputs = []job.Output{job.FileOutput(job.OutputPlanApply, "plan.bin")}
 			}
 
 			j.Spec.Steps = append(j.Spec.Steps, s)

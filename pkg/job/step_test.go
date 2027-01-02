@@ -14,7 +14,7 @@ func planStep(name string) job.Step {
 	return job.Step{
 		Name: name, Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan", "-out", "plan.bin"},
 		Env: map[string]string{"TF_IN_AUTOMATION": "1"}, Dir: "", Timeout: 0, AllowFailure: false,
-		ChangesResources: false, Outputs: []job.Output{{Kind: job.OutputPlanApply, Path: "plan.bin", Args: nil}},
+		ChangesResources: false, Outputs: []job.Output{job.FileOutput(job.OutputPlanApply, "plan.bin")},
 	}
 }
 
@@ -121,7 +121,10 @@ func TestValidateSteps(t *testing.T) {
 		{"unknown output", func(s []job.Step) []job.Step { s[0].Outputs[0].Kind = "state"; return s }, false},
 		{
 			"output leaves source",
-			func(s []job.Step) []job.Step { s[0].Outputs[0].Path = "../plan.bin"; return s },
+			func(s []job.Step) []job.Step {
+				s[0].Outputs[0] = job.FileOutput(job.OutputPlanApply, "../plan.bin")
+				return s
+			},
 			false,
 		},
 		{
@@ -129,12 +132,6 @@ func TestValidateSteps(t *testing.T) {
 			func(s []job.Step) []job.Step { s[0].Outputs[0] = program("tofu", "show"); return s },
 			true,
 		},
-		{"output of a program with a path", func(s []job.Step) []job.Step {
-			s[0].Outputs[0] = program("tofu")
-			s[0].Outputs[0].Path = "plan.json"
-
-			return s
-		}, false},
 		{"plan to apply from a program", func(s []job.Step) []job.Step {
 			s[0].Outputs[0] = program("tofu")
 			s[0].Outputs[0].Kind = job.OutputPlanApply
@@ -156,7 +153,11 @@ func TestValidateSteps(t *testing.T) {
 
 			return s
 		}, false},
-		{"empty output path", func(s []job.Step) []job.Step { s[0].Outputs[0].Path = ""; return s }, false},
+		{
+			"empty output path",
+			func(s []job.Step) []job.Step { s[0].Outputs[0] = job.FileOutput(job.OutputPlanApply, ""); return s },
+			false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -518,5 +519,5 @@ func TestParseSweepFailure(t *testing.T) {
 
 // program returns an output that the program args writes.
 func program(args ...string) job.Output {
-	return job.Output{Kind: job.OutputPlanDisplay, Path: "", Args: args}
+	return job.ProgramOutput(args)
 }
