@@ -200,3 +200,4 @@ both together.
 | [155](0155-the-serial-under-a-whole-workspace-claim.md) | Which serial to store under a whole-workspace claim | accepted (ADR 478) |
 | [161](0161-missing-final-state.md) | What ends a hold when the final state is missing | accepted (ADR 481) |
 | [162](0162-a-copied-database-and-the-blob-store-of-the-original.md) | A copied database and the blob store of the original | accepted with changes (ADR 490) |
+| [163](0163-an-automatic-apply-after-a-restore.md) | An automatic apply after a restore | draft |
