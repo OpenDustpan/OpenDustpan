@@ -1132,7 +1132,7 @@ func (r *gateRun) requireApproval(pr *PolicyResult, u *unitEval, eff *unitEffect
 	// A rule whose count is above the most approvers that can sign denies at
 	// once, for the same reason. Groups and unit owners make the count
 	// unknown, so the check stays silent for them.
-	if ceiling, known := req.Approvers.EligibleCeiling(); known && req.Count > ceiling {
+	if ceiling, known := req.Approvers.eligibleCeiling(); known && req.Count > ceiling {
 		eff.denies = append(eff.denies, fmt.Sprintf(
 			"%s The %s needs approval by rule %s, but its count %d is more than the approvers who can sign (%d), "+
 				"so the server denies the %s to %s.",

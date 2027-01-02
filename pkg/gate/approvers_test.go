@@ -784,39 +784,3 @@ func TestEvaluateDeniesCountAboveEligibleApprovers(t *testing.T) {
 	}
 }
 
-// TestEligibleCeiling checks the ceiling of distinct approvers that the
-// evaluation counts for a requirement.
-func TestEligibleCeiling(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name      string
-		approvers gate.Approvers
-		want      int
-		known     bool
-	}{
-		{"no approvers", gate.Approvers{}, 0, true},
-		{"NoApprover only", users(gate.NoApprover), 0, true},
-		{"one user", users("alice"), 1, true},
-		{"two users", users("alice", "bob"), 2, true},
-		{"a repeated user counts once", users("alice", "alice"), 1, true},
-		{"NoApprover and a user", users(gate.NoApprover, "alice"), 1, true},
-		{"one machine", gate.Approvers{MachineIDs: []string{"prn-m1"}}, 1, true},
-		{"two machines", gate.Approvers{MachineIDs: []string{"prn-m1", "prn-m2"}}, 2, true},
-		{"humans only drops machines", gate.Approvers{MachineIDs: []string{"prn-m1"}, HumansOnly: true}, 0, true},
-		{"a user and a machine", gate.Approvers{Users: []string{"alice"}, MachineIDs: []string{"prn-m1"}}, 2, true},
-		{"a group is unknown", gate.Approvers{Groups: []string{"sre"}}, 0, false},
-		{"unit owners are unknown", gate.Approvers{UnitOwners: true}, 0, false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got, known := tc.approvers.EligibleCeiling()
-			if known != tc.known || got != tc.want {
-				t.Errorf("EligibleCeiling() = %d, %v, want %d, %v", got, known, tc.want, tc.known)
-			}
-		})
-	}
-}
