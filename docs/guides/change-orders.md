@@ -9,8 +9,9 @@ A change order is one record for a change to many units of one namespace. It
 holds a title, a description and the units of its revision. A change order
 stays in the state `planning`, and the server starts no plan job for it yet.
 Each answer shows the idle timeout of 30 days and the time when the change
-order can expire. This version of the server does not end an idle change order
-by itself.
+order can expire. A durable reconcile runs each hour and ends an eligible idle
+change order `expired`. An `applying` order is exempt, and a newer write moves
+the timeout.
 
 The examples use a token in `$TOKEN`, the host `dustpan.example`, and the
 namespace `acme`. The person of the token needs:
@@ -78,8 +79,36 @@ printf 'Authorization: token %s\n' "$TOKEN" | curl -H @- \
 ```
 
 `idleTimeoutSeconds` is the effective idle timeout, 2592000 (30 days).
-`expiresAt` is the end of the idle timeout: `updatedAt` plus 30 days. This
-version of the server does not end the change order at that time.
+`expiresAt` is the end of the idle timeout: `updatedAt` plus 30 days. The next
+hourly reconcile can end the change order at that time. A newer write moves the
+time, and an `applying` order does not expire.
+
+## Automatic expiry
+
+The durable schedule `changeorder.reconcile` runs each hour. For an eligible
+idle order, it changes the state to `expired`, increments the `version`, and
+empties `expiresAt`. Read the order again with the command above to see the
+result. The store checks the current order in the same transaction, so a close
+or newer write after the reconcile listed the order prevents a stale expiry.
+
+Each successful expiry writes an audit entry with the action
+`changeorder:expire`, the subject `housekeeping:changeorder-expiry`, and the
+change-order ID as `objectID`. The entry has the outcome `success` and the
+reason `idle timeout ended`.
+
+Expiry uses the stored role `housekeeping-changeorder-expiry` on each namespace.
+An operator with `namespace:read-access` can find its grant and `grantID` by
+sending `GET /api/dustpan/v1/namespaces/acme/access-review?subject=principal:prn-housekeeping-changeorder-expiry`.
+
+With `namespace:manage-access`, the operator can revoke that grant with
+`DELETE /api/server/namespaces/acme/grants/<grantID>`. After a revoke, the next
+reconcile leaves the refused order and the later orders of that namespace
+unchanged for that run and writes one audit entry with the outcome `denied`.
+Other namespaces continue, and orders expired before a mid-run revoke stay
+expired. Use the audit command below to find the refusal, and the access-review
+command above to inspect the missing grant. Grant the role to
+`principal:prn-housekeeping-changeorder-expiry` on the namespace again to allow
+expiry to resume.
 
 ## Close a change order
 
@@ -106,7 +135,9 @@ printf 'Authorization: token %s\n' "$TOKEN" | curl -H @- \
 ```
 
 The entries of a create and of a close have the action `changeorder:author`.
-The entry of a close has the reason.
+The entry of a close has the reason. Automatic expiry entries have the action
+`changeorder:expire` and the subject `housekeeping:changeorder-expiry`. Look for
+the change-order ID in `objectID` and the outcome `success` or `denied`.
 
 ## Errors and the command that helps
 

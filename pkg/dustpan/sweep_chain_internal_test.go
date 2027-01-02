@@ -60,6 +60,7 @@ func sweepChainServer(
 		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
 		passkeys:             nil,
 		itemKeyCleaner:       nil,
+		changeOrderExpirer:   nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
 		recordPruneEvery:     0,

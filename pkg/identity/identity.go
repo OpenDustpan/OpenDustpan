@@ -578,6 +578,9 @@ const (
 	// object is each unit of the change order. Only an author of the change
 	// order closes it.
 	ActionChangeOrderAuthor Action = "changeorder:author"
+	// ActionChangeOrderExpire allows the housekeeping expiry of an idle change
+	// order. Its object is the namespace of the change order.
+	ActionChangeOrderExpire Action = "changeorder:expire"
 
 	// The actions below belong to features that have no routes yet. The
 	// access package classifies none of them, so the policy check denies
@@ -880,7 +883,7 @@ func Actions() []Action {
 		ActionServerSweepSource,
 		ActionServerSweepRegistry,
 		ActionServerPruneNameLocks, ActionServerExpireTemporaryAdministrators, ActionServerSweepAgentReveals,
-		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor,
+		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor, ActionChangeOrderExpire,
 		ActionUnitRunPlan,
 		ActionUnitRunApply, ActionUnitRunDestroy, ActionUnitWriteBack, ActionUnitDefineSteps,
 		ActionJobRead, ActionJobReadLogs, ActionJobReadPlans, ActionJobCancel, ActionJobApprove, ActionJobReconcile,

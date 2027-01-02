@@ -22,7 +22,7 @@ and when it runs, and what happens when you revoke a grant.
 
 ## The housekeeping principals
 
-The server makes 17 housekeeping principals at install time. The ID of each one
+The server makes 18 housekeeping principals at install time. The ID of each one
 is `prn-housekeeping-<name>` and its subject is `housekeeping:<name>`. A role on
 the installation is a grant on `@server` that the install writes. A role on
 each namespace is a grant that the server writes when it creates the namespace.
@@ -32,6 +32,7 @@ each namespace is a grant that the server writes when it creates the namespace.
 | `housekeeping:agent-reaper` | Ends the stale runs and reveals of agents. | `housekeeping-agent-reveal-sweep` | `housekeeping-agent-run-reaper` | Not scheduled in this version. |
 | `housekeeping:artifact-sweep` | Deletes the blobs of job artifacts that ended. | `housekeeping-artifact-sweep` | none | Each hour. |
 | `housekeeping:blob-sweep` | Deletes expired and unreferenced state blobs of workspaces. | `housekeeping-blob-sweep` | none | When a state version is declared, and when a workspace is deleted. |
+| `housekeeping:changeorder-expiry` | Ends idle change orders whose 30-day timeout passed. | none | `housekeeping-changeorder-expiry` | Each hour. |
 | `housekeeping:checkpoint-sweep` | Deletes the checkpoints of stacks that a later checkpoint replaced. | `housekeeping-checkpoint-sweep` | none | Each 15 minutes. |
 | `housekeeping:grant-expiry` | Ends the grants whose expiry passed. | `housekeeping-grant-expiry` | none | Each minute. |
 | `housekeeping:history-retention` | Redacts stored plans and job logs after their retention period. | none | `housekeeping-history-retention` | Each 10 minutes. |
@@ -75,6 +76,12 @@ that it does not hold, for example
 `denied: housekeeping:token-sweep may not server:manage-token-policy`. The
 other tasks continue to run. A task that stops this way stays stopped until you
 grant the role again.
+
+For change order expiry, the first refused check stops the remaining orders of
+that namespace for that run and writes one `denied` entry. Other namespaces
+continue. If the grant is revoked during a run, orders that already expired
+stay expired. Without `housekeeping:changeorder-expiry`, idle orders in the
+namespace stay open.
 
 Some tasks protect access. When you stop them, expired access stays in the records:
 

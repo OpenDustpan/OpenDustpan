@@ -50,78 +50,35 @@ func (p HousekeepingPurpose) ActsOnInstallation() bool { return p.installationRo
 // grant on each namespace.
 func (p HousekeepingPurpose) ActsInsideNamespace() bool { return p.namespaceRole != "" }
 
+func newHousekeepingPurpose(name, installationRole, namespaceRole string) HousekeepingPurpose {
+	return HousekeepingPurpose{
+		name: name, subject: "housekeeping:" + name,
+		installationRole: installationRole, namespaceRole: namespaceRole,
+	}
+}
+
 // housekeepingPurposeList returns the closed list of housekeeping purposes, in
 // name order.
 func housekeepingPurposeList() []HousekeepingPurpose {
 	return []HousekeepingPurpose{
-		{
-			name: "agent-reaper", subject: "housekeeping:agent-reaper",
-			installationRole: "housekeeping-agent-reveal-sweep", namespaceRole: "housekeeping-agent-run-reaper",
-		},
-		{
-			name: "artifact-sweep", subject: "housekeeping:artifact-sweep",
-			installationRole: "housekeeping-artifact-sweep", namespaceRole: "",
-		},
-		{
-			name: "blob-sweep", subject: "housekeeping:blob-sweep",
-			installationRole: "housekeeping-blob-sweep", namespaceRole: "",
-		},
-		{
-			name: "checkpoint-sweep", subject: "housekeeping:checkpoint-sweep",
-			installationRole: "housekeeping-checkpoint-sweep", namespaceRole: "",
-		},
-		{
-			name: "grant-expiry", subject: "housekeeping:grant-expiry",
-			installationRole: "housekeeping-grant-expiry", namespaceRole: "",
-		},
-		{
-			name: "history-retention", subject: "housekeeping:history-retention",
-			installationRole: "", namespaceRole: "housekeeping-history-retention",
-		},
-		{
-			name: "issuer-rotation", subject: "housekeeping:issuer-rotation",
-			installationRole: "", namespaceRole: "housekeeping-issuer-rotation",
-		},
-		{
-			name: "item-key-cleanup", subject: "housekeeping:item-key-cleanup",
-			installationRole: "", namespaceRole: "housekeeping-item-key-cleanup",
-		},
-		{
-			name: "job-reconcile", subject: "housekeeping:job-reconcile",
-			installationRole: "", namespaceRole: "housekeeping-job-reconcile",
-		},
-		{
-			name: "name-lock-prune", subject: "housekeeping:name-lock-prune",
-			installationRole: "housekeeping-name-lock-prune", namespaceRole: "",
-		},
-		{
-			name: "profile-purge", subject: "housekeeping:profile-purge",
-			installationRole: "", namespaceRole: "housekeeping-profile-purge",
-		},
-		{
-			name: "registry-sweep", subject: "housekeeping:registry-sweep",
-			installationRole: "housekeeping-registry-sweep", namespaceRole: "",
-		},
-		{
-			name: "saved-view-cleanup", subject: "housekeeping:saved-view-cleanup",
-			installationRole: "", namespaceRole: "housekeeping-saved-view-cleanup",
-		},
-		{
-			name: "source-sweep", subject: "housekeeping:source-sweep",
-			installationRole: "housekeeping-source-sweep", namespaceRole: "",
-		},
-		{
-			name: "temp-admin-expiry", subject: "housekeeping:temp-admin-expiry",
-			installationRole: "housekeeping-temp-admin-expiry", namespaceRole: "",
-		},
-		{
-			name: "token-sweep", subject: "housekeeping:token-sweep",
-			installationRole: "housekeeping-token-sweep", namespaceRole: "",
-		},
-		{
-			name: "write-back-cleanup", subject: "housekeeping:write-back-cleanup",
-			installationRole: "", namespaceRole: "housekeeping-write-back-cleanup",
-		},
+		newHousekeepingPurpose("agent-reaper", "housekeeping-agent-reveal-sweep", "housekeeping-agent-run-reaper"),
+		newHousekeepingPurpose("artifact-sweep", "housekeeping-artifact-sweep", ""),
+		newHousekeepingPurpose("blob-sweep", "housekeeping-blob-sweep", ""),
+		newHousekeepingPurpose("changeorder-expiry", "", "housekeeping-changeorder-expiry"),
+		newHousekeepingPurpose("checkpoint-sweep", "housekeeping-checkpoint-sweep", ""),
+		newHousekeepingPurpose("grant-expiry", "housekeeping-grant-expiry", ""),
+		newHousekeepingPurpose("history-retention", "", "housekeeping-history-retention"),
+		newHousekeepingPurpose("issuer-rotation", "", "housekeeping-issuer-rotation"),
+		newHousekeepingPurpose("item-key-cleanup", "", "housekeeping-item-key-cleanup"),
+		newHousekeepingPurpose("job-reconcile", "", "housekeeping-job-reconcile"),
+		newHousekeepingPurpose("name-lock-prune", "housekeeping-name-lock-prune", ""),
+		newHousekeepingPurpose("profile-purge", "", "housekeeping-profile-purge"),
+		newHousekeepingPurpose("registry-sweep", "housekeeping-registry-sweep", ""),
+		newHousekeepingPurpose("saved-view-cleanup", "", "housekeeping-saved-view-cleanup"),
+		newHousekeepingPurpose("source-sweep", "housekeeping-source-sweep", ""),
+		newHousekeepingPurpose("temp-admin-expiry", "housekeeping-temp-admin-expiry", ""),
+		newHousekeepingPurpose("token-sweep", "housekeeping-token-sweep", ""),
+		newHousekeepingPurpose("write-back-cleanup", "", "housekeeping-write-back-cleanup"),
 	}
 }
 

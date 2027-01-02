@@ -190,6 +190,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
 		passkeys:             nil,
 		itemKeyCleaner:       nil,
+		changeOrderExpirer:   nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
 		recordPruneEvery:     0,

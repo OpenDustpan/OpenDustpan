@@ -37,6 +37,10 @@ func housekeepingRoles() []housekeepingRoleCase {
 			actions: []identity.Action{identity.ActionServerSweepBlobs},
 		},
 		{
+			role:    access.RoleHousekeepingChangeOrderExpiry,
+			actions: []identity.Action{identity.ActionChangeOrderExpire},
+		},
+		{
 			role:    access.RoleHousekeepingCheckpointSweep,
 			actions: []identity.Action{identity.ActionServerSweepCheckpoints},
 		},
@@ -194,6 +198,7 @@ func TestHousekeepingActionsInNoOtherRole(t *testing.T) {
 		identity.ActionServerSweepArtifacts,
 		identity.ActionServerSweepBlobs,
 		identity.ActionServerSweepCheckpoints,
+		identity.ActionChangeOrderExpire,
 		identity.ActionServerSweepSource,
 		identity.ActionServerSweepRegistry,
 		identity.ActionJobReconcile,

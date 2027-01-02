@@ -869,7 +869,8 @@ type Server struct {
 	profilePurger profilePurger
 	// itemKeyCleaner deletes the item key blobs that no record names. It is nil
 	// without the ports that it needs.
-	itemKeyCleaner *itemkeycleanup.Cleaner
+	itemKeyCleaner     *itemkeycleanup.Cleaner
+	changeOrderExpirer *changeordersvc.Expirer
 	// sourceFetches gets the code of the runner jobs.
 	sourceFetches sourceFetchRunners
 	// sourceSweeper deletes the old code of runner jobs: the schedule source.sweep.
@@ -968,7 +969,8 @@ type services struct {
 	historyExpiry *historyExpirySweeper
 	// changeOrders is the change order service, or nil when the server has
 	// no change order store. prepareBackground sets it.
-	changeOrders *changeordersvc.Service
+	changeOrders       *changeordersvc.Service
+	changeOrderExpirer *changeordersvc.Expirer
 	// access keeps the roles and grants, or is nil when the store keeps
 	// none. NewServer sets it after newServices. The installation API and
 	// the token service share it.
@@ -1511,8 +1513,9 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		holdSweep:  newHoldSweep(cfg),
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
 		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
-		itemKeyCleaner:    workers.itemKeys,
-		supersededSweeper: svc.updates, issuer: svc.issuer,
+		itemKeyCleaner:     workers.itemKeys,
+		changeOrderExpirer: svc.changeOrderExpirer,
+		supersededSweeper:  svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
@@ -1715,6 +1718,7 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	}
 
 	svc.changeOrders = changeOrders.service
+	svc.changeOrderExpirer = changeOrders.expirer
 
 	shipper, err := newAuditShipper(cfg, observed)
 	if err != nil {
@@ -2795,7 +2799,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		updates:     updates,
 		secrets:     secrets,
 		workspaces:  workspaces,
-		jobReads:    nil, changeOrders: nil,
+		jobReads:    nil, changeOrders: nil, changeOrderExpirer: nil,
 		tokens: nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
 		grantExpiry: nil, historyExpiry: nil, placements: nil, gates: nil,
 		stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,

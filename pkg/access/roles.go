@@ -70,6 +70,8 @@ const (
 	RoleHousekeepingArtifactSweep = "housekeeping-artifact-sweep"
 	// RoleHousekeepingBlobSweep sweeps expired blobs.
 	RoleHousekeepingBlobSweep = "housekeeping-blob-sweep"
+	// RoleHousekeepingChangeOrderExpiry expires idle change orders.
+	RoleHousekeepingChangeOrderExpiry = "housekeeping-changeorder-expiry"
 	// RoleHousekeepingCheckpointSweep sweeps superseded checkpoints.
 	RoleHousekeepingCheckpointSweep = "housekeeping-checkpoint-sweep"
 	// RoleHousekeepingGrantExpiry ends the grants that are past their end time.
@@ -182,6 +184,10 @@ var builtInDescriptions = []struct {
 	{
 		RoleHousekeepingBlobSweep,
 		"Sweeps expired blobs.",
+	},
+	{
+		RoleHousekeepingChangeOrderExpiry,
+		"Expires idle change orders.",
 	},
 	{
 		RoleHousekeepingCheckpointSweep,
@@ -351,6 +357,7 @@ func housekeepingOnlyActions() []identity.Action {
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionJobReconcile,
 		identity.ActionJobCleanUp,
+		identity.ActionChangeOrderExpire,
 		identity.ActionNamespaceManageAgentRuns,
 		identity.ActionNamespaceCleanUpItemKeys,
 		identity.ActionProfilePurge,
@@ -512,6 +519,7 @@ func housekeepingRoleActions() []housekeepingRole {
 		{id: RoleHousekeepingAgentRunReaper, actions: []identity.Action{identity.ActionNamespaceManageAgentRuns}},
 		{id: RoleHousekeepingArtifactSweep, actions: []identity.Action{identity.ActionServerSweepArtifacts}},
 		{id: RoleHousekeepingBlobSweep, actions: []identity.Action{identity.ActionServerSweepBlobs}},
+		{id: RoleHousekeepingChangeOrderExpiry, actions: []identity.Action{identity.ActionChangeOrderExpire}},
 		{id: RoleHousekeepingCheckpointSweep, actions: []identity.Action{identity.ActionServerSweepCheckpoints}},
 		{id: RoleHousekeepingGrantExpiry, actions: []identity.Action{identity.ActionServerExpireGrants}},
 		{id: RoleHousekeepingHistoryRetention, actions: []identity.Action{identity.ActionUnitRedact}},

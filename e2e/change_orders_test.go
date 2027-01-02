@@ -59,9 +59,11 @@ type changeOrderAuditDoc struct {
 
 // changeOrderEntryDoc is one audit entry.
 type changeOrderEntryDoc struct {
-	Action  string `json:"action"`
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason"`
+	Action   string `json:"action"`
+	Outcome  string `json:"outcome"`
+	Reason   string `json:"reason"`
+	Subject  string `json:"subject"`
+	ObjectID string `json:"objectID"`
 }
 
 // TestChangeOrdersAPI makes a stack with the Pulumi CLI and a workspace that
