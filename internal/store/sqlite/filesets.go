@@ -138,3 +138,19 @@ func deleteFileSets(ctx context.Context, q *db.Queries, ns namespace.Name, u pur
 
 	return nil
 }
+
+// NextUnredacted implements filesetstore.Tx.
+func (t *jobTx) NextUnredacted(ctx context.Context, u history.Unit, after string) (filesetstore.Row, bool, error) {
+	row, err := t.q.NextUnredactedFileSet(ctx, db.NextUnredactedFileSetParams{
+		Namespace: u.Namespace.String(), Tool: u.Tool, UnitID: u.ID, AfterItem: after,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return filesetstore.Row(row), false, nil
+	}
+
+	if err != nil {
+		return filesetstore.Row(row), false, fmt.Errorf("select next file set: %w", err)
+	}
+
+	return filesetstore.Row(row), true, nil
+}

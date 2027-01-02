@@ -29,6 +29,7 @@ func RunStore(t *testing.T, newFixture Factory) {
 
 	run(t, newFixture, map[string]func(*testing.T, *world){
 		"round trip":                         storeRoundTrip,
+		"TestNextUnredacted":                 nextUnredacted,
 		"hostile reserves":                   storeHostileReserve,
 		"hostile commits":                    storeHostileCommit,
 		"first manifest stays":               storeSecondReserve,

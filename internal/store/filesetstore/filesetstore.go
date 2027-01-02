@@ -52,6 +52,8 @@ type Tx interface {
 	LiveUnit(ctx context.Context, u history.Unit) (bool, error)
 	// FileSet returns the row of the item, and false when none exists.
 	FileSet(ctx context.Context, item history.ItemRef) (Row, bool, error)
+	// NextUnredacted returns the next committed row with no redaction.
+	NextUnredacted(ctx context.Context, u history.Unit, after string) (Row, bool, error)
 	// InsertFileSet stores r. It reads the namespace ID from the name.
 	InsertFileSet(ctx context.Context, r *Row) error
 	// CommitFileSet writes the tar file of r, only when the row has none. It
@@ -199,6 +201,34 @@ func stored(row *Row) (filesets.Record, error) {
 // CheckUnit implements filesets.Store.
 func (s *Store) CheckUnit(ctx context.Context, u history.Unit) error {
 	return s.run.Read(ctx, func(tx Tx) error { return checkUnit(ctx, tx, u) })
+}
+
+// NextUnredacted implements filesets.Store.
+func (s *Store) NextUnredacted(ctx context.Context, u history.Unit, after string) (filesets.Record, bool, error) {
+	if u.Validate() != nil || (after != "" && (filesets.Ref{Unit: u, Digest: "sha256:" + after}).Validate() != nil) {
+		return filesets.Record{}, false, filesets.ErrInvalid
+	}
+	var rec filesets.Record
+	err := s.run.Read(ctx, func(tx Tx) error {
+		row, found, err := tx.NextUnredacted(ctx, u, after)
+		if err != nil || !found {
+			return err
+		}
+		rec, err = Decode(&row)
+		if err != nil {
+			return err
+		}
+		// Defense in depth: check the scope and progress even if the query changes.
+		if rec.Ref.Unit != u || row.Item <= after || !rec.Committed() || !rec.RedactedAt.IsZero() {
+			return ErrCorrupt
+		}
+		return nil
+	})
+	if err != nil {
+		return filesets.Record{}, false, err
+	}
+	found := rec.Committed()
+	return rec, found, nil
 }
 
 // Get implements filesets.Store.

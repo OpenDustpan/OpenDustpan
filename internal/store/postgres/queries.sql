@@ -9219,6 +9219,22 @@ JOIN namespaces AS n ON n.id = f.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND f.tool = sqlc.arg(tool) AND f.unit_id = sqlc.arg(unit_id)
   AND f.item = sqlc.arg(item);
 
+-- name: NextUnredactedFileSet :one
+SELECT n.name AS namespace, f.tool, f.unit_id, f.item, f.manifest, f.tar_size, f.item_key_id,
+       f.created_by, f.created_at_ms, f.tar_blob, f.stored_size, f.stored_md5, f.redacted_at_ms
+FROM file_sets AS f
+JOIN namespaces AS n ON n.id = f.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND f.tool = sqlc.arg(tool) AND f.unit_id = sqlc.arg(unit_id)
+  AND f.item > sqlc.arg(after_item) AND f.tar_blob <> '' AND f.redacted_at_ms = 0
+  -- Defense in depth: the manifest survives redaction even if the row loses its mark.
+  AND NOT EXISTS (
+      SELECT 1 FROM redactions AS r
+      WHERE r.namespace_id = f.namespace_id AND r.tool = f.tool AND r.unit_id = f.unit_id
+        AND r.kind = 'file-set' AND r.item_id = f.item
+  )
+ORDER BY f.item
+LIMIT 1;
+
 -- name: InsertFileSet :execrows
 -- The caller checks the fence and the unit in the same transaction.
 INSERT INTO file_sets (

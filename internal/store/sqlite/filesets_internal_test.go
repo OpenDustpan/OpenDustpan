@@ -162,3 +162,13 @@ func TestFileSetReserveRollsBackItsKey(t *testing.T) {
 
 	filesetstest.CheckReserveRollback(t, filesetstest.Fixture{Backend: s, Store: s.FileSets()}, filesetstore.ErrCorrupt)
 }
+
+func TestFileSetLostRedactionMark(t *testing.T) {
+	t.Parallel()
+	s := openInternalTemplated(t)
+	filesetstest.CheckLostRedactionMark(t, filesetstest.Fixture{Backend: s, Store: s.FileSets()}, func() {
+		if _, err := s.conn.ExecContext(t.Context(), "UPDATE file_sets SET redacted_at_ms = 0"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

@@ -35467,6 +35467,72 @@ func (q *Queries) NextUnmanagedScanSeq(ctx context.Context, namespaceID string) 
 	return seq, err
 }
 
+const nextUnredactedFileSet = `-- name: NextUnredactedFileSet :one
+SELECT n.name AS namespace, f.tool, f.unit_id, f.item, f.manifest, f.tar_size, f.item_key_id,
+       f.created_by, f.created_at_ms, f.tar_blob, f.stored_size, f.stored_md5, f.redacted_at_ms
+FROM file_sets AS f
+JOIN namespaces AS n ON n.id = f.namespace_id
+WHERE n.name = $1 AND f.tool = $2 AND f.unit_id = $3
+  AND f.item > $4 AND f.tar_blob <> '' AND f.redacted_at_ms = 0
+  -- Defense in depth: the manifest survives redaction even if the row loses its mark.
+  AND NOT EXISTS (
+      SELECT 1 FROM redactions AS r
+      WHERE r.namespace_id = f.namespace_id AND r.tool = f.tool AND r.unit_id = f.unit_id
+        AND r.kind = 'file-set' AND r.item_id = f.item
+  )
+ORDER BY f.item
+LIMIT 1
+`
+
+type NextUnredactedFileSetParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+	AfterItem string
+}
+
+type NextUnredactedFileSetRow struct {
+	Namespace    string
+	Tool         string
+	UnitID       string
+	Item         string
+	Manifest     []byte
+	TarSize      int64
+	ItemKeyID    string
+	CreatedBy    string
+	CreatedAtMs  int64
+	TarBlob      string
+	StoredSize   int64
+	StoredMd5    []byte
+	RedactedAtMs int64
+}
+
+func (q *Queries) NextUnredactedFileSet(ctx context.Context, arg NextUnredactedFileSetParams) (NextUnredactedFileSetRow, error) {
+	row := q.db.QueryRow(ctx, nextUnredactedFileSet,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.AfterItem,
+	)
+	var i NextUnredactedFileSetRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.Tool,
+		&i.UnitID,
+		&i.Item,
+		&i.Manifest,
+		&i.TarSize,
+		&i.ItemKeyID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.TarBlob,
+		&i.StoredSize,
+		&i.StoredMd5,
+		&i.RedactedAtMs,
+	)
+	return i, err
+}
+
 const openChangeHold = `-- name: OpenChangeHold :execrows
 UPDATE change_holds SET opened_at_ms = $1, open_code = $2
 WHERE unit_id = $3 AND cause = $4 AND job_id = $5 AND phase = $6

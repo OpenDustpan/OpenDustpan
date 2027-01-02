@@ -1,11 +1,13 @@
 package filesetstore_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/filesetstore"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -55,6 +57,48 @@ func TestDecodeRefuses(t *testing.T) {
 
 		if _, err := filesetstore.Decode(&r); !errors.Is(err, filesetstore.ErrCorrupt) {
 			t.Errorf("%s = %v, want ErrCorrupt", name, err)
+		}
+	}
+}
+
+type candidateRunner struct {
+	filesetstore.Runner
+
+	tx candidateTx
+}
+
+func (r candidateRunner) Read(_ context.Context, fn func(filesetstore.Tx) error) error {
+	return fn(r.tx)
+}
+
+type candidateTx struct {
+	filesetstore.Tx
+
+	row filesetstore.Row
+}
+
+func (tx candidateTx) NextUnredacted(context.Context, history.Unit, string) (filesetstore.Row, bool, error) {
+	return tx.row, true, nil
+}
+
+// TestNextUnredactedRefuses sends rows that the query must exclude.
+func TestNextUnredactedRefuses(t *testing.T) {
+	t.Parallel()
+	unit := history.Unit{Namespace: "acme", Tool: "opentofu", ID: "ws-one"}
+	for name, change := range map[string]func(*filesetstore.Row){
+		"namespace": func(r *filesetstore.Row) { r.Namespace = "other" },
+		"tool":      func(r *filesetstore.Row) { r.Tool = "pulumi" },
+		"unit":      func(r *filesetstore.Row) { r.UnitID = "ws-two" },
+		"cursor":    func(r *filesetstore.Row) { r.Item = strings.Repeat("0", 64) },
+		"redacted":  func(r *filesetstore.Row) { r.RedactedAtMs = 1 },
+		"reserved":  func(r *filesetstore.Row) { r.TarBlob, r.StoredSize, r.StoredMd5 = "", 0, nil },
+	} {
+		row := goodRow()
+		change(&row)
+		store := filesetstore.New(candidateRunner{Runner: nil, tx: candidateTx{Tx: nil, row: row}})
+		_, ok, err := store.NextUnredacted(t.Context(), unit, strings.Repeat("0", 64))
+		if ok || !errors.Is(err, filesetstore.ErrCorrupt) {
+			t.Errorf("%s: found %t, error %v, want ErrCorrupt", name, ok, err)
 		}
 	}
 }
