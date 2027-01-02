@@ -18,9 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/source"
 )
 
-// PhaseVersion is the version of the durable kinds of the phases that the
-// service dispatches, and the version of the assignment of a runner. A field of
-// the assignment that an old launcher must not ignore raises it.
+// PhaseVersion is the first version that honors attached profiles.
 const PhaseVersion = 3
 
 // MaxIdempotencyKey is the longest idempotency key of a start, in bytes.

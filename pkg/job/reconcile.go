@@ -772,8 +772,13 @@ func (run *reconcileRun) dispatch(ctx context.Context, j *Job) error {
 		return nil
 	}
 
+	dispatch, err := dispatchOf(j)
+	if err != nil {
+		return err
+	}
+
 	c := Change{
-		Job: j.ID, Version: j.Version, Event: EventDispatch, Wait: WaitNone, Reason: "", Dispatch: dispatchOf(j),
+		Job: j.ID, Version: j.Version, Event: EventDispatch, Wait: WaitNone, Reason: "", Dispatch: dispatch,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: nil,
 	}

@@ -2,11 +2,17 @@ package runnerapi_test
 
 import (
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -63,5 +69,165 @@ func TestAssignmentVersionFields(t *testing.T) {
 
 	if !slices.Equal(got, want) {
 		t.Errorf("fields of protocol.Assignment = %v, want %v of version %d", got, want, highest)
+	}
+}
+
+type assignmentCase struct {
+	name      string
+	files     *job.FileSet
+	names     []string
+	requested int
+	timed     bool
+	version   int
+}
+
+// TestAssignmentDispatch follows the stored phase through a real claim and
+// handoff. An older caller can ask for more or less than the phase needs.
+func TestAssignmentDispatch(t *testing.T) {
+	t.Parallel()
+	files := &job.FileSet{
+		Digest: "sha256:" + strings.Repeat("a", 64), ManifestSize: 60, TarSize: 1024,
+		Limits: job.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
+	}
+	for _, b := range backends() {
+		for _, tc := range []assignmentCase{
+			{"ordinary", nil, nil, 1, false, 1},
+			{"queued untimed", nil, nil, 2, false, 2},
+			{"time limit", nil, nil, 1, true, 2},
+			{"files", files, nil, 2, false, runner.FileSetAssignmentVersion},
+			{"variables", nil, []string{"region"}, 2, false, runner.FileSetAssignmentVersion},
+			{"both", files, []string{"region"}, 2, false, runner.FileSetAssignmentVersion},
+		} {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) { t.Parallel(); tc.claim(t, b) })
+		}
+	}
+}
+
+func (tc assignmentCase) claim(t *testing.T, b backend) {
+	t.Helper()
+	e := newEnvServing(t, b.open, func(s stores, o *serveOptions) {
+		o.claimer = job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+		)
+		o.jobs = s.jobs
+		o.recorder = newSessionJobs()
+	})
+	pool := e.createPool()
+	r := e.newRunner("builder-1")
+	if status, _ := r.join(pool, e.joinToken(pool)); status != http.StatusOK {
+		t.Fatalf("join = %d", status)
+	}
+	spec := dispatchSpec{pool: pool, unit: unitOf(t, e.store, e.fence, "network"), operation: job.OperationPlan}
+	j := dispatchWithInputs(t, e, "job-inputs", spec, func(s *job.Spec) int {
+		if !tc.timed {
+			*s = s.WithExecution(job.Execution{})
+		}
+		s.Location = job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""}
+		s.LocationSource = ""
+		var err error
+		*s, err = s.WithRunInputs(tc.files, tc.names)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return tc.requested
+	})
+	op, err := e.store.operations.Get(t.Context(), durable.ID(j.Phases[0].Operation))
+	if err != nil || op.Version != tc.version {
+		t.Fatalf("operation version = %d, %v, want %d", op.Version, err, tc.version)
+	}
+	if tc.version > 1 && r.pollAt(0, tc.version-1) != nil {
+		t.Fatal("an older runner claimed the phase")
+	}
+	work := r.pollAt(0, tc.version)
+	if work == nil || work.Job != string(j.ID) {
+		t.Fatal("runner did not claim the job")
+	}
+	s := &sessionEnv{env: e, jobs: nil, claimer: nil, logs: nil, pool: pool, runner: r, work: work}
+	tc.exchange(t, s, j.ID)
+}
+
+func (tc assignmentCase) matchesFiles(got *protocol.FileSet) bool {
+	want := tc.files
+	if got == nil || want == nil {
+		return got == nil && want == nil
+	}
+
+	return got.Digest == want.Digest && got.ManifestSize == want.ManifestSize &&
+		got.TarSize == want.TarSize && job.FileSetLimits(got.Limits) == want.Limits
+}
+
+func (tc assignmentCase) exchange(t *testing.T, s *sessionEnv, id job.ID) {
+	t.Helper()
+	x := s.newExchange(s.runner.handoff(s.work.Operation))
+	status, body := s.sendExchange(x)
+	if status != http.StatusOK {
+		t.Fatalf("session = %d, want 200", status)
+	}
+	var resp protocol.SessionResponse
+	decode(t, body, &resp)
+	a := resp.Assignment
+	if resp.AssignmentVersion != tc.version || !tc.matchesFiles(a.FileSet) ||
+		a.Variables != (len(tc.names) > 0) ||
+		a.Source != nil ||
+		(a.TimeLimit != 0) != tc.timed {
+		t.Fatalf(
+			"session version %d, files %t, variables %t, time limit %v",
+			resp.AssignmentVersion,
+			a.FileSet != nil,
+			a.Variables,
+			a.TimeLimit,
+		)
+	}
+	if tc.version == 1 {
+		l := &launcher{e: s, id: resp.Session, pub: x.pub, priv: x.priv}
+		finishOrdinaryPlan(t, s, l, id)
+	}
+}
+
+func finishOrdinaryPlan(t *testing.T, s *sessionEnv, l *launcher, id job.ID) {
+	t.Helper()
+
+	records, ok := s.store.jobs.(job.RecordStore)
+	if !ok {
+		t.Fatal("the job store cannot record steps")
+	}
+	pc := job.PhaseClaim{Job: id, Phase: 0, Fence: s.fence, Claim: s.opState().Claim}
+	if err := records.BeginStep(t.Context(), pc, "plan"); err != nil {
+		t.Fatal(err)
+	}
+	end := job.StepEndRecord{Exit: 0, Closing: nil, CleanupMode: "", RunAs: nil}
+	if err := records.EndStep(t.Context(), pc, "plan", end); err != nil {
+		t.Fatal(err)
+	}
+
+	finish := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false, UnstoredState: nil}
+	l.expect(t, "finish", l.post(protocol.PathSessionFinish, finish), http.StatusNoContent, "")
+	stored, err := s.store.jobs.Get(t.Context(), id)
+	if err != nil || stored.State != job.StateSucceeded {
+		t.Fatalf("job after finish = %s, %v", stored.State, err)
+	}
+}
+
+func TestSessionRefusesWrongAssignmentVersion(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, runner.FileSetAssignmentVersion} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			t.Parallel()
+			s := newSessionEnvWith(t, backends()[0], func(cfg *runnerapi.Config) {
+				cfg.Operations = doctoredOps{Store: cfg.Operations, change: func(op *durable.Operation) error {
+					op.Version = version
+					return nil
+				}}
+			})
+			status, _ := s.sendExchange(s.newExchange(s.runner.handoff(s.work.Operation)))
+			if status != http.StatusBadRequest {
+				t.Fatalf("session with version %d = %d, want 400", version, status)
+			}
+		})
 	}
 }

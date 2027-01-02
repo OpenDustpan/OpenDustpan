@@ -341,6 +341,58 @@ func testCreateDispatch(t *testing.T, h Harness) {
 	}
 }
 
+func testUnexpectedAssignmentVersion(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := newJob(f.unit, job.OperationPlan, "")
+	d := dispatchOf(j)
+	d.Version = job.FileSetAssignmentVersion
+
+	if _, _, err := h.Jobs.Create(t.Context(), *j, d, f.fence, nil); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("ordinary job at the file set version = %v, want invalid", err)
+	}
+}
+
+func testDispatchVersionConflict(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := newJob(f.unit, job.OperationPlan, "")
+	j.Spec.Location = job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""}
+	j.Spec.LocationSource = ""
+	const (
+		manifestBytes, tarBytes         = 60, 1024
+		maxManifest, maxTar             = 100, 2048
+		maxContent, maxFile, maxEntries = 800, 500, 5
+	)
+	files := &job.FileSet{
+		Digest: suiteDigest, ManifestSize: manifestBytes, TarSize: tarBytes,
+		Limits: job.FileSetLimits{
+			Manifest: maxManifest, Tar: maxTar, Content: maxContent, File: maxFile, Entries: maxEntries,
+		},
+	}
+
+	spec, err := j.Spec.WithRunInputs(files, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	j.Spec = spec
+	d := dispatchOf(j)
+	if _, _, err = h.Durable.Start(t.Context(), *d); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err = h.Jobs.Create(t.Context(), *j, d, f.fence, nil); !errors.Is(err, durable.ErrKeyConflict) {
+		t.Fatalf("create with an older operation = %v, want a key conflict", err)
+	}
+
+	if _, err = h.Jobs.Get(t.Context(), j.ID); !errors.Is(err, job.ErrNotFound) {
+		t.Fatalf("job after conflict = %v, want no job", err)
+	}
+}
+
 func testCreateUnitBusy(t *testing.T, h Harness) {
 	t.Helper()
 

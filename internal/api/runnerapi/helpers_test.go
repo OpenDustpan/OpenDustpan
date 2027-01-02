@@ -708,7 +708,7 @@ func (e *env) joinToken(pool string) string {
 func (e *env) startOperation(pool string) {
 	e.t.Helper()
 
-	e.startOperationAt(pool, phaseKey, 0)
+	e.startOperationAt(pool, phaseKey, job.PhaseVersion)
 }
 
 // startOperationAt starts the durable operation key of the phases of the

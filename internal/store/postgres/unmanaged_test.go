@@ -893,7 +893,7 @@ func TestUnmanagedStartScanStartsTheSweepOperation(t *testing.T) {
 	}
 
 	if len(ops) != 1 || ops[0].Key != scan.ID || ops[0].State != durable.StatePending ||
-		ops[0].Version != runner.AssignmentVersion {
+		ops[0].Version != runner.SweepAssignmentVersion {
 		t.Fatalf("operations = %+v, want one pending operation for sweep %s", ops, scan.ID)
 	}
 }

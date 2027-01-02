@@ -449,7 +449,11 @@ func dispatchPlanFixture(t *testing.T, e *env, in credentialsJob, ref *job.Trigg
 	if ref != nil {
 		j.Source, j.Trigger, j.StartedBy = job.SourceTrigger, ref, identity.NamespaceServiceSubject(in.unit.Namespace())
 	}
-	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(in.pool), Version: 1, Input: nil}
+	// The profile credential tests attach profiles through the job reader
+	// after dispatch. Reserve the version that can carry them at claim time.
+	start := &durable.StartRequest{
+		Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(in.pool), Version: job.PhaseVersion, Input: nil,
+	}
 
 	stored, created, err := e.store.jobs.Create(t.Context(), j, start, e.fence, nil)
 	if err != nil || !created {
