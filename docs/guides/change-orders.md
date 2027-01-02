@@ -12,6 +12,9 @@ Each answer shows the idle timeout of 30 days and the time when the change
 order can expire. This version of the server does not end an idle change order
 by itself.
 
+You cannot attach a plan from your own CI to a change order yet. The server
+does not accept an upload or start an apply for that plan.
+
 The examples use a token in `$TOKEN`, the host `dustpan.example`, and the
 namespace `acme`. The person of the token needs:
 
