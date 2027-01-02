@@ -89,6 +89,9 @@ type realRunTool struct {
 	step string
 	// planned is the text of the log for a plan with the right result.
 	planned string
+	// interrupted is what the tool writes when a signal asks it to stop during step. A
+	// tool that is killed writes nothing.
+	interrupted string
 }
 
 // startRealRunner starts a runner with a name and labels.
@@ -399,8 +402,8 @@ func realRunTakesLabel(t *testing.T, env *e2e.Env, id string, start startRealRun
 }
 
 // realRunCancels starts a job and cancels it while its tool waits for the held file.
-// It fails if the tool does not end, or if the job does not end as canceled with the
-// one claim of runner.
+// It fails if the tool does not get an interrupt and end, or if the job does not end as
+// canceled with the one claim of runner.
 func realRunCancels(t *testing.T, env *e2e.Env, runs *realRunTool, held *heldFile, runner realRunner) {
 	t.Helper()
 
@@ -422,6 +425,12 @@ func realRunCancels(t *testing.T, env *e2e.Env, runs *realRunTool, held *heldFil
 	doc := realRunRead(t, env, id)
 	if len(doc.Phases) != 1 || doc.Phases[0].Claims != 1 || doc.Phases[0].Executor != runner.ID() {
 		t.Fatalf("phases of the canceled job = %+v, want one claim of runner %s", doc.Phases, runner.ID())
+	}
+
+	// A launcher that lost its claim kills the tool. After a cancel, it asks the tool to
+	// stop first.
+	if log := realRunLog(t, env, id); !strings.Contains(log, runs.interrupted) {
+		t.Fatalf("the log of the canceled job does not hold %q:\n%s", runs.interrupted, log)
 	}
 }
 
@@ -658,6 +667,8 @@ func tofuRuns() *realRunTool {
 		waiting: "Initializing modules",
 		step:    "init",
 		planned: "1 to add, 0 to change, 0 to destroy",
+
+		interrupted: "canceled by an interrupt signal",
 	}
 }
 
@@ -684,10 +695,11 @@ resources:
       pluginDownloadURL: ` + url + `
 `
 		},
-		held:    pluginArchive,
-		waiting: "Previewing update",
-		step:    "preview",
-		planned: "+ 2 to create",
+		held:        pluginArchive,
+		waiting:     "Previewing update",
+		step:        "preview",
+		planned:     "+ 2 to create",
+		interrupted: "^C received",
 	}
 }
 
