@@ -5436,3 +5436,39 @@ decisions:
   accepted_artifact: "docs/adr/0488-a-fenced-write-has-a-time-limit.md"
   evidence:
   - "docs/adr/0488-a-fenced-write-has-a-time-limit.md"
+- id: "adr-0489"
+  title: "ADR 489: The host service manager starts the job proxy"
+  decision: "1. The coordinator selects a slot and controls the claim. The host service manager starts a fresh process for that claim. Each live slot has a distinct unprivileged user. The proxy runs as neither the runner nor the step user. The runner has no right to change users, select a service executable, manage arbitrary units or administer the host network.\n2. On Linux, root controls the systemd units and each parent of the socket. Give the runner access only to the configured sockets. Limit memory and processes per slot. Check the release, peer identities and claim before the handoff. Refuse stale connections and unexpected descriptors.\n3. Admit one claim per healthy slot. Fail closed when a check fails. Keep the isolation probe of ADR 430, the reason `network-not-isolated` and exit code 72. Keep Kubernetes and jobs without proxy rules unchanged.\n4. Remove each child, descriptor and writable file before reuse. Test two concurrent slots, reuse and a crash of each process on a real host. Check allowed traffic, direct traffic and DNS on both sandbox types. Show slot health in `opendustpan doctor`. Record the claim, slot, release, probe result and exit reason. Keep secrets out of the log.\n\nLater changes, from the status line of ADR 489: Decided by the project owner on 1 January 2027."
+  reason: "A runner operator runs untrusted code. A runner that can change users can become root. A proxy that runs as the runner can reach the resources of the runner. A shared process can keep data from an earlier claim. RFC 16 and ADR 430 keep the network path separate from this choice of user."
+  scope:
+  - "docs/adr/0489-the-host-service-manager-starts-the-job-proxy.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2027-01-01"
+  accepted_artifact: "docs/adr/0489-the-host-service-manager-starts-the-job-proxy.md"
+  evidence:
+  - "docs/adr/0489-the-host-service-manager-starts-the-job-proxy.md"
+- id: "adr-0490"
+  title: "ADR 490: A database copy cannot authorize blob deletion"
+  decision: "1. Keep the database fence, live reference checks, attempt deadline, grace period and backup pins. No listing deadline applies. A foreign marker or a failed check stops deletion. Neither a quiet listing nor a wait gives authority.\n2. Give each independent installation its own storage target and credentials. Replicas of one live database can share them. Keep the binding outside the database. A test copy gets at most read access to production and writes to separate storage. Protect replacement and lifecycle rules too. Use separate mounts and users for files.\n3. Enforce the rule at the store for single and batch deletion, purge, expiry, rollback and cleanup. Keep refused work pending. Report the reason, count, bytes and oldest age. Warn before capacity or retention limits. Check the live references and backup pins again at retry.\n4. Before takeover, fence the former deployment at the storage or credential layer. Check the target and binding, show the backlog and require the installation right and a reason. Check for changes at commit. Record the actor and evidence. A stale request fails.\n5. Without an independent authority or physical separation, provide read-only recovery. A local check cannot distinguish two machines with the same database, memory, credentials and rights. A separate backup target needs its own protection.\n\nLater changes, from the status line of ADR 490: Decided by the project owner on 1 January 2027."
+  reason: "An operator starts a test server on a copy of the production database. It can delete a newer checkpoint as garbage or purge state that both databases name. RFC 162 describes both losses. Even a perfect listing cannot show a server that stopped. After 30 minutes the copy can pass the proposed wait alone. A running clone can inherit the wait itself."
+  scope:
+  - "docs/adr/0490-a-database-copy-cannot-authorize-blob-deletion.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2027-01-01"
+  accepted_artifact: "docs/adr/0490-a-database-copy-cannot-authorize-blob-deletion.md"
+  evidence:
+  - "docs/adr/0490-a-database-copy-cannot-authorize-blob-deletion.md"
+- id: "adr-0491"
+  title: "ADR 491: SCIM termination and protected links"
+  decision: "1. Check the connection, provider, immutable subject and principal ID before provisioning. Never match by email or user name alone. Test the pairing with a real provider before claiming support. Apply ADR 470 to protected groups and ADR 479 to provider trust. Approval of a link gives no trust to a group.\n2. On an established link, apply a termination at once, even after the person gains protected rights. Disable the person, invalidate sessions, stop access through personal tokens, end memberships of that source and write the audit entry in one transaction. Follow ADR 388 for service tokens. Keep the separate choice in ADR 55 about permanent token revocation.\n3. For an existing protected person, require independent approval before the provider gains control. Until then, grant no rights. Retain a termination and alert at once. Check identity and reach again at commit. Apply a waiting termination with the approval. An independent administrator can also disable the person directly or reject a false match with evidence. Forbid self-approval.\n4. Keep the transaction guard for the last site administrator and the last lasting one. Return 409, report the remaining access and page the site administrators. Require urgent replacement and retry automatically when a replacement can sign in. Test independent recovery access before enabling sync and after recovery.\n5. Keep break-glass and temporary administrators separate. Refuse conversion of a linked identity. For a legacy conflict, stop automated writes to the recovery principal and alert immediately. Remove ordinary access and rotate exposed recovery credentials. Keep the last enabled break-glass guard of ADR 306.\n6. Assign a responder to each unapplied termination. Record the event, current access, age, retries and time of removal. Preserve the queue across restarts and restores. Escalate an alert without an answer to a second responder. The target of 15 minutes applies to the answer, never to continued access. A later enable request cannot remove the incident or undo an independent disable.\n7. Follow ADR 461 for an online restore. Preserve known revocations. Stop the swap if the required live comparison fails. Quarantine uncertain access. Revoke old SCIM tokens, suspend the connections and report the gap. Check trust and mappings before reconciliation. Require a full sync or independent evidence before release. A read or a missing incremental update proves nothing. Use isolated recovery after total loss.\n\nLater changes, from the status line of ADR 491: Decided by the project owner on 1 January 2027."
+  reason: "A site administrator needs the next CLI or API call of a person who left to fail. A stolen SCIM token must not give its holder control of an administrator by name. RFC 21 covers directory sync. The owner chose option A with escalation for a pending link. Option B gives control before approval. Option C refuses the link and can lose the event."
+  scope:
+  - "docs/adr/0491-scim-termination-and-protected-links.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2027-01-01"
+  accepted_artifact: "docs/adr/0491-scim-termination-and-protected-links.md"
+  evidence:
+  - "docs/adr/0491-scim-termination-and-protected-links.md"
