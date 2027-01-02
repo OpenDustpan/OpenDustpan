@@ -44,7 +44,7 @@ func (f fakeCollections) GetCollection(_ context.Context, ref collection.Ref) (c
 
 // UnitCollection answers that no unit is in a collection, so the chain of a
 // unit is the unit and its namespace, as with no collection service.
-func (fakeCollections) UnitCollection(context.Context, collection.UnitRef) (collection.Ref, error) {
+func (fakeCollections) UnitCollection(context.Context, collection.UnitRef, string) (collection.Ref, error) {
 	return collection.Ref{}, collection.ErrNoCollection
 }
 

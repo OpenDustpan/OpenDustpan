@@ -66,7 +66,7 @@ func PlaceStackCtx(ctx context.Context, s any, ref stack.Ref) error {
 		Namespace: ref.Namespace, Tool: stack.InventoryTool, Name: ref.Project.String() + "/" + ref.Stack.String(),
 	}
 
-	if _, err := h.UnitCollection(ctx, unit); err == nil {
+	if _, err := h.UnitCollection(ctx, unit, ""); err == nil {
 		return nil
 	} else if !errors.Is(err, collection.ErrNoCollection) {
 		return fmt.Errorf("collection of %s: %w", ref, err)

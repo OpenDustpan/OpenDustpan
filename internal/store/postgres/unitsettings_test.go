@@ -119,7 +119,7 @@ func moveSettingsUnit(t *testing.T, s *postgres.Store, unit, c identity.Object) 
 	name := unit.UnitName()
 	ref := collection.UnitRef{Namespace: unit.Namespace(), Tool: unit.Tool(), Name: name}
 
-	from, err := s.UnitCollection(t.Context(), ref)
+	from, err := s.UnitCollection(t.Context(), ref, "")
 	if err != nil && !errors.Is(err, collection.ErrNoCollection) {
 		t.Fatalf("collection of %s: %v", unit, err)
 	}

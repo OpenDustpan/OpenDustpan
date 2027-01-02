@@ -326,7 +326,7 @@ func (h *Handler) moveUnit(
 	unit := collection.UnitRef{Namespace: obj.Namespace(), Tool: obj.Tool(), Name: obj.UnitName()}
 	to := collection.Ref{Namespace: obj.Namespace(), Name: target}
 
-	from, err := h.collections.UnitCollection(ctx, unit)
+	from, err := h.collections.UnitCollection(ctx, unit, "")
 
 	switch {
 	case errors.Is(err, collection.ErrNoCollection):

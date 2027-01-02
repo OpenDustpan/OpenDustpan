@@ -294,7 +294,7 @@ func TestPlacementConcurrentReorder(t *testing.T) {
 
 	of, ofErr := f.store.UnitCollection(t.Context(), collection.UnitRef{
 		Namespace: "acme", Tool: workspace.InventoryTool, Name: name.String(),
-	})
+	}, "")
 	if ofErr != nil || of.Name.String() != "payments" {
 		t.Fatalf("collection of the workspace = %s (%v), want payments", of.Name, ofErr)
 	}

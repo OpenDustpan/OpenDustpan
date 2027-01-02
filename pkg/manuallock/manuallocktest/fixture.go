@@ -84,7 +84,7 @@ func (f *fixture) put(t *testing.T, unit collection.UnitRef, c collection.Collec
 
 	var from collection.Name
 
-	if cur, err := f.s.UnitCollection(t.Context(), unit); err == nil {
+	if cur, err := f.s.UnitCollection(t.Context(), unit, ""); err == nil {
 		from = cur.Name
 	}
 

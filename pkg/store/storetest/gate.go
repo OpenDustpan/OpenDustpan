@@ -614,7 +614,7 @@ func (d gateDomain) MoveUnit(ctx context.Context, ns namespace.Name, tool, name 
 
 	unit := collection.UnitRef{Namespace: ns, Tool: tool, Name: name}
 
-	from, err := d.s.UnitCollection(ctx, unit)
+	from, err := d.s.UnitCollection(ctx, unit, "")
 	if err != nil && !errors.Is(err, collection.ErrNoCollection) {
 		return fmt.Errorf("get the collection of %s: %w", name, err)
 	}
@@ -1573,7 +1573,7 @@ func testGateJoinSameID(t *testing.T, s GateStore, tc gateUnitCase) {
 			t.Fatalf("SetUnitCollection() with the same ID of %s = %v, want %v", tt.name, err, tt.want)
 		}
 
-		_, err = s.UnitCollection(t.Context(), unit)
+		_, err = s.UnitCollection(t.Context(), unit, "")
 		if errors.Is(err, collection.ErrNoCollection) != (tt.want != nil) {
 			t.Fatalf("UnitCollection() after the same ID of %s = %v", tt.name, err)
 		}

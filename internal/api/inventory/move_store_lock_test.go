@@ -141,7 +141,7 @@ func (f storeMoveFixture) wantOneRefusal(t *testing.T, want string) {
 func (f storeMoveFixture) collectionOfUnit(t *testing.T) collection.Name {
 	t.Helper()
 
-	ref, err := f.store.UnitCollection(t.Context(), f.unit)
+	ref, err := f.store.UnitCollection(t.Context(), f.unit, "")
 	if err != nil {
 		t.Fatalf("unit collection: %v", err)
 	}

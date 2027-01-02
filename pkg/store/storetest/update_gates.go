@@ -17,7 +17,7 @@ import (
 type updateGates interface {
 	Gates() gate.Objects[gate.Gate]
 	Snapshot(ctx context.Context, scopes []gate.Scope) (gate.Config, error)
-	UnitCollection(ctx context.Context, unit collection.UnitRef) (collection.Ref, error)
+	UnitCollection(ctx context.Context, unit collection.UnitRef, id string) (collection.Ref, error)
 }
 
 // heldGates is the gate store that updateGatesOf found.
@@ -58,7 +58,7 @@ func testUpdateStartGateRevision(t *testing.T, f fixture) {
 		Name: f.ref.Project.String() + "/" + f.ref.Stack.String(),
 	}
 
-	held, err := gates.UnitCollection(t.Context(), unit)
+	held, err := gates.UnitCollection(t.Context(), unit, "")
 	if err != nil {
 		t.Fatalf("collection of the stack: %v", err)
 	}

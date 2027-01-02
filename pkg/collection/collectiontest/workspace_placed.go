@@ -59,7 +59,7 @@ func testCreateWorkspacePlaced(t *testing.T, s Store) {
 
 	unit := collection.UnitRef{Namespace: ns.Name, Tool: "opentofu", Name: "network"}
 
-	got, err := s.UnitCollection(t.Context(), unit)
+	got, err := s.UnitCollection(t.Context(), unit, "")
 	if err != nil || got != c.Ref {
 		t.Errorf("collection of the placed workspace = %v, %v; want %v", got, err, c.Ref)
 	}

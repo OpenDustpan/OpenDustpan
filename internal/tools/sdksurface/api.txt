@@ -3188,7 +3188,7 @@ func (*pkg/collection.Service).Delete(ctx context.Context, ref pkg/collection.Re
 func (*pkg/collection.Service).Get(ctx context.Context, ref pkg/collection.Ref) (pkg/collection.Collection, error)
 func (*pkg/collection.Service).List(ctx context.Context, ns pkg/namespace.Name) ([]pkg/collection.Collection, error)
 func (*pkg/collection.Service).SetUnit(ctx context.Context, m pkg/collection.Move, by pkg/audit.Entry) error
-func (*pkg/collection.Service).UnitCollection(ctx context.Context, unit pkg/collection.UnitRef) (pkg/collection.Ref, error)
+func (*pkg/collection.Service).UnitCollection(ctx context.Context, unit pkg/collection.UnitRef, id string) (pkg/collection.Ref, error)
 func (*pkg/durable.Runner).Run(ctx context.Context)
 func (*pkg/durable.Runner).RunClaimed(ctx context.Context, op pkg/durable.Operation, claimedAt time.Time) error
 func (*pkg/durable.Runner).RunOnce(ctx context.Context) error
@@ -7307,7 +7307,7 @@ type pkg/collection.Ref struct{Namespace pkg/namespace.Name; Name pkg/collection
 type pkg/collection.Rule struct{CreatedAt time.Time; ID string; Namespace pkg/namespace.Name; Tool string; Project pkg/collection.Pattern; Stack pkg/collection.Pattern; CollectionID string; CollectionName pkg/collection.Name; CreatedBy string; Position int}
 type pkg/collection.RuleInput struct{Tool string; Project pkg/collection.Pattern; Stack pkg/collection.Pattern; CollectionID string; Position int}
 type pkg/collection.Service struct{}
-type pkg/collection.Store interface{CreateCollection(ctx context.Context, c pkg/collection.Collection, fence pkg/namespace.Fence, e pkg/audit.Entry) error; DeleteCollection(ctx context.Context, ref pkg/collection.Ref, fence pkg/namespace.Fence, e pkg/audit.Entry) error; GetCollection(ctx context.Context, ref pkg/collection.Ref) (pkg/collection.Collection, error); ListCollectionUnitIDs(ctx context.Context, ref pkg/collection.Ref, id string) ([]string, error); ListCollections(ctx context.Context, ns pkg/namespace.Name) ([]pkg/collection.Collection, error); SetUnitCollection(ctx context.Context, m pkg/collection.Move, fence pkg/namespace.Fence, e pkg/audit.Entry) error; UnitCollection(ctx context.Context, unit pkg/collection.UnitRef) (pkg/collection.Ref, error)}
+type pkg/collection.Store interface{CreateCollection(ctx context.Context, c pkg/collection.Collection, fence pkg/namespace.Fence, e pkg/audit.Entry) error; DeleteCollection(ctx context.Context, ref pkg/collection.Ref, fence pkg/namespace.Fence, e pkg/audit.Entry) error; GetCollection(ctx context.Context, ref pkg/collection.Ref) (pkg/collection.Collection, error); ListCollectionUnitIDs(ctx context.Context, ref pkg/collection.Ref, id string) ([]string, error); ListCollections(ctx context.Context, ns pkg/namespace.Name) ([]pkg/collection.Collection, error); SetUnitCollection(ctx context.Context, m pkg/collection.Move, fence pkg/namespace.Fence, e pkg/audit.Entry) error; UnitCollection(ctx context.Context, unit pkg/collection.UnitRef, id string) (pkg/collection.Ref, error)}
 type pkg/collection.UnitRef struct{Namespace pkg/namespace.Name; Tool string; Name string}
 type pkg/collection/collectiontest.Factory func(t *testing.T) pkg/collection/collectiontest.Store
 type pkg/collection/collectiontest.PlacementFactory func(t *testing.T) pkg/collection/collectiontest.PlacementStore
@@ -9163,7 +9163,7 @@ type pkg/stack.SweepAccess struct{Principal pkg/identity.Principal; Authorizer p
 type pkg/stack.TagFilter struct{Name string; Value string; HasValue bool}
 type pkg/stack.TagUpdate struct{Tags map[string]string; UpdatedAt time.Time; Entry pkg/audit.Entry}
 type pkg/stack.TokenChecker interface{CheckActive(ctx context.Context, id string) error}
-type pkg/stack.UnitCollections interface{UnitCollection(ctx context.Context, unit pkg/collection.UnitRef) (pkg/collection.Ref, error)}
+type pkg/stack.UnitCollections interface{UnitCollection(ctx context.Context, unit pkg/collection.UnitRef, id string) (pkg/collection.Ref, error)}
 type pkg/stack.Update struct{CreatedAt time.Time; StartedAt time.Time; EndedAt time.Time; ReadAt time.Time; Lease pkg/stack.Lease; ID pkg/stack.UpdateID; Kind pkg/stack.UpdateKind; Status pkg/stack.UpdateStatus; Ref pkg/stack.Ref; DryRun bool; Version int64; Revision int64; CreatedBy string; TokenID string; JobID string; JobClaim pkg/stack.JobClaim; GitHead string; RestoredFrom int64; JournalVersion int64; CLIVersion string; GateBasis string; EndReason string; CheckpointBytes int64}
 type pkg/stack.UpdateConflictError struct{Active pkg/stack.UpdateID}
 type pkg/stack.UpdateID string
