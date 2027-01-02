@@ -792,7 +792,7 @@ func (c *coverConcurrent) unitLockWriters(s *lockWaitState) []lockedWriter {
 				return c.st.SetUnitCollection(ctx, move, s.fence, gateEntry(ns, "unit:move"))
 			},
 			unchanged: func(ctx context.Context) (bool, error) {
-				_, err := c.st.UnitCollection(ctx, move.Unit)
+				_, err := c.st.UnitCollection(ctx, move.Unit, "")
 				if errors.Is(err, collection.ErrNoCollection) {
 					return true, nil
 				}

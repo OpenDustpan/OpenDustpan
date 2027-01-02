@@ -29,6 +29,7 @@ type memCollections struct {
 	collections map[string]collection.Name // key: namespace/name key
 	members     map[collection.UnitRef]collection.Name
 	units       map[collection.UnitRef]bool
+	unitIDs     map[collection.UnitRef]string
 	entries     []audit.Entry
 	// ruleNamed holds the keys of the collections that a placement rule names.
 	// A delete of one fails with collection.ErrRuleNames.
@@ -40,6 +41,7 @@ func newMemCollections() *memCollections {
 		collections: map[string]collection.Name{},
 		members:     map[collection.UnitRef]collection.Name{},
 		units:       map[collection.UnitRef]bool{},
+		unitIDs:     map[collection.UnitRef]string{},
 		entries:     nil,
 		ruleNamed:   map[string]bool{},
 	}
@@ -185,7 +187,24 @@ func (m *memCollections) ListCollectionUnitIDs(_ context.Context, ref collection
 	return []string{}, nil
 }
 
-func (m *memCollections) UnitCollection(_ context.Context, unit collection.UnitRef) (collection.Ref, error) {
+func (m *memCollections) UnitCollection(
+	_ context.Context, unit collection.UnitRef, id string,
+) (collection.Ref, error) {
+	if id != "" {
+		var match collection.UnitRef
+		found := false
+		for candidate, candidateID := range m.unitIDs {
+			if candidateID == id && candidate.Namespace == unit.Namespace && candidate.Tool == unit.Tool {
+				match, found = candidate, true
+				break
+			}
+		}
+		if !found {
+			return collection.Ref{}, collection.ErrUnitNotFound
+		}
+		unit = match
+	}
+
 	if !m.units[unit] {
 		return collection.Ref{}, collection.ErrUnitNotFound
 	}
@@ -283,6 +302,7 @@ func newMoveFixtureFull(
 	store := newMemCollections()
 	unit := collection.UnitRef{Namespace: "acme", Tool: "pulumi", Name: "web/prod"}
 	store.units[unit] = true
+	store.unitIDs[unit] = "stk-web"
 
 	for _, name := range []string{"old", "new"} {
 		store.collections[collectionKey("acme", collection.Name(name))] = collection.Name(name)
@@ -419,7 +439,7 @@ func TestUnitMoveNeedsTheUnitAndBothCollections(t *testing.T) {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
 			}
 
-			got, err := f.store.UnitCollection(t.Context(), f.unitRef)
+			got, err := f.store.UnitCollection(t.Context(), f.unitRef, "")
 			if err != nil {
 				t.Fatalf("UnitCollection: %v", err)
 			}
@@ -449,7 +469,7 @@ func TestUnitMoveWithoutCollectionChecksOnlyTheTarget(t *testing.T) {
 		t.Errorf("answer lacks the empty previous collection: %s", rec.Body.String())
 	}
 
-	got, err := f.store.UnitCollection(t.Context(), f.unitRef)
+	got, err := f.store.UnitCollection(t.Context(), f.unitRef, "")
 	if err != nil {
 		t.Fatalf("UnitCollection: %v", err)
 	}
@@ -493,7 +513,7 @@ func TestMoveRefusedByTheEscalationCheckAnswersForbidden(t *testing.T) {
 		t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
 	}
 
-	got, err := f.store.UnitCollection(t.Context(), f.unitRef)
+	got, err := f.store.UnitCollection(t.Context(), f.unitRef, "")
 	if !errors.Is(err, collection.ErrNoCollection) {
 		t.Fatalf("UnitCollection = %q, %v; want no collection: a refused move makes no change", got.Name, err)
 	}

@@ -239,6 +239,24 @@ func (r grantReads) CollectionOf(ctx context.Context, unit identity.Object) (str
 	if !unit.IsUnit() {
 		return "", false, fmt.Errorf("collection of %s: %w", unit, identity.ErrInvalidObject)
 	}
+
+	id := unit.UnitID()
+	if id != "" {
+		ref, err := unitCollection(ctx, r.q, collection.UnitRef{
+			Namespace: unit.Namespace(),
+			Tool:      unit.Tool(),
+			Name:      unit.UnitName(),
+		}, id)
+		if errors.Is(err, collection.ErrNoCollection) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("collection of %s: %w", unit, err)
+		}
+
+		return ref.Name.String(), true, nil
+	}
+
 	unitID, found, err := unitIDWith(ctx, r.q, unit)
 	if err != nil {
 		return "", false, fmt.Errorf("collection of %s: %w", unit, err)
@@ -246,6 +264,7 @@ func (r grantReads) CollectionOf(ctx context.Context, unit identity.Object) (str
 	if !found {
 		return "", false, nil
 	}
+
 	name, err := r.q.GetUnitCollection(ctx, unitID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
@@ -253,6 +272,7 @@ func (r grantReads) CollectionOf(ctx context.Context, unit identity.Object) (str
 	if err != nil {
 		return "", false, fmt.Errorf("collection of %s: %w", unit, err)
 	}
+
 	return name, true, nil
 }
 

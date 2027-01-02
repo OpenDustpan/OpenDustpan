@@ -257,29 +257,63 @@ func (s *Store) GraphCollections(ctx context.Context, units []graph.Unit) (map[g
 }
 
 // UnitCollection implements collection.Store. It reads the unit and its
-// collection with one statement.
-func (s *Store) UnitCollection(ctx context.Context, unit collection.UnitRef) (collection.Ref, error) {
+// collection with one statement, by stable ID when id is nonempty.
+func (s *Store) UnitCollection(
+	ctx context.Context, unit collection.UnitRef, id string,
+) (collection.Ref, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	row, err := s.queries.GetUnitCollectionByName(ctx, db.GetUnitCollectionByNameParams{
-		Namespace: unit.Namespace.String(),
-		Tool:      unit.Tool,
-		Name:      unit.Name,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
+	return unitCollection(ctx, s.queries, unit, id)
+}
+
+func unitCollection(
+	ctx context.Context, q *db.Queries, unit collection.UnitRef, id string,
+) (collection.Ref, error) {
+	var unitID, name string
+	var valid bool
+
+	if id == "" {
+		row, err := q.GetUnitCollectionByName(ctx, db.GetUnitCollectionByNameParams{
+			Namespace: unit.Namespace.String(),
+			Tool:      unit.Tool,
+			Name:      unit.Name,
+		})
+		if err != nil {
+			return collection.Ref{}, unitCollectionQueryError(err)
+		}
+
+		unitID, name, valid = row.UnitID, row.CollectionName.String, row.CollectionName.Valid
+	} else {
+		row, err := q.GetUnitCollectionByID(ctx, db.GetUnitCollectionByIDParams{
+			Namespace: unit.Namespace.String(),
+			Tool:      unit.Tool,
+			UnitID:    id,
+		})
+		if err != nil {
+			return collection.Ref{}, unitCollectionQueryError(err)
+		}
+
+		unitID, name, valid = row.UnitID, row.CollectionName.String, row.CollectionName.Valid
+	}
+
+	if id != "" && unitID != id {
 		return collection.Ref{}, collection.ErrUnitNotFound
 	}
 
-	if err != nil {
-		return collection.Ref{}, fmt.Errorf("select unit collection: %w", err)
-	}
-
-	if !row.CollectionName.Valid || row.CollectionName.String == "" {
+	if !valid || name == "" {
 		return collection.Ref{}, collection.ErrNoCollection
 	}
 
-	return collection.Ref{Namespace: unit.Namespace, Name: collection.Name(row.CollectionName.String)}, nil
+	return collection.Ref{Namespace: unit.Namespace, Name: collection.Name(name)}, nil
+}
+
+func unitCollectionQueryError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return collection.ErrUnitNotFound
+	}
+
+	return fmt.Errorf("select unit collection: %w", err)
 }
 
 // ListCollectionUnitIDs implements collection.Store.

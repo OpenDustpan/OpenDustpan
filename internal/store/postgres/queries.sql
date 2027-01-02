@@ -4252,6 +4252,16 @@ LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
 WHERE i.namespace = $1 AND i.tool = $2 AND i.name = $3;
 
+-- name: GetUnitCollectionByID :one
+-- The ID and the collection of one live unit by its stable ID, in one statement.
+-- The collection is NULL when the unit is in no collection. No row means that
+-- the namespace and tool hold no live unit with the stable ID.
+SELECT i.unit_id, c.name AS collection_name
+FROM inventory AS i
+LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id AND m.namespace = i.namespace
+LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE i.namespace = $1 AND i.tool = $2 AND i.unit_id = $3;
+
 -- name: UnitCollectionID :one
 -- The stable ID of the collection of one unit by its ID.
 SELECT c.id

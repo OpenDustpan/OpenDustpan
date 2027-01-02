@@ -215,7 +215,9 @@ type fakeUnits struct {
 	name collection.Name
 }
 
-func (u *fakeUnits) UnitCollection(_ context.Context, unit collection.UnitRef) (collection.Ref, error) {
+func (u *fakeUnits) UnitCollection(
+	_ context.Context, unit collection.UnitRef, _ string,
+) (collection.Ref, error) {
 	u.got = unit
 
 	return collection.Ref{Namespace: unit.Namespace, Name: u.name}, u.err

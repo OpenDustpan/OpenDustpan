@@ -238,7 +238,7 @@ func testUnitWithoutCollection(t *testing.T, s Store) {
 	ns := newNamespace(t, s, "acme")
 	unit := createUnit(t, s, ns)
 
-	_, err := s.UnitCollection(t.Context(), unit)
+	_, err := s.UnitCollection(t.Context(), unit, "")
 	if !errors.Is(err, collection.ErrNoCollection) {
 		t.Errorf("err = %v, want ErrNoCollection", err)
 	}
@@ -276,7 +276,7 @@ func testMoveUnit(t *testing.T, s Store) {
 		t.Errorf("previous collection = %q, want %q", prev, first.Ref.Name)
 	}
 
-	got, err := s.UnitCollection(t.Context(), unit)
+	got, err := s.UnitCollection(t.Context(), unit, "")
 	if err != nil {
 		t.Fatalf("UnitCollection: %v", err)
 	}
@@ -303,7 +303,7 @@ func testUnitNotFound(t *testing.T, s Store) {
 		t.Errorf("SetUnitCollection: err = %v, want ErrUnitNotFound", err)
 	}
 
-	_, err = s.UnitCollection(t.Context(), missing)
+	_, err = s.UnitCollection(t.Context(), missing, "")
 	if !errors.Is(err, collection.ErrUnitNotFound) {
 		t.Errorf("UnitCollection: err = %v, want ErrUnitNotFound", err)
 	}
@@ -399,7 +399,7 @@ func testMoveFenced(t *testing.T, s Store) {
 		t.Errorf("err = %v, want namespace.ErrFenced", err)
 	}
 
-	if _, err := s.UnitCollection(t.Context(), unit); !errors.Is(err, collection.ErrNoCollection) {
+	if _, err := s.UnitCollection(t.Context(), unit, ""); !errors.Is(err, collection.ErrNoCollection) {
 		t.Errorf("after fenced move: err = %v, want ErrNoCollection", err)
 	}
 }
@@ -562,7 +562,7 @@ func testMoveRecreatedTarget(t *testing.T, s Store) {
 		t.Fatalf("move to a re-created target: err = %v, want ErrCollectionChanged", err)
 	}
 
-	if _, err := s.UnitCollection(t.Context(), unit); !errors.Is(err, collection.ErrNoCollection) {
+	if _, err := s.UnitCollection(t.Context(), unit, ""); !errors.Is(err, collection.ErrNoCollection) {
 		t.Fatalf("unit after a refused move: err = %v, want ErrNoCollection", err)
 	}
 }
@@ -596,7 +596,7 @@ func testMoveStaleSource(t *testing.T, s Store) {
 		t.Fatalf("move from a stale source: err = %v, want ErrCollectionChanged", err)
 	}
 
-	got, err := s.UnitCollection(t.Context(), unit)
+	got, err := s.UnitCollection(t.Context(), unit, "")
 	if err != nil || got.Name != first.Ref.Name {
 		t.Errorf("unit = %v, %v; want it to stay in %q", got, err, first.Ref.Name)
 	}
@@ -631,19 +631,47 @@ func testStackRename(t *testing.T, s Store) {
 
 	renamed := collection.UnitRef{Namespace: ns.Name, Tool: "pulumi", Name: "web/prod-2"}
 
-	got, err := s.UnitCollection(t.Context(), renamed)
+	got, err := s.UnitCollection(t.Context(), renamed, "")
 	if err != nil || got.Name != c.Ref.Name {
 		t.Errorf("renamed stack collection = %v, %v; want %q", got, err, c.Ref.Name)
 	}
 
-	_, err = s.UnitCollection(t.Context(), unit)
+	_, err = s.UnitCollection(t.Context(), unit, "")
 	if !errors.Is(err, collection.ErrUnitNotFound) {
 		t.Errorf("old name: err = %v, want ErrUnitNotFound", err)
 	}
 
+	testStackRenameStableID(t, s, string(st.ID), unit, c.Ref)
+
 	entries, err := s.ListUnits(t.Context(), ns.Name)
 	if err != nil || len(entries) != 1 || entries[0].Collection != c.Ref.Name.String() {
 		t.Errorf("inventory after rename = %+v, %v; want the collection shown", entries, err)
+	}
+}
+
+func testStackRenameStableID(
+	t *testing.T, s Store, id string, unit collection.UnitRef, want collection.Ref,
+) {
+	t.Helper()
+
+	got, err := s.UnitCollection(t.Context(), unit, id)
+	if err != nil || got.Name != want.Name {
+		t.Errorf("old name with stable ID = %v, %v; want %q", got, err, want.Name)
+	}
+
+	for _, ref := range []collection.UnitRef{
+		{Namespace: "other", Tool: toolPulumi, Name: unit.Name},
+		{Namespace: unit.Namespace, Tool: toolOpenTofu, Name: unit.Name},
+	} {
+		_, err = s.UnitCollection(t.Context(), ref, id)
+		if !errors.Is(err, collection.ErrUnitNotFound) {
+			t.Errorf("stable ID with mismatched identity %v: err = %v, want ErrUnitNotFound", ref, err)
+		}
+	}
+
+	_, err = s.UnitCollection(t.Context(), unit, id+"-missing")
+	if !errors.Is(err, collection.ErrUnitNotFound) {
+		t.Errorf("mismatched stable ID: err = %v, want ErrUnitNotFound", err)
 	}
 }
 
@@ -701,7 +729,7 @@ func setUnit(
 
 	var from collection.Name
 
-	cur, err := s.UnitCollection(t.Context(), unit)
+	cur, err := s.UnitCollection(t.Context(), unit, "")
 
 	switch {
 	case errors.Is(err, collection.ErrNoCollection):
@@ -1050,7 +1078,7 @@ func testCreateStackPlaced(t *testing.T, s Store) {
 		t.Fatalf("CreateStackPlaced: %v", err)
 	}
 
-	got, err := s.UnitCollection(t.Context(), placedUnit(ns.Name))
+	got, err := s.UnitCollection(t.Context(), placedUnit(ns.Name), "")
 	if err != nil || got != c.Ref {
 		t.Errorf("collection of the placed stack = %v, %v; want %v", got, err, c.Ref)
 	}
@@ -1252,7 +1280,7 @@ func testCreateStackPlacedDuplicate(t *testing.T, s Store) {
 		t.Errorf("duplicate: err = %v, want ErrAlreadyExists", err)
 	}
 
-	_, err = s.UnitCollection(t.Context(), placedUnit(ns.Name))
+	_, err = s.UnitCollection(t.Context(), placedUnit(ns.Name), "")
 	if !errors.Is(err, collection.ErrNoCollection) {
 		t.Errorf("duplicate: collection of the old stack: err = %v, want ErrNoCollection", err)
 	}

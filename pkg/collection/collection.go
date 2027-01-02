@@ -197,8 +197,9 @@ type Store interface {
 	SetUnitCollection(ctx context.Context, m Move, fence namespace.Fence, e audit.Entry) error
 	// UnitCollection returns the collection of the unit, or ErrNoCollection when
 	// the unit has none, or ErrUnitNotFound when the inventory holds no such
-	// unit.
-	UnitCollection(ctx context.Context, unit UnitRef) (Ref, error)
+	// unit. A nonempty id resolves the live unit by namespace, tool and stable
+	// ID, ignoring unit.Name. An empty id resolves it by unit.Name.
+	UnitCollection(ctx context.Context, unit UnitRef, id string) (Ref, error)
 	// ListCollectionUnitIDs returns the stable IDs of the units in the
 	// collection ref, ordered. A unit that was deleted and not yet purged is
 	// in the list: its membership stays until the collection is deleted. A

@@ -201,7 +201,9 @@ func (coverageCollectionStore) ListCollectionUnitIDs(_ context.Context, _ collec
 	return nil, nil
 }
 
-func (coverageCollectionStore) UnitCollection(_ context.Context, _ collection.UnitRef) (collection.Ref, error) {
+func (coverageCollectionStore) UnitCollection(
+	_ context.Context, _ collection.UnitRef, _ string,
+) (collection.Ref, error) {
 	return collection.Ref{Namespace: "", Name: ""}, nil
 }
 

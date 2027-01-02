@@ -117,27 +117,31 @@ func (s *Service) SetUnit(ctx context.Context, m Move, by audit.Entry) error {
 }
 
 // UnitCollection returns the collection of the unit. It returns
-// ErrNoCollection when the unit has none.
-func (s *Service) UnitCollection(ctx context.Context, unit UnitRef) (Ref, error) {
-	return s.store.UnitCollection(ctx, unit)
+// ErrNoCollection when the unit has none. A nonempty id resolves the unit by
+// stable ID; an empty id resolves it by name.
+func (s *Service) UnitCollection(ctx context.Context, unit UnitRef, id string) (Ref, error) {
+	return s.store.UnitCollection(ctx, unit, id)
 }
 
 // CollectionOf returns the name of the collection that holds unit, with true.
-// It returns false and no error when the unit is in no collection or does not
-// exist, so an authorizer can deny the unit without a failure. It returns an
-// error only for a real store failure, or for an object that is not a unit.
-// It runs once per unit decision, so it costs one store lookup of the unit.
+// It returns false and no error when the unit is in no collection. A unit
+// without a stable ID that does not exist also returns false and no error. A
+// missing unit with a stable ID returns ErrUnitNotFound, so a deleted unit or
+// a name reused by another unit cannot inherit its collection grants. It
+// returns an error for a real store failure, or for an object that is not a
+// unit. It runs once per unit decision, so it costs one store lookup of the unit.
 func (s *Service) CollectionOf(ctx context.Context, unit identity.Object) (string, bool, error) {
 	if !unit.IsUnit() {
 		return "", false, fmt.Errorf("collection of %s: %w", unit, identity.ErrInvalidObject)
 	}
 
+	id := unit.UnitID()
 	ref, err := s.store.UnitCollection(ctx, UnitRef{
 		Namespace: unit.Namespace(),
 		Tool:      unit.Tool(),
 		Name:      unit.UnitName(),
-	})
-	if errors.Is(err, ErrNoCollection) || errors.Is(err, ErrUnitNotFound) {
+	}, id)
+	if errors.Is(err, ErrNoCollection) || errors.Is(err, ErrUnitNotFound) && id == "" {
 		return "", false, nil
 	}
 

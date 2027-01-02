@@ -24,7 +24,8 @@ type Membership interface {
 type UnitCollections interface {
 	// UnitCollection returns the collection of the unit, collection.ErrNoCollection
 	// for a unit in no collection, or collection.ErrUnitNotFound for an unknown unit.
-	UnitCollection(ctx context.Context, unit collection.UnitRef) (collection.Ref, error)
+	// A nonempty id resolves the unit by stable ID; an empty id resolves it by name.
+	UnitCollection(ctx context.Context, unit collection.UnitRef, id string) (collection.Ref, error)
 }
 
 // CollectionMembership is the Membership that reads the collection of a stack
@@ -54,7 +55,7 @@ func (m CollectionMembership) CollectionOf(ctx context.Context, ref Ref) (string
 		Namespace: ref.Namespace,
 		Tool:      InventoryTool,
 		Name:      ref.Project.String() + "/" + ref.Stack.String(),
-	})
+	}, "")
 	if errors.Is(err, collection.ErrNoCollection) || errors.Is(err, collection.ErrUnitNotFound) {
 		return "", false, nil
 	}

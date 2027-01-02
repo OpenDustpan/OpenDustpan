@@ -40,8 +40,8 @@ type enabledCallers interface {
 
 // UnitCollections answers the collection of a unit (ADR 51). The collection
 // package implements it. CollectionOf returns the name of the collection
-// that holds unit, and false when the unit is in none, for example when it
-// does not exist.
+// that holds unit, and false when the unit is in none or when a unit without
+// a stable ID does not exist. A missing unit with a stable ID returns an error.
 type UnitCollections interface {
 	CollectionOf(ctx context.Context, unit identity.Object) (string, bool, error)
 	// CollectionID returns the stable ID of the collection obj, and false when no

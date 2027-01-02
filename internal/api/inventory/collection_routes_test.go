@@ -44,6 +44,7 @@ func newCollectionRouteHandlerWith(t *testing.T, authz identity.Authorizer, rule
 	store := newMemCollections()
 	unit := collection.UnitRef{Namespace: "acme", Tool: "pulumi", Name: "web/prod"}
 	store.units[unit] = true
+	store.unitIDs[unit] = "stk-web"
 	store.members[unit] = "old"
 
 	for _, name := range []string{"old", "payments"} {
