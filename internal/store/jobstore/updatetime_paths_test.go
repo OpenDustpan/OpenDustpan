@@ -385,6 +385,10 @@ func newFakeTx(now time.Time) *fakeTx {
 }
 
 // Now implements jobstore.Tx.
+func (*fakeTx) FreshWindow(context.Context) (time.Duration, error) {
+	return job.ConfirmFreshness, nil
+}
+
 func (f *fakeTx) Now(context.Context) (time.Time, error) { return f.now, nil }
 
 // Job implements jobstore.Tx.

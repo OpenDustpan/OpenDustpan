@@ -177,6 +177,16 @@ func (t *jobTx) Now(ctx context.Context) (time.Time, error) {
 	return databaseNow(ctx, t.q)
 }
 
+// FreshWindow implements jobstore.Tx.
+func (t *jobTx) FreshWindow(ctx context.Context) (time.Duration, error) {
+	row, err := t.q.GetSessionPolicy(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("select session policy for approval: %w", err)
+	}
+
+	return sessionPolicyOf(row).FreshAuth, nil
+}
+
 // SettingValue implements jobstore.Tx. It reads the row of the installation
 // scope in this transaction.
 func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, error) {

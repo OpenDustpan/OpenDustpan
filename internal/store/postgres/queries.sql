@@ -4880,6 +4880,9 @@ UPDATE session_keys SET seals_until_ms = sqlc.narg('seals_until_ms')::bigint WHE
 -- name: GetSessionPolicy :one
 SELECT idle_ms, max_length_ms, updated_at_ms, token_freshness_ms FROM session_policy WHERE id = 1;
 
+-- name: GetSessionPolicyForShare :one
+SELECT idle_ms, max_length_ms, updated_at_ms, token_freshness_ms FROM session_policy WHERE id = 1 FOR SHARE;
+
 -- name: SetSessionPolicy :execrows
 UPDATE session_policy
 SET idle_ms = sqlc.arg('idle_ms')::bigint, max_length_ms = sqlc.arg('max_length_ms')::bigint,

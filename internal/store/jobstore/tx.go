@@ -166,6 +166,9 @@ type Tx interface {
 	// Now returns the time on the clock of the database.
 	Now(ctx context.Context) (time.Time, error)
 
+	// FreshWindow reads the installation session window in this transaction.
+	FreshWindow(ctx context.Context) (time.Duration, error)
+
 	// SettingValue returns the database value of the installation setting key
 	// from the settings table, and false when no row holds the key. It reads
 	// the rows of the installation scope only.

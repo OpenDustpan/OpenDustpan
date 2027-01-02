@@ -634,6 +634,12 @@ With the setting `freshAuthEnabled` on, an access token, a job token, a trust
 token or an agent cannot give the fresh step for a destroy approval. A break-glass session does not bypass this check.
 The refusal changes no approval and writes an approval denial to the audit log.
 
+With the setting on, the server checks the age of the step again before it
+stores the signature. The installation window and each gate that the
+approval fills must still allow the step. If an administrator shortens the
+installation window during the request, the shorter window applies at the
+write. A window of 0 does not accept a step from an earlier sign-in.
+
 For a console session, the refusal holds the path of the sign-in that helps in the field `reauthenticate`. For
 the approval of a destroy, it is the sign-in with a passkey, `/api/dustpan/v1/sign-in/passkey/begin`. For a job
 confirmation, it is the sign-in at the identity provider of the session, for example
