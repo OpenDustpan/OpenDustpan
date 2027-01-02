@@ -70,6 +70,7 @@ func linkedInternalPackages() []string {
 		"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord",
 		"opendustpan.org/opendustpan/pkg/launcher",
 		"opendustpan.org/opendustpan/pkg/launcher/internal/checkout",
+		"opendustpan.org/opendustpan/pkg/launcher/internal/pulumidiag",
 		"opendustpan.org/opendustpan/pkg/launcher/stepchild",
 		"opendustpan.org/opendustpan/pkg/logsink",
 		"opendustpan.org/opendustpan/pkg/maintenance",
