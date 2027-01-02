@@ -295,7 +295,8 @@ func LateProxyKey(j *Job, c *PhaseClaim, now time.Time) (StepKey, error) {
 	k := StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: ProxyLogStep, LateAt: now}
 
 	l := lateProxyLog(p, k)
-	if l == nil || l.Owner != c.Claim.Owner || p.Operation != string(c.Claim.Operation) {
+	if l == nil || l.Owner != c.Claim.Owner ||
+		(p.Operation != "" && p.Operation != string(c.Claim.Operation)) {
 		return StepKey{}, lost
 	}
 

@@ -40,13 +40,28 @@ func TestLateProxyKeyLimits(t *testing.T) {
 		now  time.Time
 		want error
 	}{
-		"at the end":                  {nil, end, nil},
-		"at the limit":                {nil, end.Add(30 * time.Second), nil},
-		"one millisecond after":       {nil, end.Add(30*time.Second + time.Millisecond), job.ErrClaimLost},
-		"before the end":              {nil, end.Add(-time.Millisecond), job.ErrClaimLost},
-		"no time":                     {nil, time.Time{}, job.ErrClaimLost},
-		"another owner":               {func(_ *job.Job, c *job.PhaseClaim) { c.Claim.Owner = "builder-2" }, end, job.ErrClaimLost},
-		"another operation":           {func(_ *job.Job, c *job.PhaseClaim) { c.Claim.Operation = "op-2" }, end, job.ErrClaimLost},
+		"at the end":            {nil, end, nil},
+		"at the limit":          {nil, end.Add(30 * time.Second), nil},
+		"one millisecond after": {nil, end.Add(30*time.Second + time.Millisecond), job.ErrClaimLost},
+		"before the end":        {nil, end.Add(-time.Millisecond), job.ErrClaimLost},
+		"no time":               {nil, time.Time{}, job.ErrClaimLost},
+		"another owner":         {func(_ *job.Job, c *job.PhaseClaim) { c.Claim.Owner = "builder-2" }, end, job.ErrClaimLost},
+		"another operation":     {func(_ *job.Job, c *job.PhaseClaim) { c.Claim.Operation = "op-2" }, end, job.ErrClaimLost},
+		"an empty phase operation after a replan": {
+			func(j *job.Job, _ *job.PhaseClaim) { j.Phases[0].Operation = "" }, end, nil,
+		},
+		"another owner after a replan": {
+			func(j *job.Job, c *job.PhaseClaim) { j.Phases[0].Operation, c.Claim.Owner = "", "builder-2" },
+			end, job.ErrClaimLost,
+		},
+		"an earlier claim after a replan": {
+			func(j *job.Job, c *job.PhaseClaim) { j.Phases[0].Operation, c.Claim.Token = "", 2 },
+			end, job.ErrClaimLost,
+		},
+		"after the late window after a replan": {
+			func(j *job.Job, _ *job.PhaseClaim) { j.Phases[0].Operation = "" },
+			end.Add(30*time.Second + time.Millisecond), job.ErrClaimLost,
+		},
 		"an earlier claim":            {func(_ *job.Job, c *job.PhaseClaim) { c.Claim.Token = 2 }, end, job.ErrClaimLost},
 		"a claim that does not exist": {func(_ *job.Job, c *job.PhaseClaim) { c.Claim.Token = 4 }, end, job.ErrClaimLost},
 		"a phase below":               {func(_ *job.Job, c *job.PhaseClaim) { c.Phase = -1 }, end, job.ErrClaimLost},
