@@ -285,6 +285,30 @@ func (l *listedJobs) List(_ context.Context, f job.Filter) (job.Page, error) {
 	return job.Page{Jobs: []job.Job{l.j}, Damaged: nil, After: ""}, nil
 }
 
+type listJobsFunc struct {
+	job.Store
+
+	list func(context.Context, job.Filter) (job.Page, error)
+}
+
+func (f listJobsFunc) List(ctx context.Context, filter job.Filter) (job.Page, error) {
+	return f.list(ctx, filter)
+}
+
+type contextAuthorizer struct {
+	identity.Authorizer
+}
+
+func (contextAuthorizer) Authorize(
+	ctx context.Context, _ identity.Principal, _ identity.Action, _ identity.Object,
+) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("authorize: %w", err)
+	}
+
+	return nil
+}
+
 // sweepSetup is the setup of one sweep case: the names that the rows give,
 // how far the clock of the database runs ahead of the clock of the test, how
 // far the clock of the instance runs ahead of the database, how far the
@@ -450,7 +474,7 @@ func newSweepRigWith(t *testing.T, setup sweepSetup, p identity.Principal, authz
 	r := &sweepRig{
 		s: nil, store: store, leases: leases,
 		jobs:  &listedJobs{Store: nil, j: sweepJobOf(t), mu: sync.Mutex{}, filters: nil, full: false},
-		audit: &recordedAudit{mu: sync.Mutex{}, entries: nil, err: nil},
+		audit: &recordedAudit{mu: sync.Mutex{}, entries: nil, err: nil, bounded: false},
 	}
 
 	var jobStore job.Store = r.jobs
@@ -503,10 +527,15 @@ type recordedAudit struct {
 	mu      sync.Mutex
 	entries []audit.Entry
 	// err fails each write, when it is not nil.
-	err error
+	err     error
+	bounded bool
 }
 
-func (a *recordedAudit) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+func (a *recordedAudit) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
+	}
+
 	if a.err != nil {
 		return audit.Entry{}, a.err
 	}
@@ -518,9 +547,17 @@ func (a *recordedAudit) AppendServer(_ context.Context, e audit.Entry) (audit.En
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	_, a.bounded = ctx.Deadline()
 	a.entries = append(a.entries, e)
 
 	return e, nil
+}
+
+func (a *recordedAudit) hasDeadline() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.bounded
 }
 
 // only returns the one entry, and fails t when there is not exactly one.
@@ -804,7 +841,7 @@ func TestNewArtifactSweeperNeedsItsPorts(t *testing.T) {
 		Guard:        blobguardtest.NewLeases(leaseNow),
 		Clock:        aheadClock{ahead: 0},
 		Operations:   sweepOps{id: "", op: noOperation(), err: nil},
-		Audit:        &recordedAudit{mu: sync.Mutex{}, entries: nil, err: nil},
+		Audit:        &recordedAudit{mu: sync.Mutex{}, entries: nil, err: nil, bounded: false},
 		Principal:    principal.Housekeeping(artifactSweepPurpose()),
 		Authorizer:   allowAll{},
 		Logger:       nil,
@@ -880,13 +917,122 @@ func TestSweepRecordsItsRun(t *testing.T) {
 	requireStepOutput(t, &res, want[0])
 }
 
+func failedSweepRig(
+	t *testing.T, jobs job.Store, names job.ArtifactKeyStore, authz identity.Authorizer,
+) *sweepRig {
+	t.Helper()
+
+	return newSweepRigWith(t, sweepSetup{
+		names:    names,
+		ahead:    0,
+		instance: 0,
+		step:     0,
+		wrap:     nil,
+		jobs:     jobs,
+		ops:      nil,
+		at:       time.Now().Add(sweepAhead),
+		guard:    nil,
+		wait:     nil,
+		unstored: nil,
+	}, principal.Housekeeping(artifactSweepPurpose()), authz)
+}
+
+func emptySweepNames() sweepNames {
+	return sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: nil}
+}
+
+func requireSweepFailure(t *testing.T, r *sweepRig) {
+	t.Helper()
+
+	e := r.audit.only(t)
+	if e.Outcome != audit.OutcomeFailure {
+		t.Errorf("audit outcome = %s, want %s", e.Outcome, audit.OutcomeFailure)
+	}
+}
+
+func requireDetachedSweepFailure(t *testing.T, r *sweepRig) {
+	t.Helper()
+
+	requireSweepFailure(t, r)
+	if !r.audit.hasDeadline() {
+		t.Error("audit write has no deadline")
+	}
+}
+
+func TestSweepRecordsListFailure(t *testing.T) {
+	t.Parallel()
+
+	jobs := listJobsFunc{Store: nil, list: func(context.Context, job.Filter) (job.Page, error) {
+		return job.Page{Jobs: nil, Damaged: nil, After: ""}, errNamesRead
+	}}
+	r := failedSweepRig(t, jobs, emptySweepNames(), allowAll{})
+
+	if _, err := r.s.Sweep(t.Context()); !errors.Is(err, errNamesRead) {
+		t.Fatalf("Sweep error = %v, want %v", err, errNamesRead)
+	}
+
+	requireSweepFailure(t, r)
+}
+
+func TestSweepRecordsJobFailure(t *testing.T) {
+	t.Parallel()
+
+	broken := sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: errNamesRead}
+	r := failedSweepRig(t, nil, broken, allowAll{})
+
+	if _, err := r.s.Sweep(t.Context()); err != nil {
+		t.Fatalf("Sweep error = %v, want the run to finish after the job error", err)
+	}
+
+	requireSweepFailure(t, r)
+}
+
+func TestSweepRecordsCanceledRun(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	jobs := listJobsFunc{Store: nil, list: func(ctx context.Context, _ job.Filter) (job.Page, error) {
+		cancel()
+
+		return job.Page{Jobs: nil, Damaged: nil, After: ""}, ctx.Err()
+	}}
+	r := failedSweepRig(t, jobs, emptySweepNames(), allowAll{})
+
+	if _, err := r.s.Sweep(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Sweep error = %v, want context canceled", err)
+	}
+
+	requireDetachedSweepFailure(t, r)
+}
+
+func TestSweepRecordsCanceledBeforeGrant(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	r := failedSweepRig(t, nil, emptySweepNames(), contextAuthorizer{Authorizer: nil})
+
+	res, err := r.s.Sweep(ctx)
+	if !errors.Is(err, context.Canceled) || res.Skipped != context.Canceled.Error() {
+		t.Fatalf("Sweep = %+v, %v, want context canceled", res, err)
+	}
+
+	requireDetachedSweepFailure(t, r)
+}
+
 // requireSweepEntry checks the audit entry of a run that deleted the chunk.
 func requireSweepEntry(t *testing.T, e audit.Entry) {
 	t.Helper()
 
-	if e.Action != job.ArtifactSweepAuditAction || e.Namespace != audit.ServerScope ||
-		!strings.HasPrefix(e.Reason, job.ArtifactSweepReason+": ") || !strings.Contains(e.Reason, "1 blobs deleted") {
-		t.Fatalf("audit entry = %+v, want the sweep, its reason and its counts", e)
+	if e.Action != job.ArtifactSweepAuditAction ||
+		e.Namespace != audit.ServerScope ||
+		e.Outcome != audit.OutcomeSuccess ||
+		!strings.HasPrefix(e.Reason, job.ArtifactSweepReason+": ") ||
+		!strings.Contains(e.Reason, "1 blobs deleted") {
+		t.Fatalf("audit entry = %+v, want the successful sweep, its reason and its counts", e)
 	}
 
 	if strings.Contains(e.Reason, chunkKey) {
@@ -936,8 +1082,10 @@ func TestSweepDeletesNothingOnClockSkew(t *testing.T) {
 			t.Errorf("instance %s off: Sweep = %+v, %v; want nothing swept and the reason", skew, res, err)
 		}
 
-		if e := r.audit.only(t); !strings.HasPrefix(e.Reason, "deleted nothing: ") {
-			t.Errorf("instance %s off: audit reason = %q, want the reason that it deleted nothing", skew, e.Reason)
+		e := r.audit.only(t)
+		if e.Outcome != audit.OutcomeFailure ||
+			!strings.HasPrefix(e.Reason, "deleted nothing: ") {
+			t.Errorf("instance %s off: audit entry = %+v, want failure and the reason that it deleted nothing", skew, e)
 		}
 
 		if _, err := r.s.SweepJob(t.Context(), &r.jobs.j); !errors.Is(err, blob.ErrClockSkew) {

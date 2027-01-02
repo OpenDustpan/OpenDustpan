@@ -55,7 +55,8 @@ const (
 	// each pass, so a very long list of jobs cannot hold a run for longer than
 	// a tick. The first two passes of the next run start from the newest jobs
 	// again. The walk continues from its stored place.
-	maxArtifactSweepPages = 10
+	maxArtifactSweepPages      = 10
+	artifactSweepRecordTimeout = 5 * time.Second
 )
 
 // Reasons of a walk that starts again at the newest job.
@@ -354,27 +355,37 @@ func (s *ArtifactSweeper) Sweep(ctx context.Context) (ArtifactSweepResult, error
 	at := s.now()
 
 	if denyErr := s.authorize(ctx); denyErr != nil {
+		outcome := audit.OutcomeDenied
 		res.Skipped = s.deniedReason(denyErr)
+		if ctx.Err() != nil {
+			res.Skipped = ctx.Err().Error()
+			outcome = audit.OutcomeFailure
+		}
 
-		if auditErr := s.record(ctx, at, &res, audit.OutcomeDenied); auditErr != nil {
+		if auditErr := s.record(ctx, at, &res, outcome); auditErr != nil {
 			return res, errors.Join(denyErr, auditErr)
 		}
 
 		return res, denyErr
 	}
 
+	outcome := audit.OutcomeSuccess
 	now, err := blob.SweepNow(ctx, s.clock, at)
 
 	var runErr error
 
 	if err != nil {
 		res.Skipped = err.Error()
+		outcome = audit.OutcomeFailure
 	} else {
 		at = now
 		runErr = s.run(ctx, now, &res)
+		if runErr != nil || res.Failed > 0 || ctx.Err() != nil {
+			outcome = audit.OutcomeFailure
+		}
 	}
 
-	if auditErr := s.record(ctx, at, &res, audit.OutcomeSuccess); auditErr != nil {
+	if auditErr := s.record(ctx, at, &res, outcome); auditErr != nil {
 		return res, errors.Join(runErr, auditErr)
 	}
 
@@ -978,7 +989,10 @@ func (s *ArtifactSweeper) record(
 		Origin: nil,
 	}
 
-	if _, err := s.audit.AppendServer(ctx, entry); err != nil {
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), artifactSweepRecordTimeout)
+	defer cancel()
+
+	if _, err := s.audit.AppendServer(recordCtx, entry); err != nil {
 		return fmt.Errorf("append the audit entry of the artifact sweep: %w", err)
 	}
 
