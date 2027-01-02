@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
@@ -19,6 +21,7 @@ var errFollowsRead = errors.New("canary")
 type followsFixture struct {
 	*rig
 
+	limiter   *denylimit.Limiter
 	admission job.FollowsAdmission
 	row       job.FollowsClaim
 	service   principal.Principal
@@ -54,7 +57,19 @@ func newFollows(t *testing.T, opts ...rigOption) *followsFixture {
 		GroupCount:  0,
 		BreakGlass:  false,
 	})
+	x.limiter = denylimit.New(
+		denylimit.Config{
+			Window:              0,
+			MaxKeys:             0,
+			MaxFlush:            0,
+			MaxKeysPerPrincipal: 0,
+			Now:                 func() time.Time { return x.now },
+		},
+	)
 	x.admission = job.FollowsAdmission{
+		Fence:               namespace.Fence{Namespace: x.unit.Namespace(), FailoverVersion: 3},
+		CheckDelivery:       func(context.Context, namespace.Fence, job.FollowsClaim) error { return nil },
+		LimitProofDenial:    x.limiter.RecordDeliveryProofDenial,
 		WithoutRequestCache: access.WithoutRequestCache,
 		Expected:            x.row,
 		Subject:             x.service.Subject,

@@ -134,6 +134,8 @@ Assume one root store for the life of a try. A restart loses the receipt and cos
 
 The Amazon SQS Developer Guide sections on receipt handles and visibility timeout give a precedent for proof per receive. Here the lease is fixed. Follow the OWASP Authorization Cheat Sheet section “Validate the Permissions on Every Request”. A retry checks current rights again. Operators see one reason for a corrupt delivery. They need no receipt or raw diagnostic.
 
+**Private job service path.** The server must bind the delivery check to the original receipt and snapshot. The service passes the fence and the expected selection to the check. It checks again after planning, before it returns a stored job and before each attempt to create a job. A restore during planning cannot replace the original fence. These service checks leave an interval before the store commits. Automatic starts stay closed until the store checks the locked row, the clock and the current authority in the same transaction as the write.
+
 **The checks of a try**, in this order. Each check that fails stops the try before the next lookup:
 
 1. Before planning, `job.Service.StartForDelivery` calls `job.Store.CheckDelivery` first. It checks the receipt against the snapshot, current fence, row and clock. `CreateForDelivery` repeats the check in its transaction before protected reads or key lookup. Use the loss and expiry rules below.

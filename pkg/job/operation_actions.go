@@ -96,7 +96,12 @@ func (s *service) checkStartWrite(ctx context.Context, a Actor, req *StartReques
 		if err = s.authorizeAll(ctx, a, needs); err != nil {
 			return s.followsRefusal(ctx, f, err)
 		}
-		return s.verifyFollows(ctx, a, f)
+		if err := s.verifyFollows(ctx, a, f); err != nil {
+			return err
+		}
+		// Defense in depth: the lease can end during a key lookup, a
+		// source fetch or the first attempt to store the job.
+		return s.checkDelivery(ctx, f)
 	}
 	if origin.bound {
 		// A new principal with the same subject must not authorize the job

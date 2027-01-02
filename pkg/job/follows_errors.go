@@ -43,6 +43,9 @@ func (s *service) followsError(ctx context.Context, f *followsAdmission, err err
 		return err
 	}
 
+	if stop, ok := errors.AsType[*deliveryStopError](err); ok {
+		return stop.cause
+	}
 	out := s.followsClass(ctx, f, err)
 
 	if e, ok := errors.AsType[*StartRefusalError](err); ok {
