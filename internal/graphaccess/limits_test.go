@@ -122,11 +122,11 @@ func TestLimitsHideOnlyTheRefusedUnit(t *testing.T) {
 	}
 
 	ports := f.ports()
-	ports.Authorizer = limittest.Authorizer(t, f, limittest.Limit{
+	ports.Authorizer = limittest.New(t, f, limittest.Limit{
 		InHidden: func(obj identity.Object) bool { return obj.UnitID() == hidden.ID },
 		Policy:   limittest.HideCollection("unit:read"),
 		Broken:   "", Purged: "", Actions: []string{"unit:read"},
-	})
+	}).Authorizer
 
 	got, err := graphaccess.New(ports, f.caller).Readable(t.Context(), units)
 	if err != nil || len(got) != 1 || !got[visible] || len(f.entries) != 0 {

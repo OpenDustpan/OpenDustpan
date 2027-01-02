@@ -70,7 +70,7 @@ func newLimitedFixture(t *testing.T, broken string) limitedFixture {
 		limit.Broken = object(broken)
 	}
 
-	f.limit = limittest.Authorizer(t, grants{"reader": {read}}, limit)
+	f.limit = limittest.New(t, grants{"reader": {read}}, limit).Authorizer
 
 	return f.onStore(t, f.m)
 }
