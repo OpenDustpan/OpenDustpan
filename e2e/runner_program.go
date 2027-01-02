@@ -258,6 +258,12 @@ func (m *RunnerProgram) Output() string {
 	return m.output.String()
 }
 
+// Wait checks that the program exits on its own after a drain. It sends
+// SIGKILL and returns an error if the program does not exit in time.
+func (m *RunnerProgram) Wait() error {
+	return m.run.wait(runnerStopLimit)
+}
+
 // Stop sends SIGTERM to the program, waits for its end and returns its error. The
 // program ends its job first. A program that does not end in time gets SIGKILL.
 func (m *RunnerProgram) Stop() error {
