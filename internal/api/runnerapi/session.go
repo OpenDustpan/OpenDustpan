@@ -1011,11 +1011,47 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 
 	markValueSteps(&resp.Assignment)
 
-	if planErr := h.fillPlan(r, &j, &sp, sess, &resp.Assignment); planErr != nil {
-		return none, planErr
+	if err := h.checkAssignment(r, &j, &sp, sess, &resp.Assignment); err != nil {
+		return none, err
+	}
+	return resp, nil
+}
+
+// checkAssignment adds the stored plan when the phase applies one and
+// checks the claim before the server returns the run inputs.
+func (h *Handler) checkAssignment(
+	r *http.Request, j *job.Job, sp *sessionPhase, sess *runner.Session, a *protocol.Assignment,
+) error {
+	if err := h.fillPlan(r, j, sp, sess, a); err != nil {
+		return err
+	}
+	if a.FileSet == nil && !a.Variables {
+		return nil
 	}
 
-	return resp, nil
+	// Defense in depth: the version check does not bind the job to this
+	// session. Use the same binding as a stored plan, even when the phase
+	// has no plan to apply.
+	err := checkPlanBinding(j, sp, sess.Operation)
+	if err == nil {
+		phase := &j.Phases[sp.claim.Phase]
+		switch {
+		case j.Current != sp.claim.Phase || phase.Executor != sess.Runner || j.Spec.Pool != sp.pool.ID:
+			err = runner.ErrClaimLost
+		case j.State != job.StateRunning && j.State != job.StateCanceling:
+			err = runner.ErrClaimLost
+		default:
+			// A claim can expire during the job read. Check the session again
+			// on the database clock, independently of the handoff exchange.
+			_, err = h.handoffs.Session(r.Context(), sess.ID)
+		}
+	}
+	if err != nil {
+		reason := fmt.Sprintf("inputs refused: reason %s; phase %d", lookupRefusalReason(err), sp.claim.Phase)
+		h.recordAssignmentRefusal(r, sp, sess.Runner, reason)
+		return fmt.Errorf("check the session of the job inputs: %w", err)
+	}
+	return nil
 }
 
 // gitModeOf returns the git credential mode of g with its default made

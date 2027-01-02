@@ -219,6 +219,13 @@ func (h *Handler) recordPlanRefusal(r *http.Request, sp *sessionPhase, runnerID 
 		return err
 	}
 
+	reason := fmt.Sprintf("plan refused: reason %s; phase %d", ref.code, sp.claim.Phase)
+	h.recordAssignmentRefusal(r, sp, runnerID, reason)
+	return err
+}
+
+// recordAssignmentRefusal attributes the denial to the runner of the verified handoff.
+func (h *Handler) recordAssignmentRefusal(r *http.Request, sp *sessionPhase, runnerID, reason string) {
 	p := identity.Principal{
 		Subject: runnerID, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
@@ -227,11 +234,9 @@ func (h *Handler) recordPlanRefusal(r *http.Request, sp *sessionPhase, runnerID 
 
 	h.refusals.Record(r.Context(), r, p, refusal.Denial{
 		Action: actionSessionRefused, Object: identity.NamespaceObject(sp.pool.Namespace),
-		Reason:       fmt.Sprintf("plan refused: reason %s; phase %d", ref.code, sp.claim.Phase),
+		Reason:       reason,
 		ReasonWithin: nil, Window: 0,
 	})
-
-	return err
 }
 
 // fillPlan sets the plan of the assignment a of the phase of sp. A phase that

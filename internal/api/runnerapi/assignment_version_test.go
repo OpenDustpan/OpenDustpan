@@ -1,16 +1,20 @@
 package runnerapi_test
 
 import (
+	"context"
 	"maps"
 	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -81,14 +85,18 @@ type assignmentCase struct {
 	version   int
 }
 
+func assignmentFiles() *job.FileSet {
+	return &job.FileSet{
+		Digest: "sha256:" + strings.Repeat("a", 64), ManifestSize: 60, TarSize: 1024,
+		Limits: job.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
+	}
+}
+
 // TestAssignmentDispatch follows the stored phase through a real claim and
 // handoff. An older caller can ask for more or less than the phase needs.
 func TestAssignmentDispatch(t *testing.T) {
 	t.Parallel()
-	files := &job.FileSet{
-		Digest: "sha256:" + strings.Repeat("a", 64), ManifestSize: 60, TarSize: 1024,
-		Limits: job.FileSetLimits{Manifest: 100, Tar: 2048, Content: 800, File: 500, Entries: 5},
-	}
+	files := assignmentFiles()
 	for _, b := range backends() {
 		for _, tc := range []assignmentCase{
 			{"ordinary", nil, nil, 1, false, 1},
@@ -98,12 +106,16 @@ func TestAssignmentDispatch(t *testing.T) {
 			{"variables", nil, []string{"region"}, 2, false, runner.FileSetAssignmentVersion},
 			{"both", files, []string{"region"}, 2, false, runner.FileSetAssignmentVersion},
 		} {
-			t.Run(b.name+"/"+tc.name, func(t *testing.T) { t.Parallel(); tc.claim(t, b) })
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				s := tc.claim(t, b)
+				tc.exchange(t, s, job.ID(s.work.Job))
+			})
 		}
 	}
 }
 
-func (tc assignmentCase) claim(t *testing.T, b backend) {
+func (tc assignmentCase) claim(t *testing.T, b backend) *sessionEnv {
 	t.Helper()
 	e := newEnvServing(t, b.open, func(s stores, o *serveOptions) {
 		o.claimer = job.NewClaimer(
@@ -147,8 +159,7 @@ func (tc assignmentCase) claim(t *testing.T, b backend) {
 	if work == nil || work.Job != string(j.ID) {
 		t.Fatal("runner did not claim the job")
 	}
-	s := &sessionEnv{env: e, jobs: nil, claimer: nil, logs: nil, pool: pool, runner: r, work: work}
-	tc.exchange(t, s, j.ID)
+	return &sessionEnv{env: e, jobs: nil, claimer: nil, logs: nil, pool: pool, runner: r, work: work}
 }
 
 func (tc assignmentCase) matchesFiles(got *protocol.FileSet) bool {
@@ -229,5 +240,81 @@ func TestSessionRefusesWrongAssignmentVersion(t *testing.T) {
 				t.Fatalf("session with version %d = %d, want 400", version, status)
 			}
 		})
+	}
+}
+
+// inputReader changes the job read during the exchange. Poll and handoff
+// still use the stored job and the live claim.
+type inputReader struct {
+	runnerapi.JobReader
+
+	change func(*job.Job)
+}
+
+func (r inputReader) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	j, err := r.JobReader.Get(ctx, id)
+	if err == nil {
+		r.change(&j)
+	}
+	return j, err
+}
+
+func TestInputsOfAnotherJob(t *testing.T) {
+	t.Parallel()
+	other, err := identity.UnitObject("opentofu", "other", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range backends() {
+		for _, tc := range []struct {
+			name   string
+			change func(*job.Job)
+		}{
+			{"job", func(j *job.Job) { j.ID = "another-job" }},
+			{"phase", func(j *job.Job) { j.Current++ }},
+			{"operation", func(j *job.Job) { j.Phases[0].Operation = "another-operation" }},
+			{"executor", func(j *job.Job) { j.Phases[0].Executor = "another-runner" }},
+			{"namespace", func(j *job.Job) { j.Spec.Unit = other.WithUnitID(j.Spec.Unit.UnitID()) }},
+			{"pool", func(j *job.Job) { j.Spec.Pool = "another-pool" }},
+			{"ended", func(j *job.Job) { j.State = job.StateSucceeded }},
+			{"lost claim", nil},
+		} {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				checkInputRefusal(t, b, tc.change)
+			})
+		}
+	}
+}
+
+func checkInputRefusal(t *testing.T, b backend, change func(*job.Job)) {
+	t.Helper()
+	log := newTestAudit()
+	inputs := assignmentCase{
+		name: "variables", files: nil, names: []string{"region"},
+		requested: 2, timed: false, version: runner.FileSetAssignmentVersion,
+	}
+	if change == nil {
+		inputs.name, inputs.files, inputs.names = "files", assignmentFiles(), nil
+	}
+	s := inputs.claim(t, b)
+	x := s.newExchange(s.runner.handoff(s.work.Operation))
+	if change == nil {
+		claim := s.opState().Claim
+		expire := sync.OnceFunc(func() { s.store.expireClaim(claim) })
+		change = func(*job.Job) { expire() }
+	}
+	url := s.replica(func(cfg *runnerapi.Config) {
+		cfg.Audit = log
+		cfg.Jobs = inputReader{JobReader: s.store.jobs, change: change}
+	})
+	status, body := s.exchangeAt(url, x)
+	if status != http.StatusConflict || errorCode(t, body) != protocol.ErrorClaimLost {
+		t.Fatalf("session = %d, want 409 claim-lost", status)
+	}
+	entries := log.entriesOf(sessionRefusedAction)
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied || entries[0].Subject != s.runner.id ||
+		!strings.Contains(entries[0].Reason, "inputs refused: reason claim-lost") {
+		t.Fatal("want one claim-lost denial for the runner")
 	}
 }
