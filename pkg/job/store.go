@@ -418,8 +418,9 @@ type StartStore interface {
 	// dispatches the job when the unit is free. A create with no dispatch
 	// stores the job whatever manual lock covers the unit: the lock stops
 	// the dispatch, not the queue. A second create with the
-	// key of j returns the first job and created false, when the spec is
-	// equal, or for a job with edits when SameEditStart is true. A key names
+	// key of j returns the first job and created false, when the stable ID of
+	// the starter and the spec are equal, or for a job with edits when
+	// SameEditStart is true. A key names
 	// its job for 24 hours from the creation of that job: a later create with
 	// the same key stores a new job. It returns
 	// ErrKeyConflict when the key names a live job with another spec, and

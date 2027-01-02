@@ -247,10 +247,13 @@ func testCreateForeignPins(t *testing.T, h Harness) {
 	}
 }
 
-// hashA and hashB are two request hashes.
+// hashA and hashB are two request hashes. oldStarterID and newStarterID are two
+// stable principal IDs.
 const (
-	hashA = "hash-a"
-	hashB = "hash-b"
+	hashA        = "hash-a"
+	hashB        = "hash-b"
+	oldStarterID = "prn-old"
+	newStarterID = "prn-new"
 )
 
 func testCreateKeyHashConflict(t *testing.T, h Harness) {
@@ -277,6 +280,35 @@ func testCreateKeyHashConflict(t *testing.T, h Harness) {
 	_, _, err = h.Jobs.Create(t.Context(), *other, nil, f.fence, []audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
 	if !errors.Is(err, job.ErrKeyConflict) {
 		t.Fatalf("Create with the same spec and another hash = %v, want ErrKeyConflict", err)
+	}
+}
+
+func testCreateKeyOtherStarter(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	first := newJob(f.unit, job.OperationPlan, "start-1")
+	first.RequestHash, first.StartedByID = hashA, oldStarterID
+	stored := create(t, h, f, first, nil)
+
+	same := newJob(f.unit, job.OperationPlan, "start-1")
+	same.RequestHash, same.StartedByID = hashA, oldStarterID
+
+	again, created, err := h.Jobs.Create(t.Context(), *same, nil, f.fence,
+		[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
+	if err != nil || created || again.ID != stored.ID {
+		t.Fatalf("Create with the same starter = %s, created %v, error %v; want the first job %s",
+			again.ID, created, err, stored.ID)
+	}
+
+	other := newJob(f.unit, job.OperationPlan, "start-1")
+	other.RequestHash, other.StartedByID = hashA, newStarterID
+
+	replayed, created, err := h.Jobs.Create(t.Context(), *other, nil, f.fence,
+		[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
+	if !errors.Is(err, job.ErrKeyConflict) || created || replayed.ID != "" {
+		t.Fatalf("Create with another starter = %s, created %v, error %v; want ErrKeyConflict and no job",
+			replayed.ID, created, err)
 	}
 }
 

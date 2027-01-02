@@ -25,7 +25,11 @@ When a new start takes an expired key, the server writes an audit entry with
 the action `job:key-expired` that names the old job.
 
 The key belongs to the caller. The same key from another caller starts another
-job.
+job. The server also compares the stable ID of the principal record that started
+the job, not only its subject. If an administrator recreates a principal with
+the same subject, a retry within the 24 hours fails with 422 and the code
+`request.idempotency-key-reused`. The server does not return the job of the old
+principal.
 
 A start with the same key and another request within the 24 hours fails with
 422 and the code `request.idempotency-key-reused`. The server compares the

@@ -32,6 +32,7 @@ func keyRetentionCases() []suiteCase {
 		},
 		{"a retry of a start with edits gives the first job", testKeyOfEditsReplays},
 		{"a key of a start with edits conflicts with another request or unit", testKeyOfEditsConflicts},
+		{"a key of edits with another starter ID conflicts", testKeyOfEditsOtherStarter},
 		{"a key finds its job", testJobOfKey},
 		{"a key past the retention finds no job", testJobOfExpiredKey},
 		{"a key of another principal clears nothing", testKeyExpiredOtherPrincipal},

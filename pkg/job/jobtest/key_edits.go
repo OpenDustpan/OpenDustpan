@@ -82,6 +82,25 @@ func testKeyOfEditsConflicts(t *testing.T, h Harness) {
 	}
 }
 
+func testKeyOfEditsOtherStarter(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	first := keyedEdits(f.unit)
+	first.StartedByID = oldStarterID
+	create(t, h, f, first, nil)
+
+	next := keyedEdits(f.unit)
+	next.StartedByID = newStarterID
+
+	replayed, created, err := h.Jobs.Create(t.Context(), *next, nil, f.fence,
+		[]audit.Entry{entry(f.unit, job.ActionUnitWriteBack)})
+	if !errors.Is(err, job.ErrKeyConflict) || created || replayed.ID != "" {
+		t.Fatalf("Create with another starter = %s, created %v, error %v; want ErrKeyConflict and no job",
+			replayed.ID, created, err)
+	}
+}
+
 func testJobOfKey(t *testing.T, h Harness) {
 	t.Helper()
 
