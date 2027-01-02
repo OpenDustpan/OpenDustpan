@@ -1369,3 +1369,7 @@ decisions with an owner source. [ADR 330](../adr/0330-the-job-proxy-core-decisio
 records items P1 to P12. Items P13 to P17 and P19 of the section "Proposed
 (PM), waiting for the owner" stay proposals for later, each with its own
 review.
+
+## Follow-up on the host process
+
+Who can start a proxy under a different user without giving the runner the right to switch users? The owner chose activation by the host service manager. ADR 489 records the boundary and the tests. The Kubernetes path stays separate.
