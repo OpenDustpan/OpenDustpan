@@ -201,3 +201,4 @@ both together.
 | [161](0161-missing-final-state.md) | What ends a hold when the final state is missing | accepted (ADR 481) |
 | [162](0162-a-copied-database-and-the-blob-store-of-the-original.md) | A copied database and the blob store of the original | accepted with changes (ADR 490) |
 | [163](0163-an-automatic-apply-after-a-restore.md) | An automatic apply after a restore | draft |
+| [164](0164-a-saved-pulumi-plan-needs-encrypt-in-the-plan-phase.md) | A saved Pulumi plan needs encrypt in the plan phase | discussing |
