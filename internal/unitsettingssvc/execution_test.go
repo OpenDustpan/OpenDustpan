@@ -596,6 +596,68 @@ func TestStaleVersionIsAConflict(t *testing.T) {
 	}
 }
 
+func TestExecutionRevisionIdentity(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		id     profile.ID
+		number int
+	}{
+		{"another profile", profileTwo, 1},
+		{"no revision", profileOne, 0},
+		{"negative revision", profileOne, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, true)
+			revision := &r.profiles.documents[profileOne][0]
+			revision.Profile, revision.Number = tc.id, tc.number
+
+			if err := r.write(t, writeCases()["select"]); !errors.Is(err, unitsettingssvc.ErrProfileUnknown) {
+				t.Errorf("write = %v, want ErrProfileUnknown", err)
+			}
+			if r.store.records[r.unit.UnitID()].Version != 1 {
+				t.Error("the refused write changed the settings")
+			}
+
+			r.selectProfile(profileOne)
+			x := r.execOf(t)
+			steps, evidence, err := x.Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
+			if got := refusalOf(t, err); got.Reason != job.ExecutionSourceMissing || got.Version != "" ||
+				len(steps) != 0 || evidence.StepsOrigin() != job.DefaultOrigin() {
+				t.Error("the start used a revision that does not identify the selected profile")
+			}
+		})
+	}
+}
+
+func TestUsableRequiresExactRevision(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		id     profile.ID
+		number int
+	}{
+		{"another profile", profileTwo, 1},
+		{"another revision", profileOne, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, true)
+			revision := &r.profiles.documents[profileOne][0]
+			revision.Profile, revision.Number = tc.id, tc.number
+			err := r.execOf(t).Usable(t.Context(), "acme", profileOne, 1)
+			if got := refusalOf(t, err); got.Reason != job.ExecutionPlanRevision {
+				t.Errorf("phase refusal = %v", got)
+			}
+		})
+	}
+}
+
 // TestUsable checks the revision of a job: only a live revision passes.
 func TestUsable(t *testing.T) {
 	t.Parallel()
