@@ -37,6 +37,7 @@ const jobProfileProgram = `#!/bin/sh
 if [ "$1" != show ]; then
   echo "stage=$APP_STAGE"
   echo "key=$(cat "$GOOGLE_APPLICATION_CREDENTIALS")"
+  while [ ! -e %s/"$DUSTPAN_JOB_ID" ]; do sleep 0.05; done
 fi
 exec %s "$@"
 `
@@ -127,9 +128,10 @@ func profileInRunnerJob(t *testing.T, env *e2e.Env, fake *e2e.GitHostFake, cli e
 
 	after := profileJobStart(t, env, connection)
 
+	sync := t.TempDir()
 	runner := env.StartMachineRunner(t.Context(), t, e2e.MachineRunnerConfig{
 		Launcher:   func(args, env []string) *exec.Cmd { return process(bin, args, env) },
-		CLI:        jobProfileCLI(t, cli),
+		CLI:        jobProfileCLI(t, cli, sync),
 		SecretsDir: memoryDir,
 		CodeDir:    "",
 		Join:       e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: ""},
@@ -138,6 +140,7 @@ func profileInRunnerJob(t *testing.T, env *e2e.Env, fake *e2e.GitHostFake, cli e
 	planner := serviceWithRole(t, env, "profile-planner", "planner").token.Secret
 
 	for id, region := range map[string]string{before: "eu-1", after: "eu-2"} {
+		streamProfileLog(t, env, id, sync)
 		realRunWait(t, env, id)
 		plannerSeesNoSecret(t, env, planner, id)
 
@@ -165,6 +168,45 @@ func profileInRunnerJob(t *testing.T, env *e2e.Env, fake *e2e.GitHostFake, cli e
 
 	if found := env.ServerLogHolds(t, profileSecret); len(found) != 0 {
 		t.Error("the log of the server holds the secret of the profile")
+	}
+}
+
+func streamProfileLog(t *testing.T, env *e2e.Env, id, sync string) {
+	t.Helper()
+
+	release := filepath.Join(sync, id)
+	defer func() {
+		if err := os.WriteFile(release, []byte("release\n"), 0o600); err != nil {
+			t.Errorf("release the step of %s: %v", id, err)
+		}
+	}()
+
+	realRunWaitFor(t, env, id, "a started plan step", func(doc *realRunDoc) bool {
+		return len(doc.Phases) == 1 && len(doc.Phases[0].Steps) > 0
+	})
+
+	stream := openLogStream(t.Context(), t, env, id, "")
+	defer closeStream(t, stream)
+
+	var log strings.Builder
+	for {
+		line := stream.next(t)
+		if line.Done {
+			t.Fatal("the log stream ended before the masked line")
+		}
+
+		log.WriteString(line.Text)
+		if strings.Contains(log.String(), profileSecret) {
+			t.Fatal("the live log stream holds the profile secret")
+		}
+
+		if strings.Contains(log.String(), "key="+launcher.MaskText) {
+			if state := realRunRead(t, env, id).State; realRunEnded(state) {
+				t.Errorf("the job state after the live masked line = %s, want a state that is not final", state)
+			}
+
+			return
+		}
 	}
 }
 
@@ -211,12 +253,12 @@ func attachToUnit(t *testing.T, env *e2e.Env, id, unitID string) {
 }
 
 // jobProfileCLI returns cli with jobProfileProgram in front of it.
-func jobProfileCLI(t *testing.T, cli e2e.Install) e2e.Install {
+func jobProfileCLI(t *testing.T, cli e2e.Install, sync string) e2e.Install {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "tofu")
 	// #nosec G306 -- the steps run the program.
-	if err := os.WriteFile(path, fmt.Appendf(nil, jobProfileProgram, cli.Binary()), 0o700); err != nil {
+	if err := os.WriteFile(path, fmt.Appendf(nil, jobProfileProgram, shellQuote(sync), cli.Binary()), 0o700); err != nil {
 		t.Fatalf("write the program: %v", err)
 	}
 
