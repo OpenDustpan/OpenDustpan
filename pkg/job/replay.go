@@ -8,23 +8,28 @@ import (
 )
 
 // SameEditStart reports whether next is a retry of the start of first, for two
-// jobs with edits that have one idempotency key. The request and the stable ID
-// of the unit decide, and not the whole spec: the server resolves the base
-// commit and the delivery at each start, so both can differ in a retry. The hash
-// covers each field that the caller sent, with the values of the edits. It holds
-// the name of the unit and not its ID, and a person can make a unit again with
-// the same name, so the ID is compared too.
+// jobs with edits that have one idempotency key. The request and the stable IDs
+// of the unit and starter decide, and not the whole spec: the server resolves
+// the base commit and the delivery at each start, so both can differ in a retry.
+// The hash covers each field that the caller sent, with the values of the edits.
+// It holds the name of the unit and not its ID, and a person can make a unit
+// again with the same name, so the ID is compared too.
 func SameEditStart(first, next *Job) bool {
+	return sameEditRequest(first, next) && first.StartedByID == next.StartedByID
+}
+
+func sameEditRequest(first, next *Job) bool {
 	return len(first.Spec.Edits) > 0 && len(next.Spec.Edits) > 0 && next.RequestHash != "" &&
 		first.RequestHash == next.RequestHash && first.Spec.Unit.UnitID() == next.Spec.Unit.UnitID()
 }
 
-// sameStart reports whether next is a retry of the start of first. The hash of the
-// request and the stable ID of the unit decide. The settings of the unit and of
-// its namespace can change between a start and its retry, so the spec does not.
+// sameStart reports whether next has the request and the unit of first. The replay
+// compares the stable ID of the starter after it resolves that ID. The settings of
+// the unit and of its namespace can change between a start and its retry, so the
+// spec does not.
 func sameStart(first, next *Job) bool {
 	if len(first.Spec.Edits) > 0 || len(next.Spec.Edits) > 0 {
-		return SameEditStart(first, next)
+		return sameEditRequest(first, next)
 	}
 
 	return next.RequestHash != "" && first.RequestHash == next.RequestHash &&

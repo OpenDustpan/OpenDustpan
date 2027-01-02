@@ -210,6 +210,7 @@ type Factory func(t *testing.T) Harness
 func createRuleCases() []suiteCase {
 	return []suiteCase{
 		{"a key with another request hash conflicts", testCreateKeyHashConflict},
+		{"a key with another starter ID conflicts", testCreateKeyOtherStarter},
 		{"a job that waits for approval is stored awaiting-approval", testCreateAwaitingApproval},
 		{"a job in another first state is refused", testCreateBadState},
 		{"Create refuses a service principal's none approval of a destroy", testCreateNoneServiceDestroy},

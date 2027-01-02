@@ -961,14 +961,15 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 	return first, true, nil
 }
 
-// sameRequest reports whether a and b come from one request. The request hash
-// covers what the spec does not hold: the reason, and the pool and location as
-// the caller named them. A job that has a hash and a retry with another one are
-// two requests under one key. Two jobs with the same hash can have other steps
-// and another evidence of them, because the source of the execution settings can
-// change between two starts at the same time.
+// sameRequest reports whether a and b come from one request. The stable ID of
+// the starter and the request hash decide. The hash covers what the spec does
+// not hold: the reason, and the pool and location as the caller named them. A job
+// that has a hash and a retry with another one are two requests under one key.
+// Two jobs with the same hash can have other steps and another evidence of them,
+// because the source of the execution settings can change between two starts at
+// the same time.
 func sameRequest(a, b *job.Job) (bool, error) {
-	if a.RequestHash != b.RequestHash {
+	if a.StartedByID != b.StartedByID || a.RequestHash != b.RequestHash {
 		return false, nil
 	}
 
