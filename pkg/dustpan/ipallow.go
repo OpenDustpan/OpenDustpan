@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/recheck"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -249,6 +250,54 @@ func (g allowlistRequestGate) readInstallation(ctx context.Context) (allowRead, 
 	}
 
 	return out, nil
+}
+
+// errAddressRefused is the refusal of the address of a request after its body.
+var errAddressRefused = fmt.Errorf("%w: %w", ipallow.ErrAddressNotAllowed, identity.ErrDenied)
+
+// watchLists repeats the installation check after the body. The checks run in
+// order. The second uses the same read as the first, but records a change of
+// the switch separately from an address outside the installation list.
+func (g allowlistRequestGate) watchLists(ctx context.Context, r *http.Request, addr netip.Addr, first *allowChecker) {
+	var current bool
+	recheck.Add(ctx, recheck.Check{
+		Repeat: func() error {
+			checker := g.checker(ctx, r)
+			if checker != nil {
+				// The watch has the one entry written.
+				checker.record = nil
+				current = checker.enabled
+			}
+
+			switch decision := checker.check(ctx, addr); {
+			case decision.Unavailable:
+				return fmt.Errorf("read the IP allowlist again: %w", namespace.ErrUnavailable)
+			case decision.Denied:
+				return errAddressRefused
+			default:
+				return nil
+			}
+		},
+		Denied: func(error) {
+			allowlistAudit{store: g.audit, limiter: g.limiter, now: g.now, logger: g.logger}.record(ctx, r,
+				allowDenial{TokenID: "", Scope: allowScopeInstallation, Address: addr})
+		},
+		Caller: anonymousCaller(), Action: allowlistDenyAction, Object: audit.ServerScope.String(), Reason: "",
+	})
+
+	// The token and namespace checks hold the original switch. Require a
+	// new request when it changed, even if the installation lets addr pass.
+	recheck.Add(ctx, recheck.Check{
+		Repeat: func() error {
+			if current != first.enabled {
+				return identity.ErrDenied
+			}
+
+			return nil
+		},
+		Denied: nil, Caller: anonymousCaller(), Action: allowlistDenyAction, Object: audit.ServerScope.String(),
+		Reason: "the IP allowlist switch changed before the end of the request body",
+	})
 }
 
 // failedReadChecker returns the checker for a failed read of an allowlist
@@ -537,6 +586,8 @@ type requestCaller struct {
 	authn        identity.Authenticator
 	allow        allowlistRequestGate
 	jobRoutes    jobRouteGate
+	// late writes the entry of a refusal after the body of a request.
+	late lateRefusalAudit
 }
 
 // admission is the result of admit: the caller of the request, or a refusal
@@ -607,6 +658,8 @@ func (c requestCaller) admit(
 		}
 
 		tokenCheck = checker
+
+		c.allow.watchLists(ctx, r, addr, checker)
 	}
 
 	// The authenticator checks the list of the same row as the digest.

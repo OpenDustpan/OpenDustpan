@@ -23,6 +23,10 @@ func (noSessions) Authenticate(context.Context, session.Secret, audit.Entry) (se
 	return session.Match{}, session.ErrUnauthenticated
 }
 
+func (noSessions) AuthenticateAgain(context.Context, session.Secret) (session.Match, error) {
+	return session.Match{}, session.ErrUnauthenticated
+}
+
 func (noSessions) AuthenticateSignOut(context.Context, session.Secret, audit.Entry) (session.Match, error) {
 	return session.Match{}, session.ErrUnauthenticated
 }

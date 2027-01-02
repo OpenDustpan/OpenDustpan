@@ -591,6 +591,29 @@ printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
 Each request of a break-glass session writes an entry with the action `session:break-glass-request` in the installation log (`@server`).
 See [The audit of each request](break-glass-accounts.md#the-audit-of-each-request).
 
+### Callers that lose their access during a request
+
+The server checks the caller at the start of a request, and again after the last byte of the request body. When a check refuses the caller then, or cannot decide, the server makes no change. It writes one entry for the request.
+
+A permission that ended in that time gets the entry of a denied action. Each other cause gets an entry in the installation log (`@server`):
+
+- `subject`: the caller at the start of the request, or `token:<id>` for an access token that ended. A check of the address before the sign-in names `anonymous`.
+- `sourceIP` and `requestID`: the address and the request ID of the refused request.
+- `action`, `outcome` and `reason`: see the table.
+
+| Cause | `action` | `outcome` | `reason` |
+| --- | --- | --- | --- |
+| The session ended. The answer is `401` with the code `session.ended` | `session:authenticate`. No role holds this action: it names the refusal only | `denied` | `the session ended before the end of the request body` |
+| The access token ended | `token:authenticate` | `denied` | The reason of a refused access token |
+| The token has other rights, for example its person is not a site administrator any more | `token:authenticate` | `denied` | `the rights of the token changed before the end of the request body` |
+| The IP allowlist of the token does not hold the address any more | `token:authenticate` | `denied` | `the client address is outside the IP allowlist of the token after the request body` |
+| The IP allowlist of the installation does not hold the address any more | `installation:deny-ip-allowlist` | `denied` | `the client address is outside an IP allowlist` |
+| The installation turned IP allowlists on or off during the request. Send the request again with the current settings | `installation:deny-ip-allowlist` | `denied` | `the IP allowlist switch changed before the end of the request body` |
+| The fresh sign-in became too old | The action of the change | `denied` | `the fresh sign-in ended before the end of the request body` |
+| The authenticator refuses the caller for another cause | `token:authenticate` | `denied` | `the caller lost its access before the end of the request body` |
+| A check failed, for example because the database did not answer | The action of the check | `failure` | `a check failed after the request body` |
+| A check stopped with a fault of the server | The action of the check | `failure` | `a check panicked after the request body` |
+
 ### Refused dev sign-ins
 
 A production installation refuses a session or a token of a dev person. A dev person has a subject that starts with `dev:`, in any case.

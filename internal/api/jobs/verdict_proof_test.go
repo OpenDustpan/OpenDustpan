@@ -54,6 +54,12 @@ func (v verdictSession) AuthenticateSignOut(
 	return v.Authenticate(ctx, k, e)
 }
 
+func (v verdictSession) AuthenticateAgain(ctx context.Context, k session.Secret) (session.Match, error) {
+	var none audit.Entry
+
+	return v.Authenticate(ctx, k, none)
+}
+
 type proofCase struct {
 	name   string
 	method sessionauth.SignInMethod

@@ -94,6 +94,10 @@ func (silentSessions) Authenticate(context.Context, session.Secret, audit.Entry)
 	return session.Match{}, session.ErrUnauthenticated
 }
 
+func (silentSessions) AuthenticateAgain(context.Context, session.Secret) (session.Match, error) {
+	return session.Match{}, session.ErrUnauthenticated
+}
+
 func (silentSessions) AuthenticateSignOut(context.Context, session.Secret, audit.Entry) (session.Match, error) {
 	return session.Match{}, session.ErrUnauthenticated
 }

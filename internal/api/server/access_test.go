@@ -311,6 +311,23 @@ func accessFixtureKeys(t *testing.T, st *sqlite.Store, signIn *apiserver.SignIn)
 	return newHostMiddleware(t, st)
 }
 
+// newAccessSessions returns the session service and the session policies of st.
+func newAccessSessions(t *testing.T, st *sqlite.Store) (*session.Sessions, *session.Policies) {
+	t.Helper()
+
+	sessions, err := session.NewSessions(session.SessionsConfig{Store: st, Providers: st, Inactivity: nil, Now: nil})
+	if err != nil {
+		t.Fatalf("sessions: %v", err)
+	}
+
+	policies, err := session.NewPolicies(session.PolicyConfig{Store: st, Now: nil})
+	if err != nil {
+		t.Fatalf("session policies: %v", err)
+	}
+
+	return sessions, policies
+}
+
 func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(access.Store) access.Store) accessFixture {
 	t.Helper()
 
@@ -419,10 +436,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		t.Fatalf("token service: %v", err)
 	}
 
-	sessions, err := session.NewSessions(session.SessionsConfig{Store: st, Providers: st, Inactivity: nil, Now: nil})
-	if err != nil {
-		t.Fatalf("sessions: %v", err)
-	}
+	sessions, policies := newAccessSessions(t, st)
 
 	passwords := &fakeLimiter{gate: nil, mu: sync.Mutex{}, failures: 0, refuse: false, slow: false}
 
@@ -501,7 +515,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		AuditSinks:         nil,
 		Gates:              nil,
 		UnitLocks:          nil,
-		SessionPolicy:      nil,
+		SessionPolicy:      policies,
 		SessionKeys:        nil,
 		SignIn:             consoleOf(parts, signIn),
 		ConsoleSignIn:      conditionOf(parts),
