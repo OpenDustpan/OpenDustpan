@@ -116,8 +116,12 @@ func runValues(prog *vm.Program, env map[string]any) (any, error) {
 	return out, err
 }
 
+// errValueWork is the text of a run above the work budget.
+const errValueWork = "the expression needs more work than one run allows"
+
 // runMachine runs prog on env. A failed run answers profile.ErrReference with
-// the fixed text errValueRun.
+// the fixed text errValueRun, and a run above the work budget answers
+// profile.ErrLimit with the fixed text errValueWork.
 func runMachine(prog *vm.Program, env map[string]any) (any, error) {
 	machine := vm.VM{
 		Stack:        nil,
@@ -127,6 +131,10 @@ func runMachine(prog *vm.Program, env map[string]any) (any, error) {
 	}
 
 	out, runErr := machine.Run(prog, env)
+	if errors.Is(runErr, errWork) {
+		return nil, fmt.Errorf("%w: %s", profile.ErrLimit, errValueWork)
+	}
+
 	if runErr != nil {
 		return nil, fmt.Errorf("%w: %s", profile.ErrReference, errValueRun)
 	}
@@ -291,6 +299,7 @@ func compileValues(source string, env map[string]any, m *meter) (*vm.Program, er
 	}
 
 	options = append(options, m.stringFunctions()...)
+	options = append(options, m.valueFunctions()...)
 
 	for _, name := range selfservice.ExprBuiltins() {
 		// The meter gives these as functions that count their work.
